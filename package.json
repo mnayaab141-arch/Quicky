@@ -1,7 +1,7 @@
 {
   "name": "quicky",
   "version": "1.0.0",
-  "description": "Quicky — Hyperlocal multi-seller marketplace (React + Vite frontend, Express + TypeScript + MongoDB backend)",
+  "description": "Quicky — Hyperlocal multi-seller marketplace platform (React + Vite + Express + TypeScript + MongoDB)",
   "private": true,
   "type": "module",
   "engines": {

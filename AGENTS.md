@@ -3,7 +3,7 @@
 Quicky is a hyperlocal multi-seller marketplace (`React 19 + TypeScript + Vite 7` in `frontend/`, `Node.js 24 + Express 5 + TypeScript + MongoDB/Mongoose` in `backend/`, Vercel serverless adapter in `api/index.js`).
 
 ## Core Commands
-- `npm run dev` — Starts backend (`tsx watch src/server.ts`, port `5000`) and frontend (`vite`, port `5173`) via `scripts/dev.mjs`.
+- `npm run dev` — Starts backend (`tsx watch src/server.ts`, port `5000`) and frontend (`vite`, port `5173`) via `scripts/dev.mjs` (or `start-quicky.bat` on Windows).
 - `npm run build` — Compiles `backend` (`tsc`) and `frontend` (`tsc -b && vite build`).
 - `npm run typecheck` — Strict TypeScript check (`exactOptionalPropertyTypes: true` and `noUncheckedIndexedAccess: true` are enabled in `backend/tsconfig.json`).
 - `npm run test` — Runs backend Vitest tests.

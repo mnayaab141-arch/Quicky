@@ -1,3 +1,4 @@
+# Quicky repository gitignore
 node_modules/
 
 # Environment files; keep the checked-in template only.

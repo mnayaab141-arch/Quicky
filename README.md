@@ -60,6 +60,7 @@ Copy `backend/.env.example` to `backend/.env` and fill in your MongoDB URI, JWT 
 ```powershell
 npm run dev
 ```
+*(On Windows you can also double-click `start-quicky.bat`.)*
 
 - Backend API runs on `http://localhost:5000` (`/api/v1`, `/health`, `/ready`).
 - Frontend runs on Vite (`http://localhost:5173`) and proxies `/api` requests automatically (keep `VITE_API_BASE_URL` empty locally).
