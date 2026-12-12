@@ -5,6 +5,13 @@ export const CUSTOMER_NOTIFICATION_CATEGORIES = [
   'payment',
   'cancellation_refund',
   'offers',
+  'seller_order',
+  'seller_product',
+  'seller_inventory',
+  'seller_registration',
+  'seller_return',
+  'seller_settlement',
+  'security',
 ] as const;
 
 export type CustomerNotificationCategory = (typeof CUSTOMER_NOTIFICATION_CATEGORIES)[number];

@@ -1583,6 +1583,9 @@ export function SellerOrderCard({
           )}
         </div>
       </footer>
+      {['ready_for_pickup', 'delivery_partner_assigned', 'out_for_pickup'].includes(order.fulfilmentStatus) && (
+        <SellerHandoverPanel orderId={order._id} onUpdated={() => {}} />
+      )}
       {/* Meesho 2-in-1 Shipping Label & Tax Invoice Modal */}
       {showSlip && (
         <MeeshoSlipModal order={order} onClose={() => setShowSlip(false)} />

@@ -239,7 +239,7 @@ export function RiderOnboardingForm({
         </h1>
 
         <p style={{ maxWidth: '580px', margin: '0.75rem auto 1.5rem', color: '#1e40af', fontSize: '1rem', lineHeight: 1.6 }}>
-          Thank you, <strong>{activatedPartner.personalDetails.fullName}</strong>! Your application dossier has been submitted to the Quicky / Quicky City Admin in Damoh. Local operations will verify your documents and invite you for hub induction prior to delivery duty activation.
+          Thank you, <strong>{activatedPartner.personalDetails.fullName}</strong>! Your application dossier has been submitted to the Quicky City Admin in Damoh. Local operations will verify your documents and invite you for hub induction prior to delivery duty activation.
         </p>
 
         {/* Partner ID Highlight Card */}

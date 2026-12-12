@@ -293,7 +293,7 @@ describe('backend API foundation', () => {
 
   it('requires a configured delivery fee before enabling delivery', () => {
     const settings = {
-      businessName: 'eSakhi',
+      businessName: 'Quicky',
       city: 'Damoh',
       state: 'Madhya Pradesh',
       serviceableLocalities: [{ name: 'Damoh', postalCodes: ['470661'], deliveryFeePaise: 0 }],

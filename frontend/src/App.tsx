@@ -3449,12 +3449,7 @@ function CityAdminLayout({ children }: { children: ReactNode }): ReactNode {
     <div className="city-admin-shell">
       {mobileOpen && <button className="city-admin-backdrop" aria-label="Close navigation" onClick={() => setMobileOpen(false)} />}
       <aside className={`city-admin-sidebar${mobileOpen ? ' is-open' : ''}`}>
-        <Link to="/city-admin" className="city-admin-brand">
-          <div style={{ display: 'flex', flexDirection: 'column', lineHeight: 1 }}>
-            <QuickyLogo theme="dark" height={24} />
-            <span className="city-admin-brand-sub">CITY ADMIN</span>
-          </div>
-        </Link>
+        <Link to="/city-admin" className="city-admin-brand"><img src="/images/quicky-logo.png" alt="" /><span>Quicky<small>CITY ADMIN</small></span></Link>
         <div className="city-admin-assigned-city"><span>ASSIGNED CITY</span><strong>{user?.assignedCity}</strong><small>City Admin scope</small></div>
         <nav className="city-admin-nav" aria-label="City Admin navigation">
           {cityAdminNavGroups.map((group) => (
@@ -4748,7 +4743,7 @@ function AdminGate({ children, adminOnly = false }: { children: ReactNode; admin
 function AdminLayout({ children }: { children: ReactNode }): ReactNode {
   const { user } = useAuth();
   const admin = user?.role === 'admin' || user?.role === 'super_admin';
-  return <div className="admin-shell"><aside className="admin-sidebar"><Link to="/admin" className="admin-brand"><img src="/images/esakhi-logo-transparent.png" alt="" /><span>Quicky<br /><small>Maker workspace</small></span></Link><span className="sidebar-label">WORKSPACE</span><nav className="admin-nav"><NavLink to="/admin" end>Overview</NavLink><NavLink to="/admin/products">Products</NavLink>{admin && <NavLink to="/admin/inventory">Inventory</NavLink>}<NavLink to="/admin/orders">Orders</NavLink>{admin && <NavLink to="/admin/delivery-partners">Delivery Partners</NavLink>}{admin && <NavLink to="/admin/customers">Customers</NavLink>}{admin && <NavLink to="/admin/settings">Store settings</NavLink>}<NavLink to="/admin/system">API status</NavLink></nav><div className="sidebar-user"><span className="avatar">{(user?.name || 'E').slice(0, 1).toUpperCase()}</span><span><strong>{user?.name || user?.phone}</strong><small>{user?.role}</small></span></div></aside><section className="admin-content">{children}</section></div>;
+  return <div className="admin-shell"><aside className="admin-sidebar"><Link to="/admin" className="admin-brand"><img src="/images/quicky-logo.png" alt="" /><span>Quicky<br /><small>Maker workspace</small></span></Link><span className="sidebar-label">WORKSPACE</span><nav className="admin-nav"><NavLink to="/admin" end>Overview</NavLink><NavLink to="/admin/products">Products</NavLink>{admin && <NavLink to="/admin/inventory">Inventory</NavLink>}<NavLink to="/admin/orders">Orders</NavLink>{admin && <NavLink to="/admin/delivery-partners">Delivery Partners</NavLink>}{admin && <NavLink to="/admin/customers">Customers</NavLink>}{admin && <NavLink to="/admin/settings">Store settings</NavLink>}<NavLink to="/admin/system">API status</NavLink></nav><div className="sidebar-user"><span className="avatar">{(user?.name || 'E').slice(0, 1).toUpperCase()}</span><span><strong>{user?.name || user?.phone}</strong><small>{user?.role}</small></span></div></aside><section className="admin-content">{children}</section></div>;
 }
 
 function AdminDashboardPage(): ReactNode {

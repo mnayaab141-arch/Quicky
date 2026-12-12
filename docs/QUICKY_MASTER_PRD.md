@@ -1,6 +1,6 @@
 # Quicky — Master Product Requirements Document (Master PRD)
 
-**Status:** Authoritative Consolidated PRD  
+**Status:** Authoritative Consolidated PRD
 **Latest Confirmed Updates Integrated:**
 - **Customer Authentication — Mobile Number & Verified Email OTP Login** *(Confirmed PRD Requirement)*
 - **Return Authentication — Two-Stage Product Verification & 5-Attempt Online Limit** *(Confirmed PRD Requirement)*

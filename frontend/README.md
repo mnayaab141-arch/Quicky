@@ -1,4 +1,4 @@
-# eSakhi frontend
+# Quicky frontend
 
 React, TypeScript, and Vite customer storefront and admin workspace.
 

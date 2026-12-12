@@ -577,7 +577,7 @@ export const getSellerDashboard: RequestHandler = async (req, res) => {
           hasGst: false,
           panNumber: 'ABCDE1234F',
           businessName: sellerAccount.name || 'Maitri Mahila Samooh',
-          email: sellerAccount.email || 'seller@esakhi.org',
+          email: sellerAccount.email || 'seller@quicky.org',
         },
         pickupAddress: {
           streetAddress: 'Zila Panchayat Parisar, Collectorate Road',
@@ -1716,7 +1716,7 @@ export const getSellerProfile: RequestHandler = async (req, res) => {
         hasGst: false,
         panNumber: 'ABCDE1234F',
         businessName: application?.shgName || user.name || 'Maitri Mahila Samooh',
-        email: user.email || 'seller@esakhi.org',
+        email: user.email || 'seller@quicky.org',
       },
       pickupAddress: {
         streetAddress: application?.registeredAddress || 'Zila Panchayat Parisar, Collectorate Road',
@@ -2163,7 +2163,7 @@ export const listSellerInventoryHistory: RequestHandler = async (req, res) => {
   const sellerId = authenticatedUserId(req);
   const ownedProduct = await Product.exists({ _id: productId, sellerId, isArchived: false });
   if (!ownedProduct) throw new AppError(404, 'NOT_FOUND', 'Product not found in your seller account.');
-  const filter = { productId, actorId: sellerId };
+  const filter = { productId };
   const [history, total] = await Promise.all([
     InventoryAdjustment.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
     InventoryAdjustment.countDocuments(filter),
@@ -2627,20 +2627,40 @@ export const getSellerSettlements: RequestHandler = async (req, res) => {
     grossMonthlyPayoutPaise - commissionPaise - tcsGstPaise - tds194OPaise - returnAdjustmentsPaise - totalPenaltyDeductionsPaise - alreadyDisbursedPaise,
   );
 
-  const orderLedger = deliveredOrders.slice(0, 15).map((o) => {
+  // T+3 settlement maturation window
+  const T_PLUS_3_MS = 3 * 24 * 60 * 60 * 1000;
+  const nowMs = Date.now();
+  let pendingSettlementPaise = 0;
+  let eligibleSettlementPaise = 0;
+  for (const o of settledOrders) {
+    const g = computeOrderSellerGross(o);
+    const comm = Math.round(g * 0.10);
+    const commGst = Math.round(comm * 0.18);
+    const net = Math.max(0, g - comm - commGst);
+    const ageMs = nowMs - new Date(o.updatedAt || o.createdAt).getTime();
+    if (ageMs < T_PLUS_3_MS) pendingSettlementPaise += net;
+    else eligibleSettlementPaise += net;
+  }
+
+  const orderLedger = deliveredOrders.slice(0, 25).map((o) => {
+    const isReturned = RETURNED_STATUSES.has(o.fulfilmentStatus);
     const grossPaise = computeOrderSellerGross(o);
     const orderCommPaise = calculateSellerCommissionPaise(sellerItemsForOrder(o), grossPaise);
     const orderTaxablePaise = taxSummary.hasGst ? Math.round(grossPaise / 1.05) : grossPaise;
-    const orderTcsPaise = taxSummary.hasGst ? Math.round(orderTaxablePaise * 0.005) : 0;
-    const orderTdsPaise = taxSummary.exceeds5LakhThreshold ? Math.round(grossPaise * 0.001) : 0;
-    const orderNetPaise = Math.max(0, grossPaise - orderCommPaise - orderTcsPaise - orderTdsPaise);
+    const orderTcsPaise = !isReturned && taxSummary.hasGst ? Math.round(orderTaxablePaise * 0.005) : 0;
+    const orderTdsPaise = !isReturned && taxSummary.exceeds5LakhThreshold ? Math.round(grossPaise * 0.001) : 0;
+    const orderNetPaise = isReturned ? 0 : Math.max(0, grossPaise - orderCommPaise - orderCommGstPaise - orderTcsPaise - orderTdsPaise);
+    const ageMs = nowMs - new Date(o.updatedAt || o.createdAt).getTime();
     return {
       orderId: String(o._id),
       orderReference: o.orderReference,
       createdAt: o.createdAt,
+      fulfilmentStatus: o.fulfilmentStatus,
+      settlementStatus: isReturned ? 'returned_reversed' : ageMs < T_PLUS_3_MS ? 'pending_t_plus_3' : 'eligible_for_payout',
       productSummary: (o.items ?? []).map((it: any) => `${it.productName}${it.sku ? ` [${it.sku}]` : ''} ×${it.quantity || 1}`).join(', '),
       grossPaise,
       commissionPaise: orderCommPaise,
+      gstOnCommissionPaise: orderCommGstPaise,
       tcsPaise: orderTcsPaise,
       tdsPaise: orderTdsPaise,
       netPaise: orderNetPaise,
@@ -2649,6 +2669,7 @@ export const getSellerSettlements: RequestHandler = async (req, res) => {
 
   sendData(res, {
     monthLabel: new Date().toLocaleString('en-IN', { month: 'long', year: 'numeric' }),
+    settlementCycle: 'T+3',
     grossMonthlyPayoutPaise,
     commissionPaise,
     returnAdjustmentsPaise,
@@ -2659,7 +2680,10 @@ export const getSellerSettlements: RequestHandler = async (req, res) => {
     totalPenaltyDeductionsPaise,
     alreadyDisbursedPaise,
     netSettlementPaise,
-    completedOrdersCount: deliveredOrders.length,
+    pendingSettlementPaise,
+    completedSettlementPaise: Math.max(0, eligibleSettlementPaise - totalPenaltyDeductionsPaise),
+    completedOrdersCount: settledOrders.length,
+    returnedOrdersCount: returnedOrders.length,
     statutoryTaxLedger: taxSummary,
     orderLedger,
     payoutHistory: disbursedPayouts.map((p) => ({

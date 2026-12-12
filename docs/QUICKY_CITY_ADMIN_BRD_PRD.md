@@ -2,7 +2,7 @@
 ## Hyperlocal Multi-Seller Marketplace — City Operations Specification
 **Document Version:** 3.0  
 **Target Market:** Damoh, Madhya Pradesh (Pincode: 470661)  
-**Entity:** Quicky Hyperlocal Technologies / eSakhi Marketplace Technologies Pvt. Ltd.  
+**Entity:** Quicky Hyperlocal Technologies / Quicky Marketplace Technologies Pvt. Ltd.  
 **Audience:** Product Managers, System Architects, Backend/Frontend Engineers, QA, Local Operations Leads  
 
 ---

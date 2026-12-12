@@ -21,7 +21,7 @@ try {
     {
       $setOnInsert: {
         key: 'global',
-        businessName: 'eSakhi',
+        businessName: 'Quicky',
         city: 'Damoh',
         state: 'Madhya Pradesh',
         serviceableLocalities: [{ name: 'Damoh', postalCodes: ['470661'] }],

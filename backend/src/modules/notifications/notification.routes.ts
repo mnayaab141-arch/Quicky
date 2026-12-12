@@ -30,8 +30,8 @@ pushNotificationRoutes.get('/', requireAuth, listMyNotifications);
 pushNotificationRoutes.post('/read-all', requireAuth, markAllNotificationsRead);
 pushNotificationRoutes.patch('/:id/read', requireAuth, markNotificationRead);
 
-pushNotificationRoutes.post('/push-token', requireAuth, requireRole('customer'), pushTokenLimiter, registerPushToken);
-pushNotificationRoutes.delete('/push-token', requireAuth, requireRole('customer'), pushTokenLimiter, removePushToken);
+pushNotificationRoutes.post('/push-token', requireAuth, requireRole('customer', 'seller', 'delivery_partner'), pushTokenLimiter, registerPushToken);
+pushNotificationRoutes.delete('/push-token', requireAuth, requireRole('customer', 'seller', 'delivery_partner'), pushTokenLimiter, removePushToken);
 
 adminNotificationRoutes.use(requireAuth, requireRole('admin', 'super_admin'));
 adminNotificationRoutes.get('/', listFailedNotifications);

@@ -17,6 +17,14 @@ import {
   SellerInventoryHistoryPanel,
   DamohCityAdminHelpModal,
 } from './SellerComponents';
+import {
+  SellerAccountSettingsView,
+  SellerCategoriesView,
+  SellerInventoryView,
+  SellerNotificationsView,
+  SellerReturnsView,
+  SellerSupportView,
+} from './SellerExtraViews';
 import { useBazaar } from '../bazaar/BazaarContext';
 import { SellerStoreToggleBanner } from '../bazaar/BazaarComponents';
 import { QuickyLogo } from '../quicky/QuickyLogo';
@@ -350,10 +358,7 @@ export function SellerPortal({ initialView = 'overview', theme, onThemeChange }:
     }
   };
 
-  const shgName = sellerRecord?.supplierDetails?.shgName || data?.storeProfile?.shgName || user?.name || 'Maitri Mahila Samooh';
-  const shgLeader = sellerRecord?.supplierDetails?.shgLeaderName || data?.storeProfile?.representative || 'SHG Leader';
-  const memberCount = sellerRecord?.supplierDetails?.numberOfMembers || 12;
-  const shgCode = sellerRecord?.supplierDetails?.shgCode || 'MP-DMH-1042';
+  const shgLeader = sellerRecord?.supplierDetails?.shgLeaderName || data?.storeProfile?.representative || user?.name || 'Shop Owner';
 
   const allOrders = orders.data?.data ?? [];
   const visibleOrders = orderStatus === 'all'
@@ -592,7 +597,10 @@ export function SellerPortal({ initialView = 'overview', theme, onThemeChange }:
             <SellerStoreToggleBanner
               sellerName={shopName}
               storeOpen={storeOpen}
-              onToggle={(next) => toggleShopOpenStatus(shopName, next)}
+              onToggle={(next) => {
+                toggleShopOpenStatus(shopName, next);
+                void api.updateSellerAvailability(!next).catch(() => {});
+              }}
             />
             {/* Draft notice banner if exists */}
             {savedDraft && (savedDraft.name || savedDraft.price) && (

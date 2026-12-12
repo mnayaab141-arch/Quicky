@@ -1,6 +1,6 @@
-# eSakhi backend
+# Quicky backend
 
-Backend implementation for the eSakhi handmade-products marketplace. It uses Express 5, TypeScript, MongoDB/Mongoose, Zod validation, phone OTP authentication, and versioned REST APIs. The React frontend lives in [`../frontend`](../frontend) and uses these APIs for the storefront and existing staff/admin workflows.
+Backend implementation for the Quicky handmade-products marketplace. It uses Express 5, TypeScript, MongoDB/Mongoose, Zod validation, phone OTP authentication, and versioned REST APIs. The React frontend lives in [`../frontend`](../frontend) and uses these APIs for the storefront and existing staff/admin workflows.
 
 ## Requirements
 

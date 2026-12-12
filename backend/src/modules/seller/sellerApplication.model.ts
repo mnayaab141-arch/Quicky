@@ -24,6 +24,17 @@ const sellerApplicationSchema = new Schema(
     reviewNote: { type: String, trim: true, maxlength: 1000 },
     reviewedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     reviewedAt: Date,
+    statusHistory: {
+      type: [
+        {
+          status: { type: String, required: true },
+          note: { type: String, trim: true, maxlength: 1000 },
+          actorId: { type: Schema.Types.ObjectId, ref: 'User' },
+          at: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+    },
     sellerId: { type: Schema.Types.ObjectId, ref: 'User', index: true },
   },
   { timestamps: true },

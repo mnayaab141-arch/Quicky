@@ -7,7 +7,7 @@ if (configValue) {
   const messaging = firebase.messaging();
 
   messaging.onBackgroundMessage((payload) => {
-    const title = payload.notification?.title || 'eSakhi order update';
+    const title = payload.notification?.title || 'Quicky order update';
     const options = {
       body: payload.notification?.body || 'Your order has a new update.',
       data: payload.data || {},

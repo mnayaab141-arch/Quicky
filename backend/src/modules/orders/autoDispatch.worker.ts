@@ -602,6 +602,53 @@ export async function monitorSlaAndAutoEscalate(): Promise<number> {
   return escalatedCount;
 }
 
+const SELLER_CONFIRM_WINDOW_MS = 10 * 60 * 1000;
+const SELLER_TOTAL_PREP_WINDOW_MS = 30 * 60 * 1000;
+
+export async function processSellerPreparationTimers(): Promise<number> {
+  const activeOrders = await Order.find({
+    fulfilmentStatus: { $in: ['placed', 'order_confirmed', 'accepted', 'preparing'] },
+    'subOrders.0': { $exists: true },
+  });
+  if (!activeOrders.length) return 0;
+
+  const now = Date.now();
+  let updated = 0;
+
+  for (const order of activeOrders) {
+    let dirty = false;
+    const createdMs = new Date(order.createdAt).getTime();
+
+    for (const sub of order.subOrders) {
+      const confirmDeadlineMs = sub.confirmDeadlineAt
+        ? new Date(sub.confirmDeadlineAt).getTime()
+        : createdMs + SELLER_CONFIRM_WINDOW_MS;
+      const readyDeadlineMs = sub.readyDeadlineAt
+        ? new Date(sub.readyDeadlineAt).getTime()
+        : createdMs + SELLER_TOTAL_PREP_WINDOW_MS;
+
+      if (sub.prepStatus === 'placed' && now >= confirmDeadlineMs) {
+        sub.prepStatus = 'unconfirmed_timeout';
+        dirty = true;
+      } else if ((sub.prepStatus === 'confirmed' || sub.prepStatus === 'preparing') && now >= readyDeadlineMs) {
+        sub.prepStatus = 'ready_for_pickup';
+        sub.readyAt = new Date(now);
+        dirty = true;
+      }
+    }
+
+    if (dirty) {
+      const activeSubs = order.subOrders.filter((s) => !['cancelled', 'unconfirmed_timeout', 'handover_failed'].includes(s.prepStatus));
+      if (activeSubs.length > 0 && activeSubs.every((s) => ['ready_for_pickup', 'picked_up'].includes(s.prepStatus))) {
+        order.fulfilmentStatus = 'ready_for_pickup';
+      }
+      await order.save().catch(() => null);
+      updated += 1;
+    }
+  }
+  return updated;
+}
+
 export async function processSlaAndAutoDispatch(): Promise<void> {
   try {
     await processSellerConfirmationTimeouts();

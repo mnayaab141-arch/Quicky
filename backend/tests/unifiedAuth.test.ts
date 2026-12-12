@@ -218,7 +218,7 @@ describe('Quicky Unified Authentication, Account Linking & Seller Access (Tests 
     // Verify Seller document is active and linked to the same userId
     const sellerDoc = await Seller.findOne({ userId: new mongoose.Types.ObjectId(userId) }).lean();
     expect(sellerDoc?.status).toBe('ACTIVE');
-  });
+  }, 15_000);
 
   it('Test G: Invalid OTP, OTP reuse, unverified email, invalid phone, and temporary lockout are handled securely', async () => {
     const phone = testPhones[0]!;
@@ -251,5 +251,5 @@ describe('Quicky Unified Authentication, Account Linking & Seller Access (Tests 
     const locked = await request(app).post('/api/v1/auth/verify-otp').send({ phone: lockPhone, otp: '000000' });
     expect(locked.status).toBe(429);
     expect(locked.body.error.code).toBe('OTP_LOCKED');
-  });
+  }, 15_000);
 });

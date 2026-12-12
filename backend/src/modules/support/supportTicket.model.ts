@@ -3,9 +3,14 @@ import mongoose, { Schema, model } from 'mongoose';
 export interface SupportTicketRecord {
   ticketReference: string;
   city: string;
-  cityAdminId: mongoose.Types.ObjectId;
-  cityAdminName: string;
-  cityAdminPhone: string;
+  cityAdminId?: mongoose.Types.ObjectId | undefined;
+  cityAdminName?: string | undefined;
+  cityAdminPhone?: string | undefined;
+  requesterRole?: 'city_admin' | 'seller' | undefined;
+  sellerId?: mongoose.Types.ObjectId | undefined;
+  sellerName?: string | undefined;
+  sellerPhone?: string | undefined;
+  attachments?: string[] | undefined;
   category: 'seller_dispute' | 'delivery_dispute' | 'customer_claim' | 'payout_query' | 'policy_help' | 'other';
   priority: 'critical' | 'high' | 'medium' | 'low';
   status: 'open' | 'under_review' | 'action_taken' | 'resolved' | 'closed';
@@ -25,7 +30,7 @@ export interface SupportTicketRecord {
     actionTaken?: string | undefined;
   } | undefined;
   timeline: Array<{
-    senderRole: 'city_admin' | 'super_admin';
+    senderRole: 'city_admin' | 'super_admin' | 'seller';
     senderName: string;
     message: string;
     timestamp: Date;
@@ -38,9 +43,14 @@ const supportTicketSchema = new Schema<SupportTicketRecord>(
   {
     ticketReference: { type: String, required: true, unique: true, index: true },
     city: { type: String, required: true, trim: true, index: true },
-    cityAdminId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
-    cityAdminName: { type: String, required: true, trim: true },
-    cityAdminPhone: { type: String, required: true, trim: true },
+    cityAdminId: { type: Schema.Types.ObjectId, ref: 'User', index: true },
+    cityAdminName: { type: String, trim: true, default: '' },
+    cityAdminPhone: { type: String, trim: true, default: '' },
+    requesterRole: { type: String, enum: ['city_admin', 'seller'], default: 'city_admin', index: true },
+    sellerId: { type: Schema.Types.ObjectId, ref: 'User', index: true },
+    sellerName: { type: String, trim: true },
+    sellerPhone: { type: String, trim: true },
+    attachments: { type: [String], default: [] },
     category: {
       type: String,
       required: true,
@@ -79,7 +89,7 @@ const supportTicketSchema = new Schema<SupportTicketRecord>(
     },
     timeline: [
       {
-        senderRole: { type: String, required: true, enum: ['city_admin', 'super_admin'] },
+        senderRole: { type: String, required: true, enum: ['city_admin', 'super_admin', 'seller'] },
         senderName: { type: String, required: true },
         message: { type: String, required: true, trim: true },
         timestamp: { type: Date, default: Date.now },

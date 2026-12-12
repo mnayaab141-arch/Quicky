@@ -1,4 +1,4 @@
-# eSakhi Backend API
+# Quicky Backend API
 
 This guide documents the API implemented in `backend/src/`. It is intended for developers integrating a client, extending the service, or running the backend locally. The source code and validation schemas are authoritative if this document and the implementation ever disagree.
 
@@ -264,7 +264,8 @@ This table lists every HTTP endpoint registered by the current backend. The deta
 | `GET` | `/api/v1/city-admin/orders` | City Admin; assigned city only | `200` |
 | `GET` | `/api/v1/city-admin/orders/:orderId` | City Admin; assigned city only | `200` |
 | `PUT` | `/api/v1/city-admin/orders/:orderId/delivery-partner` | City Admin; assigned city only | `200` |
-| `POST` | `/api/v1/seller-applications` | Public | `201` new application; `200` existing pending or needs-info application |
+| `POST` | `/api/v1/seller-applications` | Active customer or seller | `201` new pending application |
+| `GET` | `/api/v1/seller-applications/me` | Authenticated user | `200` latest application and seller approval status |
 | `GET` | `/api/v1/seller-applications` | City Admin; assigned city only | `200` |
 | `PATCH` | `/api/v1/seller-applications/:applicationId/review` | City Admin; assigned city only | `200` |
 | `POST` | `/api/v1/delivery-partner-applications` | Public | `201` new application; `200` existing pending or needs-info application |
@@ -572,9 +573,11 @@ Role update body:
 
 All seller workspace routes require an authenticated `seller` role. Products and order items are scoped to the authenticated user ID stored as `sellerId`; order responses include only that seller's items and subtotal and omit customer contact/address details and other sellers' items. Sellers can edit approved store-profile fields, upload and submit unpublished product listings, and adjust stock for their own products. Food listings require a verified FSSAI workflow and all new products remain unpublished until City Admin approval.
 
-`POST /api/v1/seller-applications` accepts `shgName`, `representative`, `phone`, `city`, `address`, `categoryId`, `subcategoryId`, and `productType`. Indian mobile numbers may be sent as ten digits or E.164 with `+91`; the API normalizes them and rejects invalid numbers. Category IDs must identify a valid shared category/subcategory pair. Food applications must also include a 14-digit `fssaiRegistrationNumber`; non-food applications must not include it. New applications are stored with `pending` status. Repeated submissions for the same phone and city while an application is pending or needs information return the existing status without creating another record. An application is not seller access.
+`POST /api/v1/seller-applications` requires an authenticated active customer or seller and accepts `shgName`, `representative`, `phone`, `city`, `address`, `categoryId`, `subcategoryId`, and `productType`. Indian mobile numbers may be sent as ten digits or E.164 with `+91`; the API normalizes them and rejects invalid numbers. Category IDs must identify a valid shared category/subcategory pair. Food applications must also include a 14-digit `fssaiRegistrationNumber`; non-food applications must not include it. New applications are stored with `pending` status. A second pending or needs-information application for the same account returns `409 APPLICATION_ALREADY_PENDING`. An application is not seller access.
 
-Expected submission errors are `400 VALIDATION_ERROR` for invalid fields and `429 RATE_LIMIT_EXCEEDED` when the API rate limit is reached.
+`GET /api/v1/seller-applications/me` requires authentication and returns `hasApplication`, the caller's `role`, `isApprovedSeller`, and the latest matching application (or `null`). When present, the application includes its ID, business name, representative, city, status, review note and timestamp, and creation timestamp. This endpoint only returns the authenticated user's application.
+
+Expected submission errors are `400 VALIDATION_ERROR` or `INVALID_CATEGORY_HIERARCHY`, `401`, `403 ACCOUNT_DISABLED`, `409 APPLICATION_ALREADY_PENDING` or `ROLE_CONFLICT`, and `429 RATE_LIMIT_EXCEEDED` when the API rate limit is reached. The status endpoint may return `404 NOT_FOUND` if the authenticated account no longer exists.
 
 City Admin list and review operations always filter by the authenticated account's assigned city. The list accepts `page`, `limit`, and optional `status` (`pending`, `approved`, `rejected`, or `needs_info`). Review accepts `decision` (`approved`, `rejected`, or `needs_info`) and an optional note. Approving a food application additionally requires `fssaiDecision: "verified"`; this is an explicit City Admin attestation and the submitted registration number must be present. Approving an application creates or promotes an active customer account for the submitted phone to the `seller` role; disabled or other-role accounts cannot be promoted. Review decisions and account provisioning are transactional and audited. Approved applicants sign in using OTP for the submitted phone number. Food seller product creation and product publication both recheck that the seller application is approved and FSSAI-verified.
 
@@ -841,7 +844,7 @@ Before the first settings update, `GET /admin/settings` succeeds with `data: nul
 
 ```json
 {
-  "businessName": "eSakhi",
+  "businessName": "Quicky",
   "city": "Damoh",
   "state": "Madhya Pradesh",
   "serviceableLocalities": [
@@ -956,7 +959,7 @@ Routes that query or update MongoDB can also return `503 DATABASE_UNAVAILABLE` w
 
 ## Postman
 
-Import the requests in `backend/postman/eSakhi Backend API/` or use the category-wise eSakhi collection available in the connected Postman workspace. Set `baseUrl` to the backend origin (for example `http://localhost:5000`), not the `/api/v1` prefix. Keep the cookie jar enabled for OTP refresh/logout. Set `accessToken` after verifying an OTP before calling protected routes.
+Import the requests in `backend/postman/Quicky Backend API/` or use the category-wise Quicky collection available in the connected Postman workspace. Set `baseUrl` to the backend origin (for example `http://localhost:5000`), not the `/api/v1` prefix. Keep the cookie jar enabled for OTP refresh/logout. Set `accessToken` after verifying an OTP before calling protected routes.
 
 The category-wise collection includes response tests for each request's documented status-code set and the standard success/error JSON envelope. Those checks do not replace integration testing of database mutations. Use placeholder values in shared collections. Do not save real OTPs, access tokens, customer data, or database credentials in collection variables or committed environment files.
 

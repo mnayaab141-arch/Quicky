@@ -50,7 +50,7 @@ export function SellerProfileManagementView({
   const [shgName, setShgName] = useState('Aarohi Verma Collective');
   const [representative, setRepresentative] = useState(user.name || 'Aarohi Verma');
   const [phone] = useState(user.phone || '+919876543210');
-  const [email, setEmail] = useState('seller@esakhi.org');
+  const [email, setEmail] = useState('seller@quicky.org');
   const [category, setCategory] = useState<StoreCategory>('TEXTILES');
   const [storeDescription, setStoreDescription] = useState(
     'Artisan collective empowering 12 rural women artisans in Damoh, producing handcrafted Chanderi sarees and textiles.'
@@ -301,28 +301,28 @@ export function SellerProfileManagementView({
           {/* Quick Seller Hub Action Buttons */}
           <div className="flex flex-wrap gap-2.5 shrink-0">
             <Link
-              to="/seller-dashboard"
+              to="/seller"
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white text-purple-950 text-xs font-extrabold shadow-sm hover:bg-purple-50 transition-all"
             >
               <Store className="w-4 h-4 text-purple-900" />
               <span>Seller Dashboard</span>
             </Link>
             <Link
-              to="/seller-dashboard?view=new_product"
+              to="/seller/products/new"
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-extrabold shadow-sm transition-all"
             >
               <PlusCircle className="w-4 h-4" />
               <span>Add Product</span>
             </Link>
             <Link
-              to="/seller-dashboard?view=orders"
+              to="/seller/orders"
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold border border-white/20 transition-all"
             >
               <Package className="w-4 h-4" />
               <span>Orders</span>
             </Link>
             <Link
-              to="/seller-dashboard?view=passbook"
+              to="/seller/passbook"
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold border border-white/20 transition-all"
             >
               <TrendingUp className="w-4 h-4" />

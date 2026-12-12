@@ -143,7 +143,7 @@ export const updateCustomerRole: RequestHandler = async (req, res) => {
                 hasGst: false,
                 panNumber: 'ABCDE1234F',
                 businessName: sellerName,
-                email: updated.email || 'seller@esakhi.org',
+                email: updated.email || 'seller@quicky.org',
               },
               pickupAddress: {
                 streetAddress: 'Main Market Hub',

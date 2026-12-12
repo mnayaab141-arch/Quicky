@@ -1399,7 +1399,7 @@ export const createSuperAdminSeller: RequestHandler = async (req, res) => {
               hasGst: false,
               panNumber: 'ABCDE1234F',
               businessName: sellerDisplayName,
-              email: user.email || 'seller@esakhi.org',
+              email: user.email || 'seller@quicky.org',
             },
             pickupAddress: {
               streetAddress: address || 'Main Market Hub',

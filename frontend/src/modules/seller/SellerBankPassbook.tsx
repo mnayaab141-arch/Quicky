@@ -23,7 +23,7 @@ export function SellerBankPassbook({
   const [settlements, setSettlements] = useState<SellerSettlementsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [previewAbove5Lakh, setPreviewAbove5Lakh] = useState(false);
+  const previewAbove5Lakh = false;
   const [showTaxDetails, setShowTaxDetails] = useState(false);
 
   useEffect(() => {
@@ -448,22 +448,9 @@ export function SellerBankPassbook({
                   <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#0f172a' }}>
                     Turnover Tracker ({taxLedger?.fyLabel || 'FY 2026-27'}): {formatRupees(effectiveFyGrossPaise)} / ₹5,00,000
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setPreviewAbove5Lakh((prev) => !prev)}
-                    style={{
-                      background: previewAbove5Lakh ? '#7e22ce' : '#ffffff',
-                      color: previewAbove5Lakh ? '#ffffff' : '#6b21a8',
-                      border: '1px solid #c084fc',
-                      borderRadius: '6px',
-                      padding: '0.3rem 0.65rem',
-                      fontSize: '0.74rem',
-                      fontWeight: 750,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {previewAbove5Lakh ? '↺ Show Actual FY Sales' : '🔬 Simulate > ₹5L FY Sales (Test 0.1% TDS)'}
-                  </button>
+                  <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#475569' }}>
+                    Settlement Cycle: T+3
+                  </span>
                 </div>
                 <div style={{ width: '100%', height: '8px', background: '#e2e8f0', borderRadius: '999px', overflow: 'hidden' }}>
                   <div

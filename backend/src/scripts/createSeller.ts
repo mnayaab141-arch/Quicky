@@ -51,7 +51,7 @@ try {
               hasGst: false,
               panNumber: 'ABCDE1234F',
               businessName: sellerName,
-              email: user.email || 'seller@esakhi.org',
+              email: user.email || 'seller@quicky.org',
             },
             pickupAddress: {
               streetAddress: 'Main Market Hub',

@@ -1305,6 +1305,82 @@ export const api = {
         ...(inspectionImageUrls && inspectionImageUrls.length === 5 ? { inspectionImageUrls } : {}),
       }),
     }),
+  // Extended Seller APIs (registration lifecycle, product CRUD, inventory, sub-order workflow, handover PIN, returns, notifications, support, security)
+  saveSellerRegistrationDraft: (payload: Record<string, unknown>) =>
+    request<{ application: any; officialGstEnrolmentUrl: string }>('/api/v1/seller/registration/draft', { method: 'POST', body: JSON.stringify(payload) }),
+  submitSellerRegistration: (payload: Record<string, unknown>) =>
+    request<{ application: any; officialGstEnrolmentUrl: string }>('/api/v1/seller/registration/submit', { method: 'POST', body: JSON.stringify(payload) }),
+  getSellerRegistrationStatus: () =>
+    request<{ status: string; sellerStatus: string | null; isShopLive: boolean; application: any; officialGstEnrolmentUrl: string }>('/api/v1/seller/registration/status'),
+  uploadSellerDocument: (file: File) => {
+    const formData = new FormData();
+    formData.append('image', file);
+    return request<{ url: string }>('/api/v1/seller/documents', { method: 'POST', body: formData });
+  },
+  getSellerProductDetail: (productId: string) =>
+    request<{ product: Product & { statusLabel?: string; approvalNote?: string; approvalHistory?: any[] } }>(`/api/v1/seller/products/${encodeURIComponent(productId)}`),
+  updateSellerProduct: (productId: string, payload: Record<string, unknown>) =>
+    request<{ product: Product & { statusLabel?: string } }>(`/api/v1/seller/products/${encodeURIComponent(productId)}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  submitSellerProductForApproval: (productId: string) =>
+    request<{ product: Product & { statusLabel?: string } }>(`/api/v1/seller/products/${encodeURIComponent(productId)}/submit`, { method: 'POST' }),
+  deleteSellerProduct: (productId: string) =>
+    request<{ archived: boolean; productId: string }>(`/api/v1/seller/products/${encodeURIComponent(productId)}`, { method: 'DELETE' }),
+  getSellerInventory: (stockFilter = 'all', q = '') =>
+    request<{ summary: { totalProducts: number; outOfStock: number; lowStock: number; healthyStock: number }; items: Array<Product & { statusLabel?: string }>; recentHistory: SellerInventoryAdjustment[] }>(
+      `/api/v1/seller/inventory?stockFilter=${encodeURIComponent(stockFilter)}${q ? `&q=${encodeURIComponent(q)}` : ''}`,
+    ),
+  getSellerOrderDetail: (orderId: string) =>
+    request<{ order: any }>(`/api/v1/seller/orders/${encodeURIComponent(orderId)}`),
+  updateSellerSubOrderWorkflow: (orderId: string, action: 'confirm' | 'preparing' | 'ready_for_pickup') =>
+    request<{ orderId: string; fulfilmentStatus: string; subOrder: any }>(`/api/v1/seller/orders/${encodeURIComponent(orderId)}/workflow`, {
+      method: 'PATCH',
+      body: JSON.stringify({ action }),
+    }),
+  getSellerHandoverPin: (orderId: string) =>
+    request<{ orderReference: string; subOrderId: string; handoverPin: string; expiresInSeconds: number; verifiedAt: string | null; deliveryPartner: { name: string; phoneE164: string } | null }>(
+      `/api/v1/seller/orders/${encodeURIComponent(orderId)}/handover-pin`,
+    ),
+  verifySellerHandover: (orderId: string, pin: string) =>
+    request<{ verified: boolean; handoverVerifiedAt: string; subOrderId: string; prepStatus: string }>(`/api/v1/seller/orders/${encodeURIComponent(orderId)}/handover/verify`, {
+      method: 'POST',
+      body: JSON.stringify({ pin }),
+    }),
+  reportSellerHandoverFailure: (orderId: string, reason: string) =>
+    request<{ subOrderId: string; prepStatus: string; penaltyAmountPaise: number }>(`/api/v1/seller/orders/${encodeURIComponent(orderId)}/handover/fail`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+  listSellerReturns: () => request<{ items: any[] }>('/api/v1/seller/returns'),
+  confirmSellerReturnReceived: (orderId: string) =>
+    request<{ orderId: string; fulfilmentStatus: string; returnReceivedAt: string }>(`/api/v1/seller/returns/${encodeURIComponent(orderId)}/received`, { method: 'POST' }),
+  refuseSellerReturnReceipt: (orderId: string, reason: string) =>
+    request<{ orderId: string; returnRefusedAt: string; refundOnHold: boolean }>(`/api/v1/seller/returns/${encodeURIComponent(orderId)}/refuse`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+  listSellerNotifications: (scope: 'recent' | 'all' = 'recent') =>
+    request<{ items: any[]; unreadCount: number; scope: string }>(`/api/v1/seller/notifications?scope=${scope}`),
+  markSellerNotificationRead: (id: string) =>
+    request<{ notification: any }>(`/api/v1/seller/notifications/${encodeURIComponent(id)}/read`, { method: 'PATCH' }),
+  markAllSellerNotificationsRead: () =>
+    request<{ readAll: boolean }>('/api/v1/seller/notifications/read-all', { method: 'POST' }),
+  listSellerSupportTickets: () => request<{ tickets: any[] }>('/api/v1/seller/support-tickets'),
+  createSellerSupportTicket: (payload: { category: string; priority?: string; subject: string; description: string; relatedOrderReference?: string; attachments?: string[] }) =>
+    request<{ ticket: any }>('/api/v1/seller/support-tickets', { method: 'POST', body: JSON.stringify(payload) }),
+  replySellerSupportTicket: (ticketId: string, message: string) =>
+    request<{ ticket: any }>(`/api/v1/seller/support-tickets/${encodeURIComponent(ticketId)}/reply`, { method: 'POST', body: JSON.stringify({ message }) }),
+  requestSellerEmailChange: (newEmail: string) =>
+    request<{ expiresInSeconds: number; devOtpHint?: string }>('/api/v1/seller/security/email-change/request', { method: 'POST', body: JSON.stringify({ newEmail }) }),
+  verifySellerEmailChange: (otp: string) =>
+    request<{ email: string }>('/api/v1/seller/security/email-change/verify', { method: 'POST', body: JSON.stringify({ otp }) }),
+  requestSellerComplianceChange: (payload: Record<string, unknown>) =>
+    request<{ pendingComplianceChange: any }>('/api/v1/seller/profile/compliance-change', { method: 'POST', body: JSON.stringify(payload) }),
+  getSellerTempAccessStatus: () => request<{ temporaryAdminAccess: any }>('/api/v1/seller/security/temp-access'),
+  authorizeSellerTempAccess: (otp: string, durationHours?: number) =>
+    request<any>('/api/v1/seller/security/temp-access/authorize', { method: 'POST', body: JSON.stringify({ otp, ...(durationHours ? { durationHours } : {}) }) }),
+  revokeSellerTempAccess: () => request<{ status: string }>('/api/v1/seller/security/temp-access/revoke', { method: 'POST' }),
+  requestSellerAccountDeletion: (reason: string) =>
+    request<{ deletionRequest: any }>('/api/v1/seller/account/deletion-request', { method: 'POST', body: JSON.stringify({ reason }) }),
   deliveryPartners: (page = 1, limit = 100) => request<PageResult<DeliveryPartner>>(`/api/v1/admin/delivery-partners?page=${page}&limit=${limit}`),
   deliveryPartner: (id: string, page = 1, limit = 20) => request<{ partner: DeliveryPartner; orders: PageResult<Order> }>(`/api/v1/admin/delivery-partners/${encodeURIComponent(id)}?page=${page}&limit=${limit}`),
   updateDeliveryPartnerStatus: (id: string, status: 'active' | 'disabled') => request<DeliveryPartner>(`/api/v1/admin/delivery-partners/${encodeURIComponent(id)}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),

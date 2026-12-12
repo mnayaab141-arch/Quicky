@@ -99,7 +99,7 @@ async function seed() {
             hasGst: false,
             panNumber: 'ABCDE1234F',
             businessName: shop.shopName,
-            email: 'seller@esakhi.org',
+            email: 'seller@quicky.org',
           },
           pickupAddress: {
             streetAddress: 'Main Market',

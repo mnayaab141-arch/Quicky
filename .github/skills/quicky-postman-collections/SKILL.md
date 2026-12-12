@@ -1,13 +1,13 @@
 ---
-name: esakhi-postman-collections
-description: "Create, organize, or refresh category-wise Postman collections for the eSakhi backend. Use when asked to make an eSakhi Postman collection, group API requests by feature, or keep the Postman collection aligned with backend routes."
+name: quicky-postman-collections
+description: "Create, organize, or refresh category-wise Postman collections for the Quicky backend. Use when asked to make an Quicky Postman collection, group API requests by feature, or keep the Postman collection aligned with backend routes."
 argument-hint: "Optionally name the Postman workspace or collection to create/update."
 user-invocable: true
 ---
 
-# eSakhi Postman Collections
+# Quicky Postman Collections
 
-Create or update a Postman collection organized around the current eSakhi backend API. Prefer the connected Postman workspace over local exports when the user asks to create it in Postman.
+Create or update a Postman collection organized around the current Quicky backend API. Prefer the connected Postman workspace over local exports when the user asks to create it in Postman.
 
 ## Workflow
 
@@ -18,13 +18,13 @@ Create or update a Postman collection organized around the current eSakhi backen
    - Include only routes that exist in the current source. Do not infer API endpoints from database collections or old Postman exports.
 
 2. **Choose the right Postman workspace and avoid duplicates.**
-   - Use Postman tools to list workspaces and select the exact workspace requested. If none is named, use the existing eSakhi workspace when one is available; do not create another workspace.
+   - Use Postman tools to list workspaces and select the exact workspace requested. If none is named, use the existing Quicky workspace when one is available; do not create another workspace.
    - List collections in that workspace before creating anything.
    - Preserve existing collections. If a collection with the requested category-wise purpose already exists, inspect it and update it only when a suitable Postman update operation is available and the intended changes are clear. Otherwise ask before creating a duplicate or replacing content.
    - Create the collection in the selected workspace explicitly; never rely on a default workspace.
 
 3. **Build a Postman Collection v2.1.0.**
-   - Group requests into feature folders based on the routes actually found. Common eSakhi groups include Health/API discovery, Authentication/Profile, Public Catalog/Service Area, Customer Orders, Admin Customers/Dashboard, Admin Catalog, Admin Orders/Fulfilment, and Admin Settings/Inventory.
+   - Group requests into feature folders based on the routes actually found. Common Quicky groups include Health/API discovery, Authentication/Profile, Public Catalog/Service Area, Customer Orders, Admin Customers/Dashboard, Admin Catalog, Admin Orders/Fulfilment, and Admin Settings/Inventory.
    - Use the correct HTTP methods, route paths, query parameters, and JSON bodies from source schemas and documentation.
    - Use collection-level Bearer authentication with `{{accessToken}}` for protected routes. Set public requests to `noauth` so they do not inherit collection auth.
    - Add non-secret collection variables such as `baseUrl`, `accessToken`, and relevant resource IDs. Use the backend's configured local port as the `baseUrl` default; never put credentials or real user data in variables.

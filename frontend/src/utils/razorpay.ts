@@ -119,9 +119,9 @@ export async function launchRazorpayPayment(params: LaunchRazorpayParams): Promi
       key: orderData.keyId,
       amount: orderData.amount,
       currency: orderData.currency || 'INR',
-      name: 'Quicky Artisans',
+      name: 'Quicky',
       description: `Payment for Order #${orderReference}`,
-      image: '/images/esakhi-emblem.png',
+      image: '/images/quicky-logo-card.png',
       order_id: orderData.razorpayOrderId,
       handler: async (response: RazorpaySuccessResponse) => {
         try {
