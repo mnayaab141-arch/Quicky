@@ -17,14 +17,6 @@ import {
   SellerInventoryHistoryPanel,
   DamohCityAdminHelpModal,
 } from './SellerComponents';
-import {
-  SellerAccountSettingsView,
-  SellerCategoriesView,
-  SellerInventoryView,
-  SellerNotificationsView,
-  SellerReturnsView,
-  SellerSupportView,
-} from './SellerExtraViews';
 import { useBazaar } from '../bazaar/BazaarContext';
 import { SellerStoreToggleBanner } from '../bazaar/BazaarComponents';
 import { QuickyLogo } from '../quicky/QuickyLogo';
@@ -417,12 +409,12 @@ export function SellerPortal({ initialView = 'overview', theme, onThemeChange }:
         </Link>
 
         <section className="qs-sidebar-profile" aria-label="Seller account">
-          <span className="qs-sidebar-avatar">{shgName.slice(0, 1).toUpperCase()}</span>
+          <span className="qs-sidebar-avatar">{shopName.slice(0, 1).toUpperCase()}</span>
           <div>
-            <strong>{shgName}</strong>
-            <small>{shgLeader} · {memberCount} artisans</small>
+            <strong>{shopName}</strong>
+            <small>{shgLeader}{sellerRecord?.pickupAddress?.city ? ` · ${sellerRecord.pickupAddress.city}` : ''}</small>
           </div>
-          <span className="qs-sidebar-verified" title={`NRLM Verified · ${shgCode}`}>✓</span>
+          <span className="qs-sidebar-verified" title={`Verified Seller · ${sellerRecord?.taxDetails?.gstin || sellerRecord?.taxDetails?.enrolmentId || sellerRecord?.supplierDetails?.shgCode || 'Quicky'}`}>✓</span>
         </section>
 
         <nav className="qs-sidebar-nav" aria-label="Seller workspace">

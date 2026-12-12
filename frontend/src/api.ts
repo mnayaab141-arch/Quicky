@@ -1107,7 +1107,7 @@ export const api = {
   getMasterCatalogue: (q?: string) => request<{ items: any[]; count: number }>(`/api/merchant/master-catalogue${q ? `?q=${encodeURIComponent(q)}` : ''}`),
   getSimilarProductsByMasterSku: (masterSku: string) => request<{ masterSku: string; alternatives: Array<Product & { sellerName?: string }> }>(`/api/merchant/products/similar/${encodeURIComponent(masterSku)}`),
   createSellerProduct: (payload: {
-    productGroupId?: string;
+    productGroupId?: string | null;
     name: string;
     slug?: string;
     brand?: string;
@@ -1128,10 +1128,10 @@ export const api = {
     lowStockThreshold?: number;
     variants?: Array<{
       _id?: string;
-      colorGroupId?: string;
-      colorGroupName?: string;
-      optionLabel?: string;
-      optionValue?: string;
+      colorGroupId?: string | null;
+      colorGroupName?: string | null;
+      optionLabel?: string | null;
+      optionValue?: string | null;
       sku?: string;
       attributes?: Record<string, string>;
       stock: number;
@@ -1176,10 +1176,10 @@ export const api = {
       imageUrls?: string[];
       variants?: Array<{
         _id?: string;
-        colorGroupId?: string;
-        colorGroupName?: string;
-        optionLabel?: string;
-        optionValue?: string;
+        colorGroupId?: string | null;
+        colorGroupName?: string | null;
+        optionLabel?: string | null;
+        optionValue?: string | null;
         sku?: string;
         attributes?: Record<string, string>;
         stock: number;
@@ -1319,12 +1319,8 @@ export const api = {
   },
   getSellerProductDetail: (productId: string) =>
     request<{ product: Product & { statusLabel?: string; approvalNote?: string; approvalHistory?: any[] } }>(`/api/v1/seller/products/${encodeURIComponent(productId)}`),
-  updateSellerProduct: (productId: string, payload: Record<string, unknown>) =>
-    request<{ product: Product & { statusLabel?: string } }>(`/api/v1/seller/products/${encodeURIComponent(productId)}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   submitSellerProductForApproval: (productId: string) =>
     request<{ product: Product & { statusLabel?: string } }>(`/api/v1/seller/products/${encodeURIComponent(productId)}/submit`, { method: 'POST' }),
-  deleteSellerProduct: (productId: string) =>
-    request<{ archived: boolean; productId: string }>(`/api/v1/seller/products/${encodeURIComponent(productId)}`, { method: 'DELETE' }),
   getSellerInventory: (stockFilter = 'all', q = '') =>
     request<{ summary: { totalProducts: number; outOfStock: number; lowStock: number; healthyStock: number }; items: Array<Product & { statusLabel?: string }>; recentHistory: SellerInventoryAdjustment[] }>(
       `/api/v1/seller/inventory?stockFilter=${encodeURIComponent(stockFilter)}${q ? `&q=${encodeURIComponent(q)}` : ''}`,

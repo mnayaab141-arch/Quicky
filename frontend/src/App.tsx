@@ -47,14 +47,12 @@ const CityAdminPartnerDetailModal = lazy(() => import('./modules/cityAdmin/CityA
 const CityAdminRemunerationPage = lazy(() => import('./modules/cityAdmin/CityAdminRemunerationPage').then((m) => ({ default: m.CityAdminRemunerationPage })));
 const CityAdminNotificationsPage = lazy(() => import('./modules/cityAdmin/CityAdminNotificationsPage').then((m) => ({ default: m.CityAdminNotificationsPage })));
 const CityAdminCashSettlementPage = lazy(() => import('./modules/cityAdmin/CityAdminCashSettlementPage').then((m) => ({ default: m.CityAdminCashSettlementPage })));
-const SuperAdminCashSettlementsPanel = lazy(() => import('./modules/superAdmin/SuperAdminCashSettlementsPanel').then((m) => ({ default: m.SuperAdminCashSettlementsPanel })));
 const OrderReceiptsModal = lazy(() => import('./components/OrderReceiptsModal').then((m) => ({ default: m.OrderReceiptsModal })));
 const DeliveryPartnerCockpit = lazy(() => import('./modules/delivery/DeliveryPartnerCockpit').then((m) => ({ default: m.DeliveryPartnerCockpit })));
 const SellerPortal = lazy(() => import('./modules/seller/SellerPortal').then((m) => ({ default: m.SellerPortal })));
 const SellerOnboardingWizard = lazy(() => import('./pages/seller/SellerOnboardingWizard').then((m) => ({ default: m.SellerOnboardingWizard })));
 const CityAdminDeliveryResolutionPanel = lazy(() => import('./DeliveryEscalationSystem').then((m) => ({ default: m.CityAdminDeliveryResolutionPanel })));
 const CityAdminDisputeArbitrationPanel = lazy(() => import('./ReturnDisputeSystem').then((m) => ({ default: m.CityAdminDisputeArbitrationPanel })));
-const SuperAdminRefundsAndSettlementsView = lazy(() => import('./ReturnDisputeSystem').then((m) => ({ default: m.SuperAdminRefundsAndSettlementsView })));
 const SuperAdminSupportDeskPage = lazy(() => import('./SuperAdminWorkspace').then((m) => ({ default: m.SuperAdminSupportDeskPage })));
 const SuperAdminAssistedPayoutDeskPage = lazy(() => import('./SuperAdminWorkspace').then((m) => ({ default: m.SuperAdminAssistedPayoutDeskPage })));
 const CityAdminRaiseTicketModal = lazy(() => import('./SuperAdminWorkspace').then((m) => ({ default: m.CityAdminRaiseTicketModal })));
@@ -961,7 +959,6 @@ function SuperAdminCitiesPage(): ReactNode {
   const [state, setState] = useState('');
   const [directorySearch, setDirectorySearch] = useState('');
   const [saving, setSaving] = useState(false);
-  const [showAddForm, setShowAddForm] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
 
@@ -2506,53 +2503,6 @@ function SuperAdminSupportPage(): ReactNode {
   return <SuperAdminSupportDeskPage />;
 }
 
-function SuperAdminPaymentsPage(): ReactNode {
-  const [page, setPage] = useState(1);
-  const [paymentStatus, setPaymentStatus] = useState('');
-  const query = new URLSearchParams({ page: String(page), limit: '20' });
-  if (paymentStatus) query.set('paymentStatus', paymentStatus);
-  const result = useLoad(() => api.superAdminOrders(query), [page, paymentStatus]);
-  return (
-    <div className="super-admin-page">
-      <div className="super-admin-page-heading"><div><p className="super-admin-eyebrow">Finance</p><h1>Payments & Reconciliation</h1><p>Review payment method and verification state recorded on each order.</p></div></div>
-      <section className="super-admin-panel super-admin-order-directory">
-        <div className="super-admin-order-tools">
-          <label className="super-admin-search"><span aria-hidden="true">⌕</span><span>Filter payment status</span></label>
-          <select aria-label="Filter by payment status" value={paymentStatus} onChange={(event) => { setPage(1); setPaymentStatus(event.target.value); }}>
-            <option value="">All payment states</option><option value="pending_verification">Awaiting verification</option><option value="confirmed">Confirmed</option><option value="rejected">Rejected</option>
-          </select>
-        </div>
-        {result.error && <div className="super-admin-error" role="alert">{result.error}<button onClick={() => void result.reload()}>Retry</button></div>}
-        {result.loading ? <Loading label="Loading payment records…" /> : result.data?.data.length ? <div className="super-admin-table-wrap"><table className="super-admin-table"><thead><tr><th>Order</th><th>Customer</th><th>Method</th><th>Amount</th><th>Payment status</th><th>Order status</th><th>City</th></tr></thead><tbody>{result.data.data.map((order) => <tr key={order._id}><td><Link to={`/super-admin/orders/${order._id}`}>{order.orderReference}</Link></td><td>{order.customerId ? <Link to={`/super-admin/customers/${order.customerId}`}>{order.customerName}</Link> : order.customerName}</td><td>{order.paymentMethod.toUpperCase()}</td><td>{formatMoney(order.totalPaise)}</td><td><StatusBadge value={order.paymentStatus} /></td><td><StatusBadge value={order.fulfilmentStatus} /></td><td>{order.address?.city ? <Link to={`/super-admin/cities/${encodeURIComponent(order.address.city)}`}>{order.address.city}</Link> : 'Pickup'}</td></tr>)}</tbody></table></div> : <div className="super-admin-empty">No order payment records match this filter. Refunds, deposits, and COD reconciliation are not stored separately.</div>}
-        {result.data && result.data.pagination.totalPages > 1 && <Pagination page={page} pages={result.data.pagination.totalPages} onChange={setPage} />}
-      </section>
-    </div>
-  );
-}
-
-function SuperAdminRefundsPage(): ReactNode {
-  return (
-    <div className="super-admin-page">
-      <div className="super-admin-page-heading">
-        <div>
-          <p className="super-admin-eyebrow">Finance</p>
-          <h1>1-Click Refunds & Dispute Escalations</h1>
-          <p>Disburse refunds directly to linked Customer Bank Accounts for READY_FOR_REFUND orders and manage penalty ledgers.</p>
-        </div>
-      </div>
-      <SuperAdminRefundsAndSettlementsView />
-    </div>
-  );
-}
-
-function SuperAdminSettlementsPage(): ReactNode {
-  return <SuperAdminAssistedPayoutDeskPage initialTab="sellers" />;
-}
-
-function SuperAdminPayoutsPage(): ReactNode {
-  return <SuperAdminAssistedPayoutDeskPage initialTab="partners" />;
-}
-
 function SuperAdminReportsPage(): ReactNode {
   const overviewResult = useLoad(() => api.superAdminOverview(30), []);
   const citiesResult = useLoad(() => api.superAdminCities(), []);
@@ -2603,7 +2553,6 @@ function SuperAdminCommissionRatesPanel(): ReactNode {
   const [effectiveFrom, setEffectiveFrom] = useState(toDateTimeLocalValue(new Date().toISOString()));
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [showAddForm, setShowAddForm] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
 
@@ -3944,7 +3893,6 @@ function CityAdminServiceZonesPage(): ReactNode {
   const [requestOpen, setRequestOpen] = useState(false);
   const [requestText, setRequestText] = useState('');
   const [saving, setSaving] = useState(false);
-  const [showAddForm, setShowAddForm] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
 

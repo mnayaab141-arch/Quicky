@@ -299,8 +299,6 @@ interface CustomVariantBuilderProps {
 export function CustomVariantBuilder({
   masterSku,
   lockExistingSkus = false,
-  commonPriceRupees,
-  commonMrpRupees,
   commonImageUrls,
   categoryId,
   subcategoryId,

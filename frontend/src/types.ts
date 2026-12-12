@@ -957,6 +957,7 @@ export interface ProductCategory {
   categoryId: string;
   categoryName: string;
   icon: string;
+  isFoodCategory?: boolean;
   subcategories: ProductSubcategory[];
 }
 
@@ -1858,6 +1859,7 @@ export interface CityAdminOrder {
   deliveryPartnerHistory?: Array<{ userId?: string; name: string; phoneE164: string; assignedAt: string; unassignedAt: string; changeReason?: string }>;
   preDispatchInspection?: PreDispatchInspection;
   returnRequest?: OrderReturnRequest;
+  returnRequests?: OrderReturnRequest[];
   statusHistory?: Array<{ status: string; changedAt: string; note?: string }>;
   paymentEvents?: Array<{ status: string; createdAt: string; note?: string }>;
   doorstepPayment?: {

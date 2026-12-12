@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { api, resolveProductImageUrl } from './api';
 import type { SellerOrder } from './types';
 import { MeeshoSlipModal } from './components/MeeshoSlipModal';
+import { SellerHandoverPanel } from './modules/seller/SellerExtraViews';
 import { Notice } from './ui';
 
 function formatMoneyInr(paise: number): string {
