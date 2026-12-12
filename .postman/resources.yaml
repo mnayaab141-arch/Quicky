@@ -1,6 +1,6 @@
-# Use this workspace to collaborate
+# Quicky Postman Workspace binding
 workspace:
-  id: 87e04ba4-da0a-4c6e-8333-902ad1fd6716
+  id: cfe4c050-b677-4c5b-a5f7-5d3e951fa564
 
 localResources:
   environments:

@@ -17,10 +17,11 @@ node_modules/
 id_rsa
 id_ed25519
 
-# Local MCP configuration may contain database credentials or API tokens.
+# Local editor / AI agent scratch config.
 /.vscode/mcp.json
-
-# Local instruction dump can include copied credentials and session data.
+/.agents/
+/.agent/
+/.cursor/
 /instruction.md
 
 # Databases, dumps, and local data stores.
