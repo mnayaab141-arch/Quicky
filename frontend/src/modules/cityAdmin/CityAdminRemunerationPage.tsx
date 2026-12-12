@@ -54,24 +54,30 @@ export const CityAdminRemunerationPage: React.FC = () => {
 
           <div className="city-admin-metrics">
             <div className="city-admin-metric">
+              <div><span>Pending Payable Balance</span><span>💳</span></div>
+              <strong style={{ color: data.pendingRupees === 0 ? 'var(--ca-green-text)' : 'var(--ca-plum)' }}>
+                ₹{data.pendingRupees.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </strong>
+              <small style={{ fontWeight: 700, color: data.pendingRupees === 0 ? 'var(--ca-green-text)' : undefined }}>
+                {data.pendingRupees === 0 ? '✓ All Settled by Super Admin' : 'Awaiting Super Admin Payout'}
+              </small>
+            </div>
+            <div className="city-admin-metric">
+              <div><span>Already Paid</span><span>✅</span></div>
+              <strong>
+                ₹{Math.max(0, data.totalApprovedRupees - data.pendingRupees).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </strong>
+              <small>{data.payoutHistory.length} payout record(s) received</small>
+            </div>
+            <div className="city-admin-metric">
               <div><span>Monthly Base (₹{data.dailyRateRupees}/day)</span><span>📅</span></div>
-              <strong>₹{data.fixedMonthlyRupees.toFixed(2)}</strong>
-              <small>{data.eligibleDays} eligible day(s) in current cycle</small>
+              <strong>₹{data.fixedMonthlyRupees.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+              <small>{data.eligibleDays} eligible day(s) · Total Approved ₹{data.totalApprovedRupees.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</small>
             </div>
             <div className="city-admin-metric">
-              <div><span>Performance Rating</span><span>⭐</span></div>
-              <strong>{data.ratingStars ? `${data.ratingStars} / 5 ★` : 'Pending'}</strong>
-              <small>{data.ratingLocked ? 'Finalized & Locked' : '1–2★ 0% · 3★ 2% · 4★ 4% · 5★ 5%'}</small>
-            </div>
-            <div className="city-admin-metric">
-              <div><span>Incentive ({data.incentivePercent}%)</span><span>✨</span></div>
-              <strong>₹{data.incentiveRupees.toFixed(2)}</strong>
-              <small>Calculated on fixed monthly base</small>
-            </div>
-            <div className="city-admin-metric">
-              <div><span>Total Approved / Status</span><span>💰</span></div>
-              <strong>₹{data.totalApprovedRupees.toFixed(2)}</strong>
-              <small style={{ textTransform: 'uppercase', fontWeight: 700 }}>{data.paymentStatus}</small>
+              <div><span>Performance Rating &amp; Bonus</span><span>⭐</span></div>
+              <strong>{data.ratingStars ? `${data.ratingStars} / 5 ★ (+₹${data.incentiveRupees.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})` : 'Pending'}</strong>
+              <small>{data.ratingLocked ? `Finalized & Locked (${data.incentivePercent}%)` : '1–2★ 0% · 3★ 2% · 4★ 4% · 5★ 5%'}</small>
             </div>
           </div>
 

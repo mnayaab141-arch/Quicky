@@ -5,7 +5,13 @@ import { AppError } from '../../utils/AppError.js';
 import { authenticatedUserId } from '../../utils/authenticatedUser.js';
 import { AuditLog } from '../audit/auditLog.model.js';
 import { Settings } from './settings.model.js';
-import { deliveryPricingConfigSchema, settingsUpdateSchema } from './settings.schemas.js';
+import { commissionRatesUpdateSchema, deliveryPricingConfigSchema, settingsUpdateSchema } from './settings.schemas.js';
+import {
+  CONFIRMED_CATEGORY_COMMISSIONS,
+  getEffectiveCommissionRates,
+  getLatestCommissionRates,
+  normalizeCommissionRateMap,
+} from '../catalog/commissionRates.js';
 import {
   DEFAULT_CONFIRMED_DELIVERY_PRICING,
   resolveEffectiveDeliveryPricing,
@@ -30,6 +36,55 @@ function defaultDeliveryPricing() {
     version: 1,
     updatedBy: null as unknown,
     updatedAt: null as Date | null,
+  };
+}
+
+function commissionRatesResponse(settings: {
+  categoryCommissionRates?: Map<string, number> | Record<string, number>;
+  categoryCommissionRateVersions?: Array<{
+    version: number;
+    rates: Map<string, number> | Record<string, number>;
+    effectiveFrom: Date | string;
+    updatedBy?: unknown;
+    createdAt?: Date | string;
+  }>;
+}, at = new Date()) {
+  const effective = getEffectiveCommissionRates(settings, at);
+  const categories = CONFIRMED_CATEGORY_COMMISSIONS.map(({ key, label, aliases }) => ({
+    key,
+    label,
+    aliases: [key, ...aliases],
+    ratePercent: effective.rates[key]!,
+  }));
+  const ratesByCategory: Record<string, number> = {};
+  for (const category of categories) {
+    for (const alias of category.aliases) ratesByCategory[alias] = category.ratePercent;
+  }
+  return {
+    version: effective.version,
+    effectiveFrom: effective.effectiveFrom?.toISOString() ?? null,
+    rates: effective.rates,
+    ratesByCategory,
+    categories,
+  };
+}
+
+function adminCommissionRatesResponse(settings: Parameters<typeof commissionRatesResponse>[0]) {
+  const latest = getLatestCommissionRates(settings);
+  const versions = [...(settings.categoryCommissionRateVersions ?? [])]
+    .sort((a, b) => new Date(a.effectiveFrom).getTime() - new Date(b.effectiveFrom).getTime() || a.version - b.version);
+  const active = commissionRatesResponse(settings);
+  return {
+    ...active,
+    draftRates: latest,
+    nextVersion: Math.max(1, ...versions.map((entry) => entry.version + 1)),
+    versions: versions.map((entry) => ({
+      version: entry.version,
+      rates: normalizeCommissionRateMap(entry.rates),
+      effectiveFrom: new Date(entry.effectiveFrom).toISOString(),
+      updatedBy: entry.updatedBy ? String(entry.updatedBy) : null,
+      createdAt: entry.createdAt ? new Date(entry.createdAt).toISOString() : null,
+    })),
   };
 }
 
@@ -87,6 +142,62 @@ export const getPublicServiceArea: RequestHandler = async (_req, res) => {
     },
     policies: settings.policies,
   });
+};
+
+export const getPublicCommissionRates: RequestHandler = async (_req, res) => {
+  const settings = await Settings.findOne({ key: 'global' })
+    .select('categoryCommissionRates categoryCommissionRateVersions')
+    .lean();
+  sendData(res, commissionRatesResponse(settings ?? {}));
+};
+
+export const getAdminCommissionRates: RequestHandler = async (_req, res) => {
+  const settings = await Settings.findOne({ key: 'global' })
+    .select('categoryCommissionRates categoryCommissionRateVersions')
+    .lean();
+  sendData(res, adminCommissionRatesResponse(settings ?? {}));
+};
+
+export const updateAdminCommissionRates: RequestHandler = async (req, res) => {
+  const input = commissionRatesUpdateSchema.parse(req.body);
+  const actorId = authenticatedUserId(req);
+  const session = await mongoose.startSession();
+  let savedSettings;
+  try {
+    savedSettings = await session.withTransaction(async () => {
+      const existing = await Settings.findOne({ key: 'global' }).session(session).lean();
+      const previous = commissionRatesResponse(existing ?? {});
+      const nextVersion = Math.max(
+        1,
+        ...(existing?.categoryCommissionRateVersions ?? []).map((entry) => entry.version + 1),
+      );
+      const version = {
+        version: nextVersion,
+        rates: input.rates,
+        effectiveFrom: new Date(input.effectiveFrom),
+        updatedBy: new mongoose.Types.ObjectId(actorId),
+        createdAt: new Date(),
+      };
+      const updated = await Settings.findOneAndUpdate(
+        { key: 'global' },
+        { $push: { categoryCommissionRateVersions: version }, $setOnInsert: { key: 'global' } },
+        { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true, session },
+      );
+      if (!updated) throw new AppError(500, 'INTERNAL_ERROR', 'Unable to save category commission rates.');
+      await AuditLog.create([{
+        actorId,
+        action: 'settings.category_commission_rates_updated',
+        resourceType: 'settings',
+        resourceId: String(updated.id),
+        metadata: { previousVersion: previous.version, nextVersion, effectiveFrom: version.effectiveFrom, rates: input.rates },
+      }], { session });
+      return updated;
+    });
+  } finally {
+    await session.endSession();
+  }
+  if (!savedSettings) throw new AppError(500, 'INTERNAL_ERROR', 'Unable to save category commission rates.');
+  sendData(res, adminCommissionRatesResponse(savedSettings));
 };
 
 export const getAdminSettings: RequestHandler = async (_req, res) => {

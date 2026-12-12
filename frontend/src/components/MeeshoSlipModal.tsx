@@ -1,6 +1,27 @@
 import React, { useState } from 'react';
 import QRCode from 'qrcode';
+import { resolveProductImageUrl } from '../api';
 import type { SellerOrder, OrderAddressSnapshot } from '../types';
+
+const INTERNAL_VARIANT_KEYS = new Set(['sellingprice', 'mrp', 'baseprice']);
+const INACTIVE_ITEM_STATUSES = new Set(['rejected', 'confirmation_timeout', 'cancelled']);
+
+function dedupeAddressParts(parts: Array<string | undefined | null>): string {
+  const seen = new Set<string>();
+  const clean: string[] = [];
+  for (const raw of parts) {
+    if (!raw) continue;
+    for (const seg of String(raw).split(',')) {
+      const trimmed = seg.trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      clean.push(trimmed);
+    }
+  }
+  return clean.join(', ');
+}
 
 interface MeeshoSlipModalProps {
   order: SellerOrder | any;
@@ -252,8 +273,14 @@ export const MeeshoSlipModal: React.FC<MeeshoSlipModalProps> = ({
 
   const isCod =
     order.paymentMethod === 'cash' ||
+    order.paymentMethod === 'doorstep_upi' ||
     (order.paymentStatus === 'pending_verification' && order.paymentMethod !== 'upi');
-  const paymentModeText = isCod ? 'Cash on Delivery (COD)' : 'Prepaid (Online / UPI)';
+  const paymentModeText =
+    order.paymentMethod === 'doorstep_upi'
+      ? 'Doorstep UPI (Pay on Delivery)'
+      : isCod
+        ? 'Cash on Delivery (COD)'
+        : 'Prepaid (Online / UPI)';
 
   // Determine whether seller is GSTIN Registered or Non-GST Enrolment ID
   const isGstRegistered = Boolean(
@@ -306,26 +333,25 @@ export const MeeshoSlipModal: React.FC<MeeshoSlipModalProps> = ({
     postalCode: '470661',
   };
 
-  const streetLine = [
+  const streetLine = dedupeAddressParts([
     addr.houseNumber,
     addr.street,
     addr.addressLine1,
     addr.addressLine2,
     addr.landmark ? `Near ${addr.landmark}` : '',
     addr.locality,
-  ]
-    .filter(Boolean)
-    .join(', ');
+  ]);
 
-  const cityStatePinLine = `${addr.city || 'Damoh'}, Madhya Pradesh - ${addr.postalCode || '470661'}`;
+  const cityStatePinLine = `${addr.city || 'Damoh'}, ${addr.state || 'Madhya Pradesh'} - ${addr.postalCode || '470661'}`;
+  const cleanSellerAddress = dedupeAddressParts([effectiveSellerAddress]);
 
-  // Line Items with relative GST / HSN
-  const rawItems =
+  // Line Items with relative GST / HSN (active items billed; unavailable/rejected items noted separately)
+  const allOrderItems =
     order.items && order.items.length > 0
       ? order.items
       : [
           {
-            productName: 'Handcrafted Artisan SHG Product',
+            productName: 'Handcrafted Local Product',
             quantity: 1,
             unitPricePaise: order.subtotalPaise || 75000,
             lineTotalPaise: order.subtotalPaise || 75000,
@@ -334,10 +360,17 @@ export const MeeshoSlipModal: React.FC<MeeshoSlipModalProps> = ({
           },
         ];
 
+  const activeItemsList = allOrderItems.filter((it: any) => !INACTIVE_ITEM_STATUSES.has(it.itemStatus || ''));
+  const unavailableItemsList = allOrderItems.filter((it: any) => INACTIVE_ITEM_STATUSES.has(it.itemStatus || ''));
+  const rawItems = activeItemsList.length > 0 ? activeItemsList : allOrderItems;
+
   let computedSubtotalPaise = 0;
   let totalCgstPaise = 0;
   let totalSgstPaise = 0;
   let totalTaxablePaise = 0;
+  let totalCommissionPaise = 0;
+  let totalBeforeCommissionPaise = 0;
+  let totalSellerNetPayablePaise = 0;
 
   const lineRows = rawItems.map((it: any, idx: number) => {
     const qty = it.quantity || 1;
@@ -346,7 +379,20 @@ export const MeeshoSlipModal: React.FC<MeeshoSlipModalProps> = ({
     const unitPricePaise = it.unitPricePaise || Math.round(lineTotalPaise / qty);
     computedSubtotalPaise += lineTotalPaise;
 
-    const hsnCode = it.hsnCode || (isGstRegistered ? '09024020' : 'Exempt (Sec 23)');
+    const commissionRatePercent = it.commissionRatePercent != null ? Number(it.commissionRatePercent) : 10;
+    const rawCommissionPaise =
+      it.commissionPaise != null
+        ? Number(it.commissionPaise)
+        : Math.round((lineTotalPaise * commissionRatePercent) / 100);
+    const commissionPaise = Math.max(0, Math.min(lineTotalPaise, rawCommissionPaise));
+    const amountBeforeCommissionPaise = Math.max(0, lineTotalPaise - commissionPaise);
+    const sellerNetPayablePaise = amountBeforeCommissionPaise;
+
+    totalCommissionPaise += commissionPaise;
+    totalBeforeCommissionPaise += amountBeforeCommissionPaise;
+    totalSellerNetPayablePaise += sellerNetPayablePaise;
+
+    const hsnCode = it.hsnCode || (isGstRegistered ? '09024020' : 'Exempt');
     const gstRate = isGstRegistered ? (it.gstRate ?? 5) : 0;
 
     let itemCgstPaise = it.cgstPaise ?? 0;
@@ -364,16 +410,20 @@ export const MeeshoSlipModal: React.FC<MeeshoSlipModalProps> = ({
     totalCgstPaise += itemCgstPaise;
     totalSgstPaise += itemSgstPaise;
 
+    const cleanVariantEntries = Object.entries(it.variantAttributes || {}).filter(
+      ([k, v]) => Boolean(v) && !INTERNAL_VARIANT_KEYS.has(k.toLowerCase()),
+    );
     const variantText =
-      it.variantAttributes && Object.keys(it.variantAttributes).length > 0
-        ? ` (${Object.entries(it.variantAttributes)
-            .map(([k, v]) => `${k}: ${v}`)
-            .join(', ')})`
+      cleanVariantEntries.length > 0
+        ? ` (${cleanVariantEntries.map(([k, v]) => `${k}: ${v}`).join(', ')})`
         : '';
 
     return {
-      sNo: `${idx + 1}.`,
+      sNo: `${idx + 1}`,
+      productName: it.productName,
       description: `${it.productName}${variantText}`,
+      variantEntries: cleanVariantEntries as Array<[string, string]>,
+      imageUrl: it.imageUrl ? resolveProductImageUrl(it.imageUrl) : '',
       sku: it.sku || undefined,
       hsnCode,
       gstRate,
@@ -383,13 +433,20 @@ export const MeeshoSlipModal: React.FC<MeeshoSlipModalProps> = ({
       itemCgstPaise,
       itemSgstPaise,
       lineTotalPaise,
+      commissionRatePercent,
+      commissionPaise,
+      amountBeforeCommissionPaise,
+      sellerNetPayablePaise,
     };
   });
 
   const subtotalPaise = computedSubtotalPaise;
   const discountPaise = order.discountPaise || 0;
-  const shippingPaise = order.deliveryFeePaise ?? 1500;
-  const grandTotalPaise = order.totalPaise || (subtotalPaise - discountPaise + shippingPaise);
+  const shippingPaise = activeItemsList.length === 0 ? 0 : (order.deliveryFeePaise ?? 0);
+  const grandTotalPaise =
+    activeItemsList.length === 0
+      ? 0
+      : (order.totalPaise != null ? order.totalPaise : subtotalPaise - discountPaise + shippingPaise);
 
   const [scanPreview, setScanPreview] = useState<'qr' | 'barcode' | null>(null);
 
@@ -416,16 +473,6 @@ export const MeeshoSlipModal: React.FC<MeeshoSlipModalProps> = ({
     `Payment: ${paymentModeText}`,
     'Status: AUTHENTICATED LEGAL TAX DOCUMENT',
   ].join('\n');
-
-  const doubleRule: React.CSSProperties = {
-    borderTop: '3px double #000000',
-    margin: '10px 0',
-  };
-
-  const dashedRule: React.CSSProperties = {
-    borderTop: '1.5px dashed #000000',
-    margin: '8px 0',
-  };
 
   return (
     <div
@@ -623,7 +670,7 @@ export const MeeshoSlipModal: React.FC<MeeshoSlipModalProps> = ({
         </div>
       )}
 
-      {/* Printable Bill of Supply Sheet */}
+      {/* Printable Beautified Bill of Supply / Tax Invoice Sheet */}
       <div
         id="meesho-printable-sheet"
         className="meesho-sheet"
@@ -631,371 +678,558 @@ export const MeeshoSlipModal: React.FC<MeeshoSlipModalProps> = ({
           width: '100%',
           maxWidth: '760px',
           background: '#ffffff',
-          color: '#000000',
-          fontFamily: '"Courier New", Courier, "Liberation Mono", monospace',
-          padding: '24px 28px',
-          boxShadow: '0 12px 30px rgba(0,0,0,0.25)',
-          borderRadius: '0 0 12px 12px',
+          color: '#0f172a',
+          fontFamily: '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif',
+          padding: 0,
+          boxShadow: '0 20px 50px rgba(15, 23, 42, 0.32)',
+          borderRadius: '0 0 16px 16px',
           boxSizing: 'border-box',
-          border: '2px solid #000000',
+          border: '1.5px solid #e2e8f0',
+          overflow: 'hidden',
           fontSize: '12.5px',
-          lineHeight: 1.45,
+          lineHeight: 1.5,
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* ================================================================== */}
-        {/* TOP HEADER WITH RETAIL BARCODE, BILL OF SUPPLY TITLE, AND QR CODE  */}
-        {/* ================================================================== */}
-        <div style={doubleRule} />
-
+        {/* Top Quicky Brand Accent Strip */}
         <div
-          className="meesho-header-grid"
           style={{
-            display: 'grid',
-            gridTemplateColumns: '215px 1fr 110px',
-            alignItems: 'center',
-            gap: '12px',
-            padding: '4px 0',
+            height: '6px',
+            background: 'linear-gradient(90deg, #4A0E4E 0%, #7C3AED 55%, #10B981 100%)',
           }}
-        >
-          {/* Left: Brand & Retail Barcode */}
-          <div style={{ textAlign: 'left' }}>
-            <div style={{ fontWeight: 900, fontSize: '14px', letterSpacing: '0.05em', marginBottom: '4px', fontFamily: 'Arial, sans-serif' }}>
-              QUICKY RETAIL SLIP
-            </div>
-            <SvgBarcode
-              value={ref}
-              height={36}
-              width={205}
-              label={ref}
-              onInspect={() => setScanPreview('barcode')}
-            />
-          </div>
+        />
 
-          {/* Center: BILL OF SUPPLY or TAX INVOICE Heading */}
-          <div style={{ textAlign: 'center' }}>
-            <div
-              style={{
-                fontSize: '20px',
-                fontWeight: 900,
-                letterSpacing: '0.08em',
-                textTransform: 'uppercase',
-                fontFamily: 'Arial, Helvetica, sans-serif',
-              }}
-            >
-              {documentTitle}
-            </div>
-            <div style={{ fontSize: '11px', fontWeight: 700, marginTop: '3px' }}>
-              {documentSubtitle}
-            </div>
-            <div
-              style={{
-                display: 'inline-block',
-                marginTop: '5px',
-                padding: '2px 8px',
-                border: '1px solid #000',
-                fontSize: '10.5px',
-                fontWeight: 800,
-              }}
-            >
-              PAYMENT: {paymentModeText.toUpperCase()}
-            </div>
-          </div>
-
-          {/* Right: Retail Verification QR */}
-          <div style={{ textAlign: 'right' }}>
-            <SvgQrCode
-              text={qrVerificationPayload}
-              size={88}
-              onInspect={() => setScanPreview('qr')}
-            />
-          </div>
-        </div>
-
-        <div style={doubleRule} />
-
-        {/* ================================================================== */}
-        {/* SELLER DETAILS (LEFT) & INVOICE / ORDER METADATA (RIGHT)           */}
-        {/* ================================================================== */}
-        <div
-          className="meesho-address-grid"
-          style={{
-            display: 'grid',
-            gridTemplateColumns: '1.15fr 1fr',
-            gap: '16px',
-            padding: '4px 0 8px',
-          }}
-        >
-          {/* Left Column */}
-          <div>
-            <div>
-              <strong>Seller Name:</strong> {effectiveSellerName}
-            </div>
-            <div>
-              <strong>Address:</strong> {effectiveSellerAddress}
-            </div>
-            <div>
-              <strong>{sellerTaxIdLabel}:</strong> {sellerTaxIdValue}
-            </div>
-            {sellerPhone && (
-              <div>
-                <strong>Phone:</strong> {sellerPhone}
-              </div>
-            )}
-            <div>
-              <strong>State Code:</strong> 23 (Madhya Pradesh)
-            </div>
-          </div>
-
-          {/* Right Column */}
-          <div>
-            <div>
-              <strong>Invoice No:</strong> {invoiceNo}
-            </div>
-            <div>
-              <strong>Order ID:</strong> {ref}
-            </div>
-            <div>
-              <strong>Date:</strong> {formattedDate}
-            </div>
-            <div>
-              <strong>PAN:</strong> {panNumber}
-            </div>
-          </div>
-        </div>
-
-        {/* ================================================================== */}
-        {/* BILL TO / SHIP TO (CUSTOMER)                                       */}
-        {/* ================================================================== */}
-        <div style={{ marginTop: '6px', paddingBottom: '4px' }}>
-          <div style={{ fontWeight: 900, textDecoration: 'underline', marginBottom: '2px' }}>
-            Bill To / Ship To:
-          </div>
-          <div style={{ fontWeight: 800 }}>{customerName}</div>
-          <div>{streetLine}</div>
-          <div>{cityStatePinLine}</div>
-          {customerPhone && <div>Contact: {customerPhone}</div>}
-          <div style={{ marginTop: '3px', fontWeight: 800 }}>
-            Place of Supply: Madhya Pradesh (23) — [Intra-State Delivery · Damoh]
-          </div>
-        </div>
-
-        {/* ================================================================== */}
-        {/* LINE ITEMS TABLE                                                   */}
-        {/* ================================================================== */}
-        <div style={dashedRule} />
-
-        <div className="meesho-table-scroll" style={{ width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-          <table
+        <div style={{ padding: '22px 26px 24px' }}>
+          {/* TOP HEADER WITH BRAND, BARCODE, DOCUMENT TITLE & QR CODE */}
+          <div
+            className="meesho-header-grid"
             style={{
-              width: '100%',
-              minWidth: '540px',
-              borderCollapse: 'collapse',
-              fontSize: '12px',
+              display: 'grid',
+              gridTemplateColumns: '195px 1fr 104px',
+              alignItems: 'center',
+              gap: '14px',
+              paddingBottom: '16px',
+              borderBottom: '2px solid #f1f5f9',
             }}
           >
-            <thead>
-              <tr style={{ fontWeight: 900, textAlign: 'left' }}>
-                <th style={{ padding: '4px 6px 6px 0', width: '40px' }}>S.No</th>
-                <th style={{ padding: '4px 6px 6px 0' }}>Item Description</th>
-                <th style={{ padding: '4px 6px 6px 0', width: '80px' }}>HSN/SAC</th>
-                <th style={{ padding: '4px 6px 6px 0', width: '50px', textAlign: 'center' }}>Qty</th>
-                <th style={{ padding: '4px 6px 6px 0', width: '85px', textAlign: 'right' }}>Unit Price</th>
-                {isGstRegistered ? (
-                  <>
-                    <th style={{ padding: '4px 6px 6px 0', width: '75px', textAlign: 'right' }}>CGST</th>
-                    <th style={{ padding: '4px 6px 6px 0', width: '75px', textAlign: 'right' }}>SGST</th>
-                  </>
-                ) : (
-                  <th style={{ padding: '4px 6px 6px 0', width: '85px', textAlign: 'center' }}>GST (0%)</th>
-                )}
-                <th style={{ padding: '4px 0 6px 6px', width: '95px', textAlign: 'right' }}>Amount</th>
-              </tr>
-              <tr>
-                <td colSpan={isGstRegistered ? 8 : 7} style={{ padding: 0 }}>
-                  <div style={{ borderTop: '1.5px dashed #000000', marginBottom: '6px' }} />
-                </td>
-              </tr>
-            </thead>
-            <tbody>
-              {lineRows.map((row: any) => (
-                <tr key={row.sNo}>
-                  <td style={{ padding: '4px 6px 4px 0', verticalAlign: 'top' }}>{row.sNo}</td>
-                  <td style={{ padding: '4px 6px 4px 0', fontWeight: 700, verticalAlign: 'top' }}>
-                    <div>{row.description}</div>
-                    {row.sku && (
-                      <div style={{ fontSize: '10px', fontFamily: 'monospace', fontWeight: 600, color: '#334155' }}>
-                        SKU: {row.sku}
-                      </div>
-                    )}
-                  </td>
-                  <td style={{ padding: '4px 6px 4px 0', fontFamily: 'monospace', fontSize: '11px', verticalAlign: 'top' }}>
-                    {row.hsnCode}
-                  </td>
-                  <td style={{ padding: '4px 6px 4px 0', textAlign: 'center', verticalAlign: 'top' }}>
-                    {row.qty}
-                  </td>
-                  <td style={{ padding: '4px 6px 4px 0', textAlign: 'right', verticalAlign: 'top' }}>
-                    {formatInr(row.unitPricePaise)}
-                  </td>
-                  {isGstRegistered ? (
-                    <>
-                      <td style={{ padding: '4px 6px 4px 0', textAlign: 'right', fontSize: '11px', verticalAlign: 'top' }}>
-                        {row.gstRate > 0 ? `${(row.gstRate / 2).toFixed(1)}% (${formatInr(row.itemCgstPaise)})` : '₹0.00'}
-                      </td>
-                      <td style={{ padding: '4px 6px 4px 0', textAlign: 'right', fontSize: '11px', verticalAlign: 'top' }}>
-                        {row.gstRate > 0 ? `${(row.gstRate / 2).toFixed(1)}% (${formatInr(row.itemSgstPaise)})` : '₹0.00'}
-                      </td>
-                    </>
-                  ) : (
-                    <td style={{ padding: '4px 6px 4px 0', textAlign: 'center', fontSize: '11px', color: '#166534', fontWeight: 700, verticalAlign: 'top' }}>
-                      0.0% (Exempt)
-                    </td>
-                  )}
-                  <td style={{ padding: '4px 0 4px 6px', textAlign: 'right', fontWeight: 700, verticalAlign: 'top' }}>
-                    {formatInr(row.lineTotalPaise)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-
-        <div style={dashedRule} />
-
-        {/* ================================================================== */}
-        {/* SUBTOTAL, DISCOUNT, SHIPPING, GST, GRAND TOTAL                     */}
-        {/* ================================================================== */}
-        <div className="meesho-totals-wrap" style={{ display: 'flex', justifyContent: 'flex-end' }}>
-          <div style={{ width: '310px' }}>
-            {isGstRegistered ? (
-              <>
-                <div style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 0' }}>
-                  <span>Taxable Goods Value:</span>
-                  <strong>{formatInr(totalTaxablePaise)}</strong>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 0' }}>
-                  <span>CGST (Intra-State MP):</span>
-                  <span>{formatInr(totalCgstPaise)}</span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 0' }}>
-                  <span>SGST (Intra-State MP):</span>
-                  <span>{formatInr(totalSgstPaise)}</span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 0', color: '#64748b', fontSize: '11.5px' }}>
-                  <span>IGST (Inter-State):</span>
-                  <span>₹0.00 (N/A)</span>
-                </div>
-              </>
-            ) : (
-              <>
-                <div style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 0' }}>
-                  <span>Goods Subtotal:</span>
-                  <strong>{formatInr(subtotalPaise)}</strong>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 0', color: '#166534' }}>
-                  <span>CGST (0% - Non-GST Enrolment):</span>
-                  <span>₹0.00</span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 0', color: '#166534' }}>
-                  <span>SGST (0% - Non-GST Enrolment):</span>
-                  <span>₹0.00</span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 0', color: '#64748b', fontSize: '11.5px' }}>
-                  <span>IGST (Inter-State):</span>
-                  <span>₹0.00 (N/A)</span>
-                </div>
-              </>
-            )}
-
-            <div style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 0' }}>
-              <span>Delivery Charge (Flat):</span>
-              <span>{formatInr(shippingPaise)}</span>
+            {/* Left: Quicky Brand & Code-128B Barcode */}
+            <div style={{ textAlign: 'left' }}>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', marginBottom: '6px' }}>
+                <span
+                  style={{
+                    background: '#4A0E4E',
+                    color: '#ffffff',
+                    fontWeight: 900,
+                    fontSize: '12px',
+                    letterSpacing: '0.06em',
+                    padding: '3px 8px',
+                    borderRadius: '6px',
+                  }}
+                >
+                  QUICKY
+                </span>
+                <span style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                  Retail Slip
+                </span>
+              </div>
+              <SvgBarcode
+                value={ref}
+                height={34}
+                width={190}
+                label={ref}
+                onInspect={() => setScanPreview('barcode')}
+              />
             </div>
 
-            {discountPaise > 0 && (
-              <div style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 0', color: '#166534' }}>
-                <span>Promotional Discount:</span>
-                <span>-{formatInr(discountPaise)}</span>
+            {/* Center: BILL OF SUPPLY or TAX INVOICE Heading */}
+            <div style={{ textAlign: 'center' }}>
+              <div
+                style={{
+                  fontSize: '21px',
+                  fontWeight: 900,
+                  letterSpacing: '0.06em',
+                  color: '#4A0E4E',
+                  textTransform: 'uppercase',
+                }}
+              >
+                {documentTitle}
               </div>
-            )}
+              <div style={{ fontSize: '10.5px', fontWeight: 600, color: '#64748b', marginTop: '2px' }}>
+                {documentSubtitle}
+              </div>
+              <div
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  marginTop: '7px',
+                  padding: '3px 10px',
+                  borderRadius: '999px',
+                  background: isCod ? '#fef3c7' : '#dcfce7',
+                  color: isCod ? '#92400e' : '#166534',
+                  border: `1px solid ${isCod ? '#f59e0b' : '#22c55e'}`,
+                  fontSize: '10.5px',
+                  fontWeight: 800,
+                  letterSpacing: '0.03em',
+                }}
+              >
+                <span>{isCod ? '💵' : '✓'}</span>
+                <span>{paymentModeText.toUpperCase()}</span>
+              </div>
+            </div>
 
-            <div style={dashedRule} />
+            {/* Right: Retail Verification QR */}
+            <div style={{ textAlign: 'right' }}>
+              <div style={{ display: 'inline-block', padding: '5px', borderRadius: '10px', border: '1px solid #e2e8f0', background: '#ffffff' }}>
+                <SvgQrCode
+                  text={qrVerificationPayload}
+                  size={82}
+                  onInspect={() => setScanPreview('qr')}
+                />
+              </div>
+            </div>
+          </div>
 
+          {/* SELLER, CUSTOMER & INVOICE META CARDS */}
+          <div
+            className="meesho-address-grid"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr',
+              gap: '12px',
+              marginTop: '14px',
+            }}
+          >
+            {/* Sold By Card */}
             <div
               style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                fontSize: '15px',
-                fontWeight: 900,
-                padding: '2px 0',
+                padding: '12px 14px',
+                borderRadius: '10px',
+                background: '#faf8fc',
+                border: '1px solid #ede9fe',
               }}
             >
-              <span>GRAND TOTAL:</span>
-              <span>{formatInr(grandTotalPaise)}</span>
+              <div style={{ fontSize: '10px', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.06em', color: '#6b21a8', marginBottom: '5px' }}>
+                Sold By (Seller)
+              </div>
+              <div style={{ fontSize: '13.5px', fontWeight: 800, color: '#0f172a' }}>{effectiveSellerName}</div>
+              {order.sellerPickup?.ownerName && (
+                <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '1px' }}>
+                  Owner / Rep: <strong style={{ color: '#1e293b' }}>{order.sellerPickup.ownerName}</strong>
+                </div>
+              )}
+              <div style={{ fontSize: '11.5px', color: '#475569', marginTop: '3px' }}>{cleanSellerAddress}</div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '6px', fontSize: '11px', color: '#334155' }}>
+                <span><strong>{sellerTaxIdLabel}:</strong> {sellerTaxIdValue}</span>
+                <span><strong>PAN:</strong> {panNumber}</span>
+              </div>
+              <div style={{ fontSize: '11px', color: '#475569', marginTop: '2px' }}>
+                {(sellerPhone || order.sellerPickup?.phoneE164) && (
+                  <span style={{ marginRight: '10px' }}><strong>Phone:</strong> {sellerPhone || order.sellerPickup?.phoneE164}</span>
+                )}
+                <span><strong>State:</strong> Madhya Pradesh (23)</span>
+              </div>
+            </div>
+
+            {/* Invoice Metadata & Bill To Card */}
+            <div style={{ display: 'grid', gap: '10px' }}>
+              <div
+                style={{
+                  padding: '10px 14px',
+                  borderRadius: '10px',
+                  background: '#f8fafc',
+                  border: '1px solid #e2e8f0',
+                  display: 'grid',
+                  gridTemplateColumns: '1fr 1fr',
+                  gap: '6px 12px',
+                  fontSize: '11.5px',
+                }}
+              >
+                <div>
+                  <span style={{ display: 'block', fontSize: '10px', fontWeight: 700, textTransform: 'uppercase', color: '#64748b' }}>Invoice No</span>
+                  <strong style={{ color: '#0f172a', fontFamily: 'monospace', fontSize: '12px' }}>{invoiceNo}</strong>
+                </div>
+                <div>
+                  <span style={{ display: 'block', fontSize: '10px', fontWeight: 700, textTransform: 'uppercase', color: '#64748b' }}>Order Date</span>
+                  <strong style={{ color: '#0f172a' }}>{formattedDate}</strong>
+                </div>
+                <div style={{ gridColumn: '1 / -1' }}>
+                  <span style={{ display: 'block', fontSize: '10px', fontWeight: 700, textTransform: 'uppercase', color: '#64748b' }}>Parent Order ID</span>
+                  <strong style={{ color: '#4A0E4E', fontFamily: 'monospace', fontSize: '11.5px' }}>{ref}</strong>
+                </div>
+              </div>
+
+              <div
+                style={{
+                  padding: '10px 14px',
+                  borderRadius: '10px',
+                  background: '#f0fdf4',
+                  border: '1px solid #bbf7d0',
+                }}
+              >
+                <div style={{ fontSize: '10px', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.06em', color: '#15803d', marginBottom: '3px' }}>
+                  Bill To / Ship To
+                </div>
+                <div style={{ fontSize: '13px', fontWeight: 800, color: '#0f172a' }}>{customerName}</div>
+                <div style={{ fontSize: '11.5px', color: '#334155', marginTop: '2px' }}>{streetLine}</div>
+                <div style={{ fontSize: '11.5px', color: '#334155' }}>{cityStatePinLine}</div>
+                {customerPhone && (
+                  <div style={{ fontSize: '11px', color: '#166534', fontWeight: 700, marginTop: '3px' }}>
+                    Contact: {customerPhone} · Intra-State Supply (MP - 23)
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* BEAUTIFIED LINE ITEMS TABLE WITH PRODUCT PHOTOS (ZERO HORIZONTAL CLIPPING) */}
+          <div style={{ marginTop: '16px', borderRadius: '10px', border: '1px solid #e2e8f0', overflow: 'hidden' }}>
+            <table
+              className="meesho-items-table"
+              style={{
+                width: '100%',
+                borderCollapse: 'collapse',
+                fontSize: '11.5px',
+              }}
+            >
+              <thead>
+                <tr style={{ background: '#4A0E4E', color: '#ffffff', textAlign: 'left' }}>
+                  <th className="bill-th" style={{ padding: '9px 6px', width: '24px', textAlign: 'center' }}>#</th>
+                  <th className="bill-th" style={{ padding: '9px 6px' }}>Product &amp; Variant</th>
+                  <th className="bill-th" style={{ padding: '9px 5px', width: '36px', textAlign: 'center' }}>Qty</th>
+                  <th className="bill-th" style={{ padding: '9px 6px', width: '74px', textAlign: 'right' }}>Before Comm.</th>
+                  <th className="bill-th" style={{ padding: '9px 5px', width: '52px', textAlign: 'right' }}>Rate</th>
+                  <th className="bill-th" style={{ padding: '9px 6px', width: '74px', textAlign: 'right' }}>Quicky Comm.</th>
+                  <th className="bill-th" style={{ padding: '9px 6px', width: '76px', textAlign: 'right' }}>Net to Seller</th>
+                  <th className="bill-th" style={{ padding: '9px 8px 9px 5px', width: '80px', textAlign: 'right' }}>Cust. Paid</th>
+                </tr>
+              </thead>
+              <tbody>
+                {lineRows.map((row: any, rIdx: number) => (
+                  <tr
+                    key={row.sNo}
+                    style={{
+                      background: rIdx % 2 === 1 ? '#faf8fc' : '#ffffff',
+                      borderTop: '1px solid #e2e8f0',
+                    }}
+                  >
+                    <td style={{ padding: '10px 8px', textAlign: 'center', fontWeight: 700, color: '#64748b', verticalAlign: 'middle' }}>
+                      {row.sNo}
+                    </td>
+                    <td style={{ padding: '10px 8px', verticalAlign: 'middle' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                        <div
+                          style={{
+                            width: '44px',
+                            height: '44px',
+                            borderRadius: '8px',
+                            overflow: 'hidden',
+                            border: '1px solid #e2e8f0',
+                            background: '#f8fafc',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            flexShrink: 0,
+                          }}
+                        >
+                          {row.imageUrl ? (
+                            <img
+                              src={row.imageUrl}
+                              alt={row.productName}
+                              style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                            />
+                          ) : (
+                            <span style={{ fontSize: '16px' }}>🛍️</span>
+                          )}
+                        </div>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontWeight: 800, color: '#0f172a', fontSize: '12.5px', lineHeight: 1.3 }}>
+                            {row.productName}
+                          </div>
+                          {row.variantEntries.length > 0 && (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '3px' }}>
+                              {row.variantEntries.map(([k, v]: [string, string]) => (
+                                <span
+                                  key={k}
+                                  style={{
+                                    fontSize: '10px',
+                                    fontWeight: 700,
+                                    padding: '1px 6px',
+                                    borderRadius: '4px',
+                                    background: '#f3e8ff',
+                                    color: '#581c87',
+                                    border: '1px solid #e9d5ff',
+                                  }}
+                                >
+                                  {k}: {v}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          <div style={{ fontSize: '10px', fontFamily: 'monospace', color: '#64748b', marginTop: '2px' }}>
+                            {[
+                              row.sku ? `SKU: ${row.sku}` : '',
+                              `HSN: ${row.hsnCode}`,
+                              isGstRegistered && row.gstRate > 0
+                                ? `GST ${row.gstRate}% (CGST ${formatInr(row.itemCgstPaise)} + SGST ${formatInr(row.itemSgstPaise)})`
+                                : 'GST: 0% Exempt',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </div>
+                        </div>
+                      </div>
+                    </td>
+                    <td style={{ padding: '10px 5px', textAlign: 'center', verticalAlign: 'middle' }}>
+                      <span
+                        style={{
+                          display: 'inline-block',
+                          minWidth: '24px',
+                          padding: '2px 7px',
+                          borderRadius: '999px',
+                          background: '#f1f5f9',
+                          color: '#0f172a',
+                          fontWeight: 800,
+                          fontSize: '11.5px',
+                        }}
+                      >
+                        {row.qty}
+                      </span>
+                    </td>
+                    <td style={{ padding: '10px 6px', textAlign: 'right', color: '#334155', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
+                      {formatInr(row.amountBeforeCommissionPaise)}
+                    </td>
+                    <td style={{ padding: '10px 5px', textAlign: 'right', color: '#6b21a8', fontWeight: 700, verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
+                      {row.commissionRatePercent}%
+                    </td>
+                    <td style={{ padding: '10px 6px', textAlign: 'right', color: '#b91c1c', fontWeight: 700, verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
+                      {formatInr(row.commissionPaise)}
+                    </td>
+                    <td style={{ padding: '10px 6px', textAlign: 'right', color: '#15803d', fontWeight: 800, verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
+                      {formatInr(row.sellerNetPayablePaise)}
+                    </td>
+                    <td style={{ padding: '10px 8px 10px 5px', textAlign: 'right', fontWeight: 800, color: '#0f172a', verticalAlign: 'middle', whiteSpace: 'nowrap', fontSize: '12px' }}>
+                      {formatInr(row.lineTotalPaise)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {unavailableItemsList.length > 0 && (
+            <div
+              style={{
+                marginTop: '8px',
+                padding: '7px 11px',
+                borderRadius: '8px',
+                background: '#fef2f2',
+                border: '1px solid #fecaca',
+                fontSize: '11px',
+                color: '#991b1b',
+              }}
+            >
+              <strong>Excluded Unavailable Item(s):</strong>{' '}
+              {unavailableItemsList.map((u: any) => `${u.productName} ×${u.quantity}`).join(', ')} (not billed).
+            </div>
+          )}
+
+          {/* TWO-COLUMN BOTTOM: AMOUNT IN WORDS + DECLARATION (LEFT) & TOTALS BOX (RIGHT) */}
+          <div
+            className="meesho-address-grid"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: '1.15fr 1fr',
+              gap: '14px',
+              marginTop: '14px',
+              alignItems: 'start',
+            }}
+          >
+            {/* Left: Amount in Words & Declaration */}
+            <div style={{ display: 'grid', gap: '10px' }}>
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: '10px',
+                  background: '#faf8fc',
+                  border: '1px solid #ede9fe',
+                }}
+              >
+                <div style={{ fontSize: '10px', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.05em', color: '#6b21a8' }}>
+                  Amount in Words
+                </div>
+                <div style={{ fontWeight: 800, color: '#0f172a', fontSize: '12px', marginTop: '2px' }}>
+                  {paiseToRupeesWords(grandTotalPaise)}
+                </div>
+              </div>
+
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: '10px',
+                  background: '#f8fafc',
+                  border: '1px solid #e2e8f0',
+                  fontSize: '10.8px',
+                  color: '#475569',
+                }}
+              >
+                <div style={{ fontWeight: 800, color: '#334155', marginBottom: '2px' }}>Statutory Declaration</div>
+                <div style={{ fontStyle: 'italic', lineHeight: 1.45 }}>
+                  {isGstRegistered
+                    ? '“Certified that the particulars given above are true and correct, and the amount indicated represents the price actually charged. Goods supplied strictly within Madhya Pradesh (Intra-State). Quicky Marketplace Technologies Pvt. Ltd. collects and deposits GST TCS under Section 52 via monthly GSTR-8 into the seller’s GST Cash Ledger.”'
+                    : '“Certified that the seller is exempt from GST registration under Notification No. 34/2023-CT and supplies goods strictly within Madhya Pradesh through an e-commerce operator. No GST has been charged on this Bill of Supply. Section 52 GST TCS does not apply.”'}
+                </div>
+              </div>
+              <div
+                style={{
+                  padding: '9px 12px',
+                  borderRadius: '10px',
+                  background: '#fffbeb',
+                  border: '1px solid #fde68a',
+                  fontSize: '10.5px',
+                  color: '#78350f',
+                  lineHeight: 1.45,
+                }}
+              >
+                <div style={{ fontWeight: 800, color: '#92400e', marginBottom: '2px' }}>
+                  Commission Disclosure &amp; Direct Physical Shop Return Rule
+                </div>
+                <div>
+                  Quicky commission is disclosed product-wise above (already included in Customer Paid — not charged twice). If the Customer returns a product directly at the Seller&apos;s physical shop and the Seller accepts it, the Seller must refund the <strong>full actual amount paid by the Customer (including Quicky commission)</strong>. Quicky does not participate in, record, or reimburse commission for Direct Physical Shop Returns.
+                </div>
+              </div>
+            </div>
+
+            {/* Right: Clean Totals Card */}
+            <div
+              className="meesho-totals-wrap"
+              style={{
+                borderRadius: '10px',
+                border: '1.5px solid #e2e8f0',
+                overflow: 'hidden',
+                background: '#ffffff',
+              }}
+            >
+              <div style={{ padding: '10px 14px', display: 'grid', gap: '5px', fontSize: '12px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: '#475569' }}>Product Amount Before Commission</span>
+                  <strong style={{ color: '#0f172a' }}>{formatInr(totalBeforeCommissionPaise)}</strong>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#b91c1c' }}>
+                  <span>Quicky Commission Charged</span>
+                  <strong>{formatInr(totalCommissionPaise)}</strong>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#15803d', fontWeight: 800, borderBottom: '1px dashed #e2e8f0', paddingBottom: '5px' }}>
+                  <span>Net Payable to Seller</span>
+                  <span>{formatInr(totalSellerNetPayablePaise)}</span>
+                </div>
+                {isGstRegistered ? (
+                  <>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: '#475569' }}>Taxable Goods Value</span>
+                      <strong style={{ color: '#0f172a' }}>{formatInr(totalTaxablePaise)}</strong>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: '#475569' }}>CGST (Intra-State MP)</span>
+                      <span>{formatInr(totalCgstPaise)}</span>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: '#475569' }}>SGST (Intra-State MP)</span>
+                      <span>{formatInr(totalSgstPaise)}</span>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: '#475569' }}>Goods Subtotal</span>
+                      <strong style={{ color: '#0f172a' }}>{formatInr(subtotalPaise)}</strong>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', color: '#15803d', fontSize: '11.5px' }}>
+                      <span>CGST / SGST (Non-GST Exempt)</span>
+                      <span>₹0.00</span>
+                    </div>
+                  </>
+                )}
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: '#475569' }}>Delivery Charge</span>
+                  <span>{shippingPaise > 0 ? formatInr(shippingPaise) : 'Free'}</span>
+                </div>
+                {discountPaise > 0 && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', color: '#15803d' }}>
+                    <span>Discount</span>
+                    <span>-{formatInr(discountPaise)}</span>
+                  </div>
+                )}
+              </div>
+
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  padding: '11px 14px',
+                  background: '#4A0E4E',
+                  color: '#ffffff',
+                  fontSize: '14.5px',
+                  fontWeight: 900,
+                }}
+              >
+                <span>GRAND TOTAL</span>
+                <span>{formatInr(grandTotalPaise)}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* FOOTER: INVOICE BARCODE & AUTHORIZED SIGNATORY */}
+          <div
+            className="meesho-footer-grid"
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'flex-end',
+              marginTop: '18px',
+              paddingTop: '12px',
+              borderTop: '1.5px solid #f1f5f9',
+              flexWrap: 'wrap',
+              gap: '12px',
+            }}
+          >
+            <div>
+              <SvgBarcode value={invoiceNo} height={28} width={155} label={`*${invoiceNo}*`} />
+              <div style={{ fontSize: '10px', color: '#64748b', marginTop: '4px' }}>
+                Quicky Support: +91 76270-49855 · support@quicky.in
+              </div>
+            </div>
+
+            <div style={{ textAlign: 'right' }}>
+              <div style={{ fontWeight: 800, color: '#0f172a', fontSize: '12px' }}>Authorized Signatory</div>
+              <div style={{ fontSize: '10.5px', color: '#64748b' }}>
+                For {effectiveSellerName} · Computer Generated Document
+              </div>
             </div>
           </div>
         </div>
-
-        <div style={doubleRule} />
-
-        {/* ================================================================== */}
-        {/* AMOUNT IN WORDS & STATUTORY DECLARATION                            */}
-        {/* ================================================================== */}
-        <div style={{ margin: '8px 0', fontWeight: 800 }}>
-          Amount in Words: {paiseToRupeesWords(grandTotalPaise)}
-        </div>
-
-        <div style={{ marginTop: '12px' }}>
-          <div style={{ fontWeight: 800 }}>Statutory Declaration:</div>
-          <div style={{ fontStyle: 'italic', marginTop: '2px', lineHeight: 1.45 }}>
-            {isGstRegistered
-              ? '“Certified that the particulars given above are true and correct, and the amount indicated represents the price actually charged. Goods supplied strictly within Madhya Pradesh (Intra-State). Quicky Marketplace Technologies Pvt. Ltd. collects and deposits GST TCS under Section 52 via monthly GSTR-8 into the seller’s GST Cash Ledger.”'
-              : '“Certified that the seller is exempt from GST registration under Notification No. 34/2023-CT and supplies goods strictly within Madhya Pradesh through an e-commerce operator. No GST has been charged on this Bill of Supply. Section 52 GST TCS does not apply.”'}
-          </div>
-        </div>
-
-        {/* ================================================================== */}
-        {/* BOTTOM BARCODE & AUTHORIZED SIGNATORY                              */}
-        {/* ================================================================== */}
-        <div
-          className="meesho-footer-grid"
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'flex-end',
-            marginTop: '22px',
-            paddingTop: '6px',
-            flexWrap: 'wrap',
-            gap: '12px',
-          }}
-        >
-          <div>
-            <SvgBarcode value={invoiceNo} height={30} width={160} label={`*${invoiceNo}*`} />
-            <div style={{ fontSize: '9.5px', marginTop: '3px' }}>
-              Customer Support: +91 76270-49855 | support@quicky.in
-            </div>
-          </div>
-
-          <div style={{ textAlign: 'right' }}>
-            <div style={{ fontWeight: 800 }}>Authorized Signatory</div>
-            <div style={{ fontSize: '11px' }}>(Computer Generated Document)</div>
-          </div>
-        </div>
-
-        <div style={doubleRule} />
       </div>
 
       {/* Responsive & Print-specific CSS */}
       <style>{`
-        #meesho-printable-sheet th,
-        #meesho-printable-sheet td {
-          color: #000000 !important;
-          background: transparent !important;
+        #meesho-printable-sheet {
+          -webkit-print-color-adjust: exact !important;
+          print-color-adjust: exact !important;
+        }
+        #meesho-printable-sheet .bill-th {
+          color: #ffffff !important;
+          background: #4A0E4E !important;
+          font-weight: 800 !important;
+          font-size: 11px !important;
+          text-transform: uppercase !important;
+          letter-spacing: 0.04em !important;
+        }
+        #meesho-printable-sheet tbody td {
+          color: #0f172a !important;
         }
         @media screen and (max-width: 680px) {
           .meesho-sheet {
-            padding: 14px 10px !important;
             font-size: 11px !important;
           }
           .meesho-header-grid {
@@ -1011,15 +1245,7 @@ export const MeeshoSlipModal: React.FC<MeeshoSlipModalProps> = ({
           }
           .meesho-address-grid {
             grid-template-columns: 1fr !important;
-            gap: 12px !important;
-          }
-          .meesho-totals-wrap {
-            width: 100% !important;
-            justify-content: stretch !important;
-          }
-          .meesho-totals-wrap > div {
-            width: 100% !important;
-            max-width: 100% !important;
+            gap: 10px !important;
           }
           .meesho-footer-grid {
             flex-direction: column !important;
@@ -1055,9 +1281,9 @@ export const MeeshoSlipModal: React.FC<MeeshoSlipModalProps> = ({
             width: 100% !important;
             max-width: 100% !important;
             margin: 0 !important;
-            padding: 10mm !important;
             box-shadow: none !important;
             border-radius: 0 !important;
+            border: none !important;
           }
           .meesho-modal-controls {
             display: none !important;

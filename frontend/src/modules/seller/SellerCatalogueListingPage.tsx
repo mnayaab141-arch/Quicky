@@ -1,2457 +1,2269 @@
-import { useState, useMemo, useEffect, useRef } from 'react';
-import type { ReactNode, ChangeEvent } from 'react';
-import { api } from '../../api';
-import { displayError } from '../../ui';
-import type { ProductCategory, SellerRecord } from '../../types';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ChangeEvent, ReactNode } from 'react';
 import {
-  calculateProductFinancials,
-  type SellerTaxProfile,
-} from '../../utils/pricingTaxEngine';
-import {
-  UploadCloud,
-  Plus,
-  Trash2,
-  Package,
-  Sparkles,
-  Check,
-  ChevronDown,
-  ArrowLeft,
-  ShieldCheck,
-  RefreshCw,
-  CheckCircle2,
-  Languages,
   AlertTriangle,
-  Layers,
-  Scale,
-  Tag,
-  Copy,
-  Cookie,
-  Palette,
+  ArrowLeft,
+  CheckCircle2,
+  Package,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Send,
+  Sparkles,
+  Trash2,
+  UploadCloud,
 } from 'lucide-react';
-import { DAMOH_PRODUCT_TEMPLATES, type DamohProductTemplate } from './DamohProductTemplates';
+import { api, resolveProductImageUrl } from '../../api';
+import { displayError, Loading } from '../../ui';
+import type { Product, ProductCategory, SellerRecord, VariationAttribute } from '../../types';
+import { findMasterProductByName } from '../../data/masterProductCatalog';
+import { calculateProductFinancials, type SellerTaxProfile } from '../../utils/pricingTaxEngine';
+import {
+  generateBeautifulProductDescription,
+  type DescriptionTone,
+} from '../../utils/productDescriptionGenerator';
+import {
+  CustomVariantBuilder,
+  resolveColorSwatch,
+  type CustomVariantItem,
+} from './CustomVariantBuilder';
 
-function buildClientMasterSku(categoryId: string, brand: string, productName: string): string {
-  const catMap: Record<string, string> = {
-    'womens-apparel-accessories': 'WAP',
-    'mens-apparel-accessories': 'MAP',
-    'food-items': 'FD',
-    'home-and-living': 'HOM',
-    'personal-care': 'PRC',
-    'packaged_fmcg_snacks': 'FMCG',
-    'personal_care_cosmetics': 'PCC',
-    'electronics_mobile_accessories': 'ELC',
-    'fashion_apparel': 'FSH',
-    'home_kitchen_stationery': 'HKS',
-  };
-  const catCode = catMap[categoryId] || (categoryId || 'GEN').replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 3) || 'GEN';
-  const brandCode = (brand || 'SHG').replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 3) || 'SHG';
-  const words = (productName || 'CRAFT')
-    .trim()
-    .split(/\s+/)
-    .map((w) => w.replace(/[^a-zA-Z0-9]/g, '').toUpperCase())
-    .filter(Boolean);
-  const itemCode = words.length >= 2
-    ? (words[0].slice(0, 3) + words[1].slice(0, 3)).slice(0, 6)
-    : (words[0] || 'CRAFT').slice(0, 6);
-  let hash = 2166136261;
-  const seed = `${catCode}-${brandCode}-${productName}`;
-  for (let i = 0; i < seed.length; i++) {
-    hash ^= seed.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  const num = (Math.abs(hash) % 900) + 100;
-  return `ESK-${catCode}-${brandCode}-${itemCode}-${num}`;
+interface SellerCatalogueListingPageProps {
+  sellerRecord?: SellerRecord | null;
+  editingProductId?: string | null;
+  onCancel: () => void;
+  onSubmitted: (message?: string) => void;
+  onOpenBulkUpload?: () => void;
+  onDraftSaved?: (draft: any) => void;
 }
 
-function buildClientVariantSku(masterSku: string, label: string, idx: number): string {
-  const base = (masterSku || 'ESK-ITEM').trim().toUpperCase();
-  const upper = (label || '').trim().toUpperCase();
-  let suffix = '';
-  if (upper.includes('FREE')) suffix = 'FREE';
-  else if (/^PACK OF (\d+)/i.test(upper)) suffix = `PK${upper.match(/^PACK OF (\d+)/i)?.[1] || idx + 1}`;
-  else if (/^SINGLE/i.test(upper)) suffix = '1PC';
-  else if (/^(\d+)\.(\d+)/.test(upper)) {
-    const m = upper.match(/^(\d+)\.(\d+)/);
-    suffix = `B${m?.[1]}${m?.[2]}`;
-  } else {
-    suffix = upper.replace(/[^A-Z0-9]/g, '').slice(0, 6) || `V${idx + 1}`;
-  }
-  return `${base}-${suffix}`;
-}
+const MAX_COMMON_IMAGES = 12;
 
-function buildClientBarcode(seed: string): string {
-  let acc = 5381;
-  for (let i = 0; i < seed.length; i++) {
-    acc = (acc * 33) ^ seed.charCodeAt(i);
-  }
-  const nine = String(Math.abs(acc) % 1_000_000_000).padStart(9, '0');
-  const twelve = `890${nine}`;
-  let sum = 0;
-  for (let i = 0; i < 12; i++) {
-    const d = Number(twelve[i]) || 0;
-    sum += i % 2 === 0 ? d : d * 3;
-  }
-  const check = (10 - (sum % 10)) % 10;
-  return `${twelve}${check}`;
-}
-
-export type VariantDimensionType =
-  | 'APPAREL_SIZE'
-  | 'WEIGHT_GRAMS'
-  | 'PACK_COUNT'
-  | 'FLAVOUR_TYPE'
-  | 'COLOR_VARIANT'
-  | 'BANGLE_JEWELLERY'
-  | 'VOLUME_ML'
-  | 'CUSTOM_OPTION';
-
-export interface MeeshoSizeRow {
-  id: string;
-  label: string;
-  sellingPrice: string;
-  wrongDefectivePrice: string;
-  mrp: string;
-  stock: string;
-  sku: string;
-}
-
-const DIMENSION_PRESETS: Record<
-  VariantDimensionType,
-  {
-    titleEn: string;
-    titleHi: string;
-    attributeKey: string;
-    subtitleEn: string;
-    options: string[];
-  }
-> = {
-  APPAREL_SIZE: {
-    titleEn: 'Clothing & Apparel Sizes',
-    titleHi: 'कपड़े / साड़ी / कुर्ती का साइज',
-    attributeKey: 'Size',
-    subtitleEn: 'Select clothing sizes you have in stock',
-    options: ['Free Size', 'XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL'],
-  },
-  WEIGHT_GRAMS: {
-    titleEn: 'Weight / Grams (Snacks, Grocery, Food, Spices)',
-    titleHi: 'वजन के अनुसार (किराना, स्नैक्स, मसाले, दाल)',
-    attributeKey: 'Weight',
-    subtitleEn: 'Select pouch, packet or jar weights (50g, 100g, 250g, 500g, 1kg)',
-    options: ['50g', '100g', '200g', '250g', '500g', '1 kg', '2 kg', '5 kg'],
-  },
-  PACK_COUNT: {
-    titleEn: 'Packs, Pieces & Combos (Diyas, Soaps, Multipacks)',
-    titleHi: 'पैक / पीस संख्या (सिंगल, पैक ऑफ 2, 4, 6)',
-    attributeKey: 'Pack',
-    subtitleEn: 'Select single piece or multi-piece combo packs',
-    options: ['Single (1 Pc)', 'Pack of 2', 'Pack of 3', 'Pack of 4', 'Pack of 6', 'Pack of 12'],
-  },
-  FLAVOUR_TYPE: {
-    titleEn: 'Flavours, Taste & Varieties (Chips, Chocolates, Tea, Namkeen)',
-    titleHi: 'स्वाद व फ्लेवर (मसाला, नमकीन, चॉकलेट, मीठा)',
-    attributeKey: 'Flavour',
-    subtitleEn: 'Select flavours, tastes or product varieties',
-    options: ['Masala Munch', 'Salted / Plain', 'Cream & Onion', 'Milk Chocolate', 'Dark Chocolate', 'Spicy Chilli', 'Pudina / Mint', 'Khatta Meetha'],
-  },
-  COLOR_VARIANT: {
-    titleEn: 'Colours & Shades (Sarees, Bangles, Crafts, Home Decor)',
-    titleHi: 'रंग व शेड्स (लाल, नीला, पीला, हरा, सुनहरा)',
-    attributeKey: 'Color',
-    subtitleEn: 'Select product color variants',
-    options: ['Red', 'Maroon', 'Royal Blue', 'Emerald Green', 'Mustard Yellow', 'Pink', 'Black', 'White / Off-White', 'Golden'],
-  },
-  BANGLE_JEWELLERY: {
-    titleEn: 'Bangle & Jewellery Sizes & Sets',
-    titleHi: 'चूड़ी / कंगन का साइज व सेट',
-    attributeKey: 'Bangle_Size',
-    subtitleEn: 'Select standard Indian bangle sizes or sets',
-    options: [
-      '2.2 (Small)',
-      '2.4 (Medium)',
-      '2.6 (Large)',
-      '2.8 (XL)',
-      'Pair (2 Bangles)',
-      'Set of 4 Bangles',
-      'Set of 12 (Dozen)',
-    ],
-  },
-  VOLUME_ML: {
-    titleEn: 'Liquid Volume (Oils, Ghee, Beverages, Shampoos)',
-    titleHi: 'मात्रा / लीटर-मिलीलीटर (तेल, शहद, पेय, शैम्पू)',
-    attributeKey: 'Volume',
-    subtitleEn: 'Select bottle or pouch volumes available',
-    options: ['50 ml', '100 ml', '200 ml', '250 ml', '500 ml', '1 Litre', '2 Litre', '5 Litre'],
-  },
-  CUSTOM_OPTION: {
-    titleEn: 'Custom Option (Type Any Variant Name)',
-    titleHi: 'कस्टम विकल्प (अपनी पसंद का नाम लिखें)',
-    attributeKey: 'Option',
-    subtitleEn: 'Create custom options like "Gift Box", "Trial Pack", "Festival Special"',
-    options: ['Regular', 'Trial Pack', 'Festival Special', 'Gift Hamper', 'Deluxe Edition'],
-  },
+const CATEGORY_SEARCH_SYNONYMS: Record<string, string> = {
+  footwear: 'shoe shoes boot boots sandal sandals heel heels sneaker sneakers loafer loafers slipper slippers chappal jutti mojri jooti flip flop clog',
+  'womens-apparel-accessories': 'kurti kurta saree sari dupatta lehenga dress top gown bangles bangle earring earrings necklace jhumka jewellery jewelry purse handbag clutch scarf suit salwar ladies women',
+  'mens-apparel-accessories': 'shirt tshirt t-shirt jeans trouser pant kurta jacket hoodie belt wallet watch cap mens men',
+  'food-items': 'grocery groceries kirana snack snacks chips namkeen biscuit biscuits chocolate chocolates sweet sweets mithai rice atta dal pulse oil ghee spice masala tea coffee honey pickle achar papad dairy milk oats drink juice',
+  'personal-care': 'soap shampoo cream lotion beauty cosmetic cosmetics skincare haircare oil perfume attar facewash makeup lipstick kajal hygiene',
+  'home-and-living': 'kitchen utensil bottle flask bedsheet curtain towel cushion decor diya lamp basket tokri storage container gift handicraft craft tiffin cookware mug cup',
+  'electronics-mobile-accessories': 'phone mobile smartphone charger cable cover case earbud earbuds headphone headphones speaker smartwatch powerbank laptop mouse keyboard mixer iron fan led appliance',
+  'kids-toys-accessories': 'toy toys doll baby child children kids game puzzle',
+  'books-stationery': 'book books notebook pen pencil diary register art craft school office stationery',
+  'sports-fitness': 'gym dumbbell yoga cricket bat ball badminton football fitness sports workout',
+  'hardware-tools': 'tool tools hammer screwdriver drill bulb wire switch pipe plumbing electrical hardware',
 };
 
 export function SellerCatalogueListingPage({
   sellerRecord,
+  editingProductId,
   onCancel,
   onSubmitted,
-  onDraftSaved,
-}: {
-  sellerRecord?: SellerRecord | null;
-  onCancel: () => void;
-  onSubmitted: () => void;
-  onDraftSaved?: (draft: any) => void;
-}): ReactNode {
-  const [lang, setLang] = useState<'en' | 'hi'>('en');
+  onOpenBulkUpload,
+}: SellerCatalogueListingPageProps): ReactNode {
+  const isEditMode = Boolean(editingProductId);
 
-  // Derive tax regime directly from seller's registered account (default to Non-GST Enrolment ID for Damoh artisans)
-  const isGstMerchant = Boolean(
-    sellerRecord?.taxDetails?.hasGst && sellerRecord?.taxDetails?.gstin
-  );
+  // Tax profile derived from seller record
+  const isGstMerchant = Boolean(sellerRecord?.taxDetails?.hasGst && sellerRecord?.taxDetails?.gstin);
   const [taxProfile, setTaxProfile] = useState<SellerTaxProfile>(
-    isGstMerchant ? 'GST_REGISTERED' : 'NON_GST_ENROLMENT'
+    isGstMerchant ? 'GST_REGISTERED' : 'NON_GST_ENROLMENT',
   );
-  const [registeredGstin, setRegisteredGstin] = useState<string>(
-    sellerRecord?.taxDetails?.gstin || ''
-  );
-  const [registeredEnrolmentId, setRegisteredEnrolmentId] = useState<string>(
-    sellerRecord?.taxDetails?.enrolmentId || 'ENR-MP-470661-0012'
-  );
+  const [annualSalesExceeds5Lakh, setAnnualSalesExceeds5Lakh] = useState(false);
 
-  // Categories from master
+  // Catalog metadata
   const [categories, setCategories] = useState<ProductCategory[]>([]);
-  const [categoryId, setCategoryId] = useState('womens-apparel-accessories');
-  const [subcategoryId, setSubcategoryId] = useState('sarees-clothing');
-  const [productType, setProductType] = useState('Chanderi Saree');
+  const [categoriesLoading, setCategoriesLoading] = useState(true);
+  const [categorySearch, setCategorySearch] = useState('');
+  const [commissionRates, setCommissionRates] = useState<Record<string, number>>({});
+  const [loadingProduct, setLoadingProduct] = useState(Boolean(editingProductId));
 
-  // Step 1: Photos
-  const [imageUrls, setImageUrls] = useState<string[]>([
-    'https://images.unsplash.com/photo-1610030469983-98e550d6193c?auto=format&fit=crop&w=800&q=80',
-  ]);
+  // Section 1: Basic Info (starts clean — zero dummy prefilled values)
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [brand, setBrand] = useState('');
+  const [productGroupId, setProductGroupId] = useState('');
+  const [categoryId, setCategoryId] = useState('');
+  const [subcategoryId, setSubcategoryId] = useState('');
+  const [productType, setProductType] = useState('');
+  const [productStatus, setProductStatus] = useState<'draft' | 'active' | 'inactive'>('active');
+
+  // Section 2: Product Images (Step 1)
+  const [imageUrls, setImageUrls] = useState<string[]>([]);
   const [imageUrlInput, setImageUrlInput] = useState('');
   const [uploadingImage, setUploadingImage] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [replacingImageIdx, setReplacingImageIdx] = useState<number | null>(null);
 
-  // E-Commerce Mode: Single Item (Default) vs Multi-Variant Matrix (Meesho Sizes/Weights)
-  const [hasVariants, setHasVariants] = useState<boolean>(false);
-  const [singlePrice, setSinglePrice] = useState<string>('499');
-  const [singleMrp, setSingleMrp] = useState<string>('799');
-  const [singleStock, setSingleStock] = useState<string>('25');
+  // Step-by-step creation flow: Basic Info -> Step 1 (Images) -> Step 2 (Variants) -> Final Review
+  type WizardStep = 'basic' | 'images' | 'variants' | 'review';
+  const [activeStep, setActiveStep] = useState<WizardStep>('basic');
 
-  // Step 2: Meesho-style Size / Weight / Pack Quantity Matrix
-  const [dimensionType, setDimensionType] = useState<VariantDimensionType>('APPAREL_SIZE');
-  const [customSizeInput, setCustomSizeInput] = useState('');
-  const [sizeRows, setSizeRows] = useState<MeeshoSizeRow[]>([
-    {
-      id: 'row-free-size',
-      label: 'Free Size',
-      sellingPrice: '1499',
-      wrongDefectivePrice: '1449',
-      mrp: '1999',
-      stock: '20',
-      sku: 'ESK-SAR-FREE',
-    },
-  ]);
+  // Section 3: Pricing, Stock & Custom Variants (default true for new products — Standard / No Colour built right in)
+  const [hasVariants, setHasVariants] = useState(true);
+  const [priceRupees, setPriceRupees] = useState('');
+  const [mrpRupees, setMrpRupees] = useState('');
+  const [stock, setStock] = useState('0');
+  const [lowStockThreshold, setLowStockThreshold] = useState('5');
+  const [variationAttributes, setVariationAttributes] = useState<VariationAttribute[]>([]);
+  const [variants, setVariants] = useState<CustomVariantItem[]>([]);
+  const [useVariantPricing, setUseVariantPricing] = useState(true);
+  const [activePreviewVariantId, setActivePreviewVariantId] = useState('');
 
-  // Quick Bulk-Fill inputs for "Apply to All Selected Sizes"
-  const [bulkPrice, setBulkPrice] = useState('');
-  const [bulkMrp, setBulkMrp] = useState('');
-  const [bulkStock, setBulkStock] = useState('');
-  const [activePreviewRowIdx, setActivePreviewRowIdx] = useState<number>(0);
-
-  // Step 3: Product Details & Dynamic Category Attributes
-  const [title, setTitle] = useState('');
-  const [brand, setBrand] = useState(
-    sellerRecord?.supplierDetails?.shgName || 'Aarohi Verma Collective'
-  );
-  const [description, setDescription] = useState('');
-  const [netQuantity, setNetQuantity] = useState('1');
-  const [weight, setWeight] = useState('450');
-  const [weightUnit, setWeightUnit] = useState<'g' | 'kg'>('g');
-  const [countryOfOrigin, setCountryOfOrigin] = useState('India');
-  const lowStockThreshold = '5';
-  const [sku, setSku] = useState('ESK-WAP-AAR-CHANSR-101');
-  const [barcode, setBarcode] = useState('8904706610105');
-
-  // Dynamic Meesho-style Category Attributes
-  const [attrFabricOrMaterial, setAttrFabricOrMaterial] = useState('Chanderi Silk');
-  const [attrPatternOrType, setAttrPatternOrType] = useState('Zari Woven');
-  const [attrOccasionOrShelfLife, setAttrOccasionOrShelfLife] = useState('Festive & Wedding');
-  const [attrPackOrBlouseInfo, setAttrPackOrBlouseInfo] = useState('With Running Blouse Piece');
-
-  // Tax & Compliance
+  // Section 4: Shipping, SKU & Compliance
+  const [masterSku, setMasterSku] = useState('');
+  const [barcode, setBarcode] = useState('');
+  const [shippingWeightGrams, setShippingWeightGrams] = useState('');
+  const [lengthCm, setLengthCm] = useState('');
+  const [widthCm, setWidthCm] = useState('');
+  const [heightCm, setHeightCm] = useState('');
+  const [hsnCode, setHsnCode] = useState('');
   const [gstRate, setGstRate] = useState<number>(isGstMerchant ? 5 : 0);
-  const [hsnCode, setHSNCode] = useState(isGstMerchant ? '5208' : '');
-  const [chargeTax, setChargeTax] = useState(isGstMerchant);
-  const [annualSalesExceeds5Lakh, setAnnualSalesExceeds5Lakh] = useState(false);
+  const [bestBeforeDate, setBestBeforeDate] = useState('');
+  const [fssaiNumber, setFssaiNumber] = useState(() => sellerRecord?.supplierDetails?.fssaiNumber || '');
 
-  // Status
-  const status = 'active' as const;
-  const [saving, setSaving] = useState(false);
-  const [savedMessage, setSavedMessage] = useState('');
+  const [savingMode, setSavingMode] = useState<'draft' | 'publish' | null>(null);
   const [errorMessage, setErrorMessage] = useState('');
+  const [statusMessage, setStatusMessage] = useState('');
+  const [descriptionTone, setDescriptionTone] = useState<DescriptionTone>('premium');
+  const [previousDescription, setPreviousDescription] = useState<string | null>(null);
+  const [loadedApprovalStatus, setLoadedApprovalStatus] = useState<Product['approvalStatus'] | null>(null);
+  const [loadedInitialStatus, setLoadedInitialStatus] = useState<Product['status'] | null>(null);
+  const [loadedCorrectionReason, setLoadedCorrectionReason] = useState<string | null>(null);
+  const [loadedClassificationNote, setLoadedClassificationNote] = useState<string | null>(null);
+  const [loadedCityAdminFlags, setLoadedCityAdminFlags] = useState<NonNullable<Product['cityAdminFlags']>>([]);
 
-  // Primary row for pricing & storefront preview
-  const primaryRow = hasVariants
-    ? (sizeRows[activePreviewRowIdx] || sizeRows[0] || {
-        id: 'fallback',
-        label: 'Standard',
-        sellingPrice: '100',
-        wrongDefectivePrice: '95',
-        mrp: '150',
-        stock: '10',
-        sku: sku || 'ESK-ITEM-1',
-      })
-    : {
-        id: 'single',
-        label: 'Standard',
-        sellingPrice: singlePrice || '100',
-        wrongDefectivePrice: String(Math.max(5, Math.round((Number(singlePrice) || 100) * 0.96))),
-        mrp: singleMrp || singlePrice || '100',
-        stock: singleStock || '10',
-        sku: sku || 'ESK-ITEM-1',
-      };
-
-  const numSelling = Number(primaryRow.sellingPrice) || 0;
-  const numCompare = Number(primaryRow.mrp) || 0;
-  const totalStockAcrossSizes = useMemo(
-    () => hasVariants ? sizeRows.reduce((sum, r) => sum + (Number(r.stock) || 0), 0) : Number(singleStock) || 0,
-    [hasVariants, sizeRows, singleStock]
-  );
-
-  // Notify parent of draft changes
-  useEffect(() => {
-    onDraftSaved?.({
-      title,
-      categoryId,
-      sellingPrice: primaryRow.sellingPrice,
-      stock: String(totalStockAcrossSizes),
-      status,
-    });
-  }, [title, categoryId, primaryRow.sellingPrice, totalStockAcrossSizes, status, onDraftSaved]);
-
-  // Load Categories on mount
+  // Load categories, commission rates, and seller tax profile
   useEffect(() => {
     let active = true;
-    api
-      .categories()
-      .then((data) => {
-        if (!active) return;
-        setCategories(data);
-        if (data.length > 0 && !categoryId) {
-          setCategoryId(data[0].categoryId);
-          if (data[0].subcategories?.length > 0) {
-            setSubcategoryId(data[0].subcategories[0].subcategoryId);
-          }
-        }
-      })
-      .catch((err) => {
-        console.warn('Failed to load categories dynamically, using fallback', err);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  // Sync registered seller tax profile on mount (GSTIN vs Enrolment ID)
-  useEffect(() => {
-    let active = true;
-    api
-      .getSellerProfile()
-      .then((res) => {
-        if (!active || !res?.seller?.taxDetails) return;
-        const td = res.seller.taxDetails;
-        if (res.seller.supplierDetails?.shgName) {
-          setBrand(res.seller.supplierDetails.shgName);
-        }
-        if (td.hasGst && td.gstin) {
+    Promise.allSettled([
+      api.categories(),
+      api.commissionRates(),
+      api.getSellerProfile(),
+      api.sellerSettlements(),
+    ]).then(([catRes, commRes, profRes, settRes]) => {
+      if (!active) return;
+      if (catRes.status === 'fulfilled') setCategories(catRes.value);
+      if (commRes.status === 'fulfilled') setCommissionRates(commRes.value.ratesByCategory);
+      if (profRes.status === 'fulfilled' && profRes.value?.seller) {
+        const td = profRes.value.seller.taxDetails;
+        if (td?.hasGst && td.gstin) {
           setTaxProfile('GST_REGISTERED');
-          setRegisteredGstin(td.gstin);
-          setChargeTax(true);
           setGstRate((prev) => (prev === 0 ? 5 : prev));
         } else {
           setTaxProfile('NON_GST_ENROLMENT');
-          setRegisteredEnrolmentId(td.enrolmentId || 'ENR-MP-470661-0012');
-          setChargeTax(false);
           setGstRate(0);
+        }
+        const profileFssai = profRes.value.seller.supplierDetails?.fssaiNumber?.trim();
+        if (profileFssai) {
+          setFssaiNumber((prev) => prev || profileFssai);
+        }
+      }
+      if (settRes.status === 'fulfilled' && settRes.value) {
+        const fyGross = settRes.value.statutoryTaxLedger?.fyGrossSalesPaise ?? settRes.value.grossMonthlyPayoutPaise ?? 0;
+        setAnnualSalesExceeds5Lakh(Boolean(settRes.value.statutoryTaxLedger?.exceeds5LakhThreshold || fyGross > 50_000_000));
+      }
+      setCategoriesLoading(false);
+    });
+    return () => { active = false; };
+  }, []);
+
+  // Load existing product when editing
+  useEffect(() => {
+    if (!editingProductId) {
+      setLoadingProduct(false);
+      return;
+    }
+    let active = true;
+    setLoadingProduct(true);
+    setErrorMessage('');
+    api.sellerProduct(editingProductId)
+      .then((prod: Product) => {
+        if (!active) return;
+        setName(prod.name || '');
+        setDescription(prod.description || '');
+        setLoadedApprovalStatus(prod.approvalStatus ?? null);
+        setLoadedInitialStatus(prod.status ?? 'active');
+        setLoadedCorrectionReason(prod.correctionReason ?? null);
+        setLoadedClassificationNote(prod.classificationNote ?? null);
+        setLoadedCityAdminFlags(prod.cityAdminFlags ?? []);
+        setBrand(prod.brand || '');
+        setProductGroupId(prod.productGroupId || '');
+        setCategoryId(prod.categoryId || '');
+        setSubcategoryId(prod.subcategoryId || '');
+        setProductType(prod.productType || '');
+        setProductStatus(
+          prod.status === 'draft' || prod.status === 'inactive' ? prod.status : 'active',
+        );
+        setImageUrls(prod.imageUrls || []);
+        setPriceRupees(prod.pricePaise ? String(prod.pricePaise / 100) : '');
+        setMrpRupees(prod.printedUnitMrpPaise ? String(prod.printedUnitMrpPaise / 100) : '');
+        setStock(String(prod.stock ?? 0));
+        setLowStockThreshold(String(prod.lowStockThreshold ?? 5));
+        setMasterSku(prod.masterSku || '');
+        setBarcode(prod.barcode || '');
+        setShippingWeightGrams(prod.shippingWeightGrams != null ? String(prod.shippingWeightGrams) : '');
+        setLengthCm(prod.shippingDimensionsCm?.length != null ? String(prod.shippingDimensionsCm.length) : '');
+        setWidthCm(prod.shippingDimensionsCm?.width != null ? String(prod.shippingDimensionsCm.width) : '');
+        setHeightCm(prod.shippingDimensionsCm?.height != null ? String(prod.shippingDimensionsCm.height) : '');
+        setHsnCode(prod.hsnCode || '');
+        setGstRate(prod.productGstRate ?? (isGstMerchant ? 5 : 0));
+        setBestBeforeDate(prod.bestBeforeDate || '');
+        if (prod.fssaiNumber) setFssaiNumber(prod.fssaiNumber);
+        setUseVariantPricing(Boolean(prod.useVariantPricing));
+
+        const existingVariants = prod.variants ?? [];
+        if (existingVariants.length > 0) {
+          setHasVariants(true);
+          const mappedVariants: CustomVariantItem[] = existingVariants.map((v, idx) => {
+            const cleanAttrs: Record<string, string> = {};
+            for (const [k, val] of Object.entries(v.attributes ?? {})) {
+              if (!['sellingprice', 'mrp'].includes(k.toLowerCase()) && val) {
+                cleanAttrs[k] = String(val);
+              }
+            }
+            return {
+              id: v._id || `existing-${idx}`,
+              _id: v._id,
+              ...(v.colorGroupId ? { colorGroupId: v.colorGroupId } : {}),
+              ...(v.colorGroupName ? { colorGroupName: v.colorGroupName } : {}),
+              ...(v.optionLabel ? { optionLabel: v.optionLabel } : {}),
+              ...(v.optionValue ? { optionValue: v.optionValue } : {}),
+              attributes: cleanAttrs,
+              sku: v.sku || '',
+              priceRupees: v.pricePaise ? String(v.pricePaise / 100) : (prod.pricePaise ? String(prod.pricePaise / 100) : ''),
+              mrpRupees: v.mrpPaise ? String(v.mrpPaise / 100) : (prod.printedUnitMrpPaise ? String(prod.printedUnitMrpPaise / 100) : ''),
+              stock: String(v.stock ?? 0),
+              reservedStock: v.reservedStock ?? 0,
+              isAvailable: v.isAvailable !== false,
+              imageUrls: [...(v.imageUrls ?? [])],
+            };
+          });
+          setVariants(mappedVariants);
+
+          // Restore saved variationAttributes or infer them from variant attributes
+          if (prod.variationAttributes?.length) {
+            setVariationAttributes(prod.variationAttributes);
+          } else {
+            const inferred = new Map<string, Set<string>>();
+            for (const v of mappedVariants) {
+              for (const [k, val] of Object.entries(v.attributes)) {
+                const s = inferred.get(k) ?? new Set<string>();
+                s.add(val);
+                inferred.set(k, s);
+              }
+            }
+            setVariationAttributes(
+              Array.from(inferred.entries()).map(([attrName, vals]) => ({
+                name: attrName,
+                values: Array.from(vals),
+              })),
+            );
+          }
+        } else {
+          setHasVariants(false);
+          setVariants([]);
+          setVariationAttributes(prod.variationAttributes ?? []);
         }
       })
       .catch((err) => {
-        console.warn('Could not auto-sync seller tax profile:', err);
-      });
-    api
-      .sellerSettlements()
-      .then((res) => {
-        if (!active || !res) return;
-        const fyGross = res.statutoryTaxLedger?.fyGrossSalesPaise ?? res.grossMonthlyPayoutPaise ?? 0;
-        setAnnualSalesExceeds5Lakh(Boolean(res.statutoryTaxLedger?.exceeds5LakhThreshold || fyGross > 50_000_000));
+        if (active) setErrorMessage(displayError(err));
       })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  // Auto-generate standardized Master SKU, EAN-13 Barcode & Variant SKUs
-  const handleRegenerateAllSkus = async (overrideTitle?: string, overrideCat?: string) => {
-    const effectiveTitle = (overrideTitle ?? title).trim() || productType || 'Artisan Craft';
-    const effectiveCat = overrideCat ?? categoryId;
-    const nextMaster = buildClientMasterSku(effectiveCat, brand, effectiveTitle);
-    const nextBarcode = buildClientBarcode(nextMaster);
-    setSku(nextMaster);
-    setBarcode(nextBarcode);
-    setSizeRows((prev) =>
-      prev.map((r, idx) => ({
-        ...r,
-        sku: buildClientVariantSku(nextMaster, r.label, idx),
-      }))
-    );
-    try {
-      const serverSkus = await api.generateProductSkusPreview({
-        categoryId: effectiveCat,
-        brandOrShg: brand,
-        productName: effectiveTitle,
-        variantLabels: sizeRows.map((r) => r.label),
+      .finally(() => {
+        if (active) setLoadingProduct(false);
       });
-      if (serverSkus?.masterSku) {
-        setSku(serverSkus.masterSku);
-        if (serverSkus.barcode) setBarcode(serverSkus.barcode);
-        setSizeRows((prev) =>
-          prev.map((r, idx) => ({
-            ...r,
-            sku: serverSkus.variantSkus?.[idx]?.sku || buildClientVariantSku(serverSkus.masterSku, r.label, idx),
-          }))
-        );
+    return () => { active = false; };
+  }, [editingProductId, isGstMerchant]);
+
+  // Auto-suggest HSN for GST merchants when title matches catalog
+  useEffect(() => {
+    if (taxProfile !== 'GST_REGISTERED' || hsnCode.trim() || !name.trim()) return;
+    const match = findMasterProductByName(name);
+    if (match?.hsnCode) setHsnCode(match.hsnCode);
+  }, [taxProfile, name, hsnCode]);
+
+  const categoryFilterResult = useMemo(() => {
+    const q = categorySearch.trim().toLowerCase();
+    if (!q) return { items: categories, fellBackToAll: false };
+    const matched = categories.filter((cat) => {
+      const synonyms = CATEGORY_SEARCH_SYNONYMS[cat.categoryId] ?? '';
+      return (
+        cat.categoryName.toLowerCase().includes(q) ||
+        cat.categoryId.toLowerCase().includes(q) ||
+        synonyms.includes(q) ||
+        cat.subcategories.some(
+          (s) =>
+            s.subcategoryName.toLowerCase().includes(q) ||
+            s.subcategoryId.toLowerCase().includes(q) ||
+            (s.productTypes ?? []).some((pt) => pt.productType.toLowerCase().includes(q)),
+        )
+      );
+    });
+    if (matched.length === 0 && categories.length > 0) {
+      return { items: categories, fellBackToAll: true };
+    }
+    return { items: matched, fellBackToAll: false };
+  }, [categories, categorySearch]);
+  const filteredCategories = categoryFilterResult.items;
+
+  const activeCategory = useMemo(
+    () => categories.find((c) => c.categoryId === categoryId),
+    [categories, categoryId],
+  );
+  const isFoodCategory = categoryId === 'food-items';
+
+  const activePreviewVariant = useMemo(
+    () => variants.find((v) => v.id === activePreviewVariantId) ?? variants.find((v) => v.isAvailable && Number(v.stock) > 0) ?? variants[0],
+    [variants, activePreviewVariantId],
+  );
+
+  // Interactive preview colour groups & independent sizes/units for Live Customer Card Preview
+  const previewColorGroups = useMemo(() => {
+    const enabled = variants.filter((v) => v.isAvailable !== false);
+    const map = new Map<string, { key: string; label: string; isStandard: boolean; thumb?: string; items: CustomVariantItem[] }>();
+    for (const v of enabled) {
+      const colName =
+        v.colorGroupName?.trim() ||
+        v.attributes?.Colour?.trim() ||
+        v.attributes?.Color?.trim() ||
+        v.attributes?.Design?.trim() ||
+        v.attributes?.Pattern?.trim() ||
+        '';
+      const isStandard = !colName;
+      const key = isStandard ? '__standard__' : colName.toLowerCase();
+      let bucket = map.get(key);
+      if (!bucket) {
+        bucket = {
+          key,
+          label: isStandard ? 'Standard' : colName,
+          isStandard,
+          thumb: v.imageUrls?.[0],
+          items: [],
+        };
+        map.set(key, bucket);
+      } else if (!bucket.thumb && v.imageUrls?.[0]) {
+        bucket.thumb = v.imageUrls[0];
       }
-    } catch {
-      /* client fallback already applied */
+      bucket.items.push(v);
     }
-    setSavedMessage(`✓ Standardized Master SKU (${nextMaster}) & ${sizeRows.length} Variant SKUs generated!`);
-    setTimeout(() => setSavedMessage(''), 3000);
+    return Array.from(map.values());
+  }, [variants]);
+
+  const activePreviewColorGroup = useMemo(() => {
+    if (!previewColorGroups.length) return undefined;
+    if (activePreviewVariant) {
+      const match = previewColorGroups.find((g) => g.items.some((it) => it.id === activePreviewVariant.id));
+      if (match) return match;
+    }
+    return previewColorGroups[0];
+  }, [previewColorGroups, activePreviewVariant]);
+
+  const getPreviewOptionLabel = (v: CustomVariantItem): { label: string; value: string } | null => {
+    if (v.optionValue?.trim()) {
+      return { label: v.optionLabel?.trim() || 'Size', value: v.optionValue.trim() };
+    }
+    for (const [k, val] of Object.entries(v.attributes || {})) {
+      if (!['colour', 'color', 'design', 'pattern', 'sellingprice', 'mrp'].includes(k.toLowerCase()) && val?.trim()) {
+        return { label: k.trim(), value: val.trim() };
+      }
+    }
+    return null;
   };
 
-
-  const activeCategory = useMemo(() => {
-    return categories.find((c) => c.categoryId === categoryId);
-  }, [categories, categoryId]);
-
-  const subcategoryList = useMemo(() => {
-    return activeCategory?.subcategories ?? [];
-  }, [activeCategory]);
-
-  // Detect if current product is Bangles / Jewellery
-  const isJewelleryOrBangle = useMemo(() => {
-    const combined = `${subcategoryId} ${productType} ${title}`.toLowerCase();
-    return (
-      dimensionType === 'BANGLE_JEWELLERY' ||
-      subcategoryId === 'jewellery-accessories' ||
-      /bangle|chudi|kada|kangan|jewel|necklace|earring|jhumka|ring|payal|anklet|mangalsutra/.test(combined)
-    );
-  }, [dimensionType, subcategoryId, productType, title]);
-
-  // Dynamic Category-Specific Attribute Labels & Quick Presets (Meesho Style)
-  const attrMeta = useMemo(() => {
-    if (isJewelleryOrBangle) {
-      return {
-        groupTitle: 'Bangles & Jewellery Specifications (Meesho Jewellery Standard)',
-        label1: 'Base Metal / Material',
-        chips1: ['Silver-Plated Brass', 'Alloy & Metal', 'Glass / Lac (Laakh)', 'Gold-Plated Brass', 'Stainless Steel'],
-        label2: 'Stone / Pearl / Work Type',
-        chips2: ['Pearl & Multicolor AD Stone', 'Kundan & Meenakari', 'American Diamond (AD)', 'Oxidised Silver Work'],
-        label3: 'Plating & Occasion',
-        chips3: ['Rhodium Silver Plated · Festive & Bridal', 'Gold Plated · Wedding & Party Wear', 'Daily & Traditional Wear'],
-        label4: 'Pack Contains (In the Box)',
-        chips4: ['Pair of 2 Bangles (1 Pair)', 'Set of 4 Bangles', 'Set of 6 Bangles', 'Set of 12 Bangles (1 Dozen)'],
-      };
+  const previewImages = useMemo(() => {
+    if (hasVariants && activePreviewVariant?.imageUrls.length) {
+      return activePreviewVariant.imageUrls;
     }
-    if (categoryId === 'food-items' || dimensionType === 'WEIGHT_GRAMS') {
-      return {
-        groupTitle: 'Food, Snacks & Grocery Specifications',
-        label1: 'Ingredients / Product Type',
-        chips1: ['Crispy Potato & Corn Snacks', 'Milk Chocolate & Cocoa', 'Packaged Namkeen & Sev', 'Raw Mango, Mustard Oil & Spices', '100% Farm Whole Grains'],
-        label2: 'Food Preference & Certification',
-        chips2: ['100% Vegetarian (Green Dot)', 'Sealed Packaged Brand', 'Homemade Recipe · Chemical-Free', 'FSSAI Certified Standard'],
-        label3: 'Shelf Life / Best Before',
-        chips3: ['6 Months Shelf Life', '9 Months Shelf Life', '12 Months Shelf Life', '45 Days Shelf Life'],
-        label4: 'Container / Packaging Type',
-        chips4: ['Nitrogen Foil Pack (Stay-Crisp)', 'Food-Grade Standee Zip Pouch', 'Sealed Jar / PET Bottle', 'Chocolate Foil Wrap'],
-      };
-    }
-    if (categoryId === 'personal-care') {
-      return {
-        groupTitle: 'Herbal & Personal Care Specifications',
-        label1: 'Key Herbal Ingredients',
-        chips1: ['Multani Mitti, Neem & Aloe Vera', 'Cold-Pressed Coconut & Sesame Oil', 'Pure Rosewater & Turmeric'],
-        label2: 'Formulation / Process',
-        chips2: ['100% Handmade Cold-Process', 'Ayurvedic Herbal Blend · Paraben-Free', 'Organic & Sulfate-Free'],
-        label3: 'Skin / Hair Type & Shelf Life',
-        chips3: ['All Skin Types · 12 Months', 'Sensitive & Normal Skin · 18 Months', 'All Hair Types · 12 Months'],
-        label4: 'Pack Contains',
-        chips4: ['Eco-Friendly Butter Paper Box', 'Leak-Proof PET Bottle', 'Combo Value Pack'],
-      };
-    }
-    if (categoryId === 'home-and-living') {
-      return {
-        groupTitle: 'Handicraft & Home Decor Specifications',
-        label1: 'Primary Material',
-        chips1: ['Natural Baked Terracotta Clay', 'Seasoned Bamboo & Cane', 'Bell Metal (Dhokra Brass)', 'Pure Cotton / Jute'],
-        label2: 'Artisan Craft & Finish',
-        chips2: ['Hand-Painted Bundeli Art', 'Natural Polished Finish', 'Traditional Handwoven'],
-        label3: 'Ideal Usage / Occasion',
-        chips3: ['Diwali, Pooja & Festive Decor', 'Living Room & Table Decor', 'Daily Household Utility'],
-        label4: 'Box Contents & Care',
-        chips4: ['Bubble-Wrapped Safe Box', 'Washable & Reusable', 'Fragile — Handle with Care'],
-      };
-    }
-    return {
-      groupTitle: 'Saree, Kurti & Apparel Specifications',
-      label1: 'Fabric / Material',
-      chips1: ['Authentic Chanderi Silk', '100% Pure Handloom Cotton', 'Mulmul Cotton', 'Rayon / Georgette'],
-      label2: 'Pattern / Weave / Work',
-      chips2: ['Handloom Zari Woven Border', 'Hand Block Printed', 'Traditional Embroidery', 'Solid Woven'],
-      label3: 'Occasion',
-      chips3: ['Festive & Wedding Wear', 'Daily & Office Wear', 'Party & Traditional Wear'],
-      label4: 'Blouse Piece / Dupatta / Set Info',
-      chips4: ['With 0.8m Unstitched Blouse Piece', 'Kurti with Pant & Dupatta Set', 'Single Stitched Kurta (No Bottom)'],
-    };
-  }, [isJewelleryOrBangle, categoryId, dimensionType]);
+    return imageUrls;
+  }, [hasVariants, activePreviewVariant, imageUrls]);
 
-  // Apply Bangle & Jewellery preset
-  const applyBangleJewelleryMode = () => {
-    setCategoryId('womens-apparel-accessories');
-    setSubcategoryId('jewellery-accessories');
-    setProductType('Pearl & Stone Studded Bangles');
-    setDimensionType('BANGLE_JEWELLERY');
-    setWeight('150');
-    setWeightUnit('g');
-    setNetQuantity('2');
-    setSizeRows([
-      {
-        id: 'bng-24',
-        label: '2.4 (Medium)',
-        sellingPrice: '200',
-        wrongDefectivePrice: '190',
-        mrp: '300',
-        stock: '15',
-        sku: 'ESK-BNG-24',
-      },
-      {
-        id: 'bng-26',
-        label: '2.6 (Large)',
-        sellingPrice: '200',
-        wrongDefectivePrice: '190',
-        mrp: '300',
-        stock: '20',
-        sku: 'ESK-BNG-26',
-      },
-      {
-        id: 'bng-28',
-        label: '2.8 (XL)',
-        sellingPrice: '200',
-        wrongDefectivePrice: '190',
-        mrp: '300',
-        stock: '12',
-        sku: 'ESK-BNG-28',
-      },
-    ]);
-    setAttrFabricOrMaterial('Silver-Plated Brass & Alloy');
-    setAttrPatternOrType('Pearl & Multicolor AD Stone Studded');
-    setAttrOccasionOrShelfLife('Rhodium Silver Plated · Festive & Bridal Wear');
-    setAttrPackOrBlouseInfo('Pair of 2 Bangles (1 Pair)');
-    setActivePreviewRowIdx(0);
-  };
-
-  // Switch Measurement Mode in Step 2 and reset default rows cleanly so stale sizes never mix
-  const handleSwitchDimensionType = (newType: VariantDimensionType) => {
-    setDimensionType(newType);
-    const currentPrice = sizeRows[0]?.sellingPrice || '200';
-    const currentMrp = sizeRows[0]?.mrp || '300';
-    const currentStock = sizeRows[0]?.stock || '20';
-    const retPrice = String(Math.max(5, Math.round((Number(currentPrice) || 200) * 0.96)));
-
-    if (newType === 'BANGLE_JEWELLERY') {
-      setSizeRows([
-        { id: 'bng-24', label: '2.4 (Medium)', sellingPrice: currentPrice, wrongDefectivePrice: retPrice, mrp: currentMrp, stock: currentStock, sku: 'ESK-BNG-24' },
-        { id: 'bng-26', label: '2.6 (Large)', sellingPrice: currentPrice, wrongDefectivePrice: retPrice, mrp: currentMrp, stock: currentStock, sku: 'ESK-BNG-26' },
-        { id: 'bng-28', label: '2.8 (XL)', sellingPrice: currentPrice, wrongDefectivePrice: retPrice, mrp: currentMrp, stock: currentStock, sku: 'ESK-BNG-28' },
-      ]);
-      setAttrFabricOrMaterial('Silver-Plated Brass & Alloy');
-      setAttrPatternOrType('Pearl & Multicolor AD Stone Studded');
-      setAttrOccasionOrShelfLife('Rhodium Plated · Festive & Party Wear');
-      setAttrPackOrBlouseInfo('Pair of 2 Bangles (1 Pair)');
-    } else if (newType === 'WEIGHT_GRAMS') {
-      setSizeRows([
-        { id: 'wt-250g', label: '250g', sellingPrice: '90', wrongDefectivePrice: '85', mrp: '120', stock: '30', sku: 'ESK-WT-250G' },
-        { id: 'wt-500g', label: '500g', sellingPrice: '160', wrongDefectivePrice: '152', mrp: '210', stock: '25', sku: 'ESK-WT-500G' },
-      ]);
-    } else if (newType === 'PACK_COUNT') {
-      setSizeRows([
-        { id: 'pk-1', label: 'Single (1 Pc)', sellingPrice: currentPrice, wrongDefectivePrice: retPrice, mrp: currentMrp, stock: currentStock, sku: 'ESK-PK-1' },
-        { id: 'pk-2', label: 'Pack of 2', sellingPrice: String(Math.round(Number(currentPrice) * 1.85)), wrongDefectivePrice: String(Math.round(Number(currentPrice) * 1.75)), mrp: String(Number(currentMrp) * 2), stock: currentStock, sku: 'ESK-PK-2' },
-      ]);
-    } else if (newType === 'FLAVOUR_TYPE') {
-      setSizeRows([
-        { id: 'flv-1', label: 'Masala Munch', sellingPrice: currentPrice, wrongDefectivePrice: retPrice, mrp: currentMrp, stock: currentStock, sku: 'ESK-FLV-MAS' },
-        { id: 'flv-2', label: 'Salted / Plain', sellingPrice: currentPrice, wrongDefectivePrice: retPrice, mrp: currentMrp, stock: currentStock, sku: 'ESK-FLV-SLT' },
-      ]);
-    } else if (newType === 'COLOR_VARIANT') {
-      setSizeRows([
-        { id: 'col-1', label: 'Red', sellingPrice: currentPrice, wrongDefectivePrice: retPrice, mrp: currentMrp, stock: currentStock, sku: 'ESK-COL-RED' },
-        { id: 'col-2', label: 'Royal Blue', sellingPrice: currentPrice, wrongDefectivePrice: retPrice, mrp: currentMrp, stock: currentStock, sku: 'ESK-COL-BLU' },
-      ]);
-    } else if (newType === 'CUSTOM_OPTION') {
-      setSizeRows([
-        { id: 'cst-1', label: 'Regular', sellingPrice: currentPrice, wrongDefectivePrice: retPrice, mrp: currentMrp, stock: currentStock, sku: 'ESK-OPT-REG' },
-        { id: 'cst-2', label: 'Combo Pack', sellingPrice: String(Math.round(Number(currentPrice) * 1.8)), wrongDefectivePrice: String(Math.round(Number(currentPrice) * 1.7)), mrp: String(Number(currentMrp) * 2), stock: currentStock, sku: 'ESK-OPT-CMB' },
-      ]);
-    } else if (newType === 'VOLUME_ML') {
-      setSizeRows([
-        { id: 'vol-100', label: '100 ml', sellingPrice: '95', wrongDefectivePrice: '90', mrp: '130', stock: '30', sku: 'ESK-VOL-100ML' },
-        { id: 'vol-250', label: '250 ml', sellingPrice: '199', wrongDefectivePrice: '190', mrp: '260', stock: '20', sku: 'ESK-VOL-250ML' },
-      ]);
-    } else {
-      setSizeRows([
-        { id: 'sz-free', label: 'Free Size', sellingPrice: currentPrice, wrongDefectivePrice: retPrice, mrp: currentMrp, stock: currentStock, sku: 'ESK-SZ-FREE' },
-      ]);
+  const effectiveDisplayPrice = useMemo(() => {
+    if (hasVariants && useVariantPricing && activePreviewVariant?.priceRupees) {
+      return Number(activePreviewVariant.priceRupees) || 0;
     }
-    setActivePreviewRowIdx(0);
-  };
+    return Number(priceRupees) || 0;
+  }, [hasVariants, useVariantPricing, activePreviewVariant, priceRupees]);
 
-  // Automatically switch Dimension Type & Default Attributes when category changes
-  const handleCategoryChange = (newCatId: string) => {
-    if (newCatId === 'bangles-jewellery-special') {
-      applyBangleJewelleryMode();
+  const effectiveDisplayMrp = useMemo(() => {
+    if (hasVariants && useVariantPricing && activePreviewVariant?.mrpRupees) {
+      return Number(activePreviewVariant.mrpRupees) || 0;
+    }
+    return Number(mrpRupees) || 0;
+  }, [hasVariants, useVariantPricing, activePreviewVariant, mrpRupees]);
+
+  const totalUniquePhotoCount = useMemo(
+    () => new Set([...imageUrls, ...variants.flatMap((v) => v.imageUrls)]).size,
+    [imageUrls, variants],
+  );
+
+  // Step completion checks (real validation — checkmarks appear ONLY when valid)
+  const basicInfoComplete = Boolean(
+    name.trim() && categoryId && subcategoryId && (productStatus === 'draft' || description.trim()),
+  );
+  const imagesStepComplete = totalUniquePhotoCount >= 3;
+  const primaryGroupComplete = useMemo(() => {
+    if (!hasVariants) {
+      const p = Number(priceRupees);
+      const st = Number(stock);
+      return Boolean(priceRupees.trim() && Number.isFinite(p) && p >= 1 && stock.trim() !== '' && Number.isInteger(st) && st >= 0);
+    }
+    if (variants.length === 0) return false;
+    const firstGrpKey =
+      variants[0]?.colorGroupId ||
+      variants[0]?.colorGroupName?.toLowerCase() ||
+      variants[0]?.attributes?.Colour?.toLowerCase() ||
+      '__std__';
+    const firstItems = variants.filter((v) => {
+      const k = v.colorGroupId || v.colorGroupName?.toLowerCase() || v.attributes?.Colour?.toLowerCase() || '__std__';
+      return k === firstGrpKey;
+    });
+    if (firstItems.length === 0) return false;
+    return firstItems.every((v) => {
+      const p = Number(v.priceRupees);
+      const st = Number(v.stock);
+      const mrpOk = !v.mrpRupees.trim() || (Number.isFinite(Number(v.mrpRupees)) && Number(v.mrpRupees) >= p);
+      return Boolean(v.priceRupees.trim() && Number.isFinite(p) && p >= 1 && mrpOk && v.stock.trim() !== '' && Number.isInteger(st) && st >= 0);
+    });
+  }, [hasVariants, variants, priceRupees, stock]);
+  const step1PrimaryComplete = imagesStepComplete && primaryGroupComplete;
+
+  const variantsValidationResult = useMemo(() => {
+    if (!hasVariants) {
+      const p = Number(priceRupees);
+      const st = Number(stock);
+      if (!priceRupees.trim() || !Number.isFinite(p) || p < 1) {
+        return { complete: false, message: 'Enter a valid selling price (≥ ₹1).' };
+      }
+      if (mrpRupees.trim() && (!Number.isFinite(Number(mrpRupees)) || Number(mrpRupees) < p)) {
+        return { complete: false, message: 'Printed MRP must be ≥ selling price.' };
+      }
+      if (stock.trim() === '' || !Number.isInteger(st) || st < 0) {
+        return { complete: false, message: 'Enter a valid non-negative stock quantity.' };
+      }
+      return { complete: true, message: '' };
+    }
+    if (variants.length === 0) {
+      return { complete: false, message: 'Add at least one variant (Colour/Design or Standard / No Colour) with a size or unit.' };
+    }
+    const seenSkus = new Set<string>();
+    for (const v of variants) {
+      const p = Number(v.priceRupees);
+      if (!v.priceRupees.trim() || !Number.isFinite(p) || p < 1) {
+        return { complete: false, message: 'Enter a valid selling price (≥ ₹1) for every variant combination.' };
+      }
+      if (v.mrpRupees.trim()) {
+        const m = Number(v.mrpRupees);
+        if (!Number.isFinite(m) || m < p) {
+          return { complete: false, message: 'Variant MRP must be ≥ its selling price.' };
+        }
+      }
+      const st = Number(v.stock);
+      if (v.stock.trim() === '' || !Number.isInteger(st) || st < 0) {
+        return { complete: false, message: 'Enter a valid stock quantity (0 or more) for every variant combination.' };
+      }
+      const s = v.sku.trim().toLowerCase();
+      if (s) {
+        if (seenSkus.has(s)) {
+          return { complete: false, message: `Duplicate SKU "${v.sku.trim()}" found. Every combination must have a unique SKU.` };
+        }
+        seenSkus.add(s);
+      }
+    }
+    return { complete: true, message: '' };
+  }, [hasVariants, variants, priceRupees, mrpRupees, stock]);
+
+  const variantsStepComplete = variantsValidationResult.complete;
+
+  const validateAndAdvanceFromBasic = () => {
+    setErrorMessage('');
+    if (!name.trim()) {
+      setErrorMessage('Enter a Product Name before proceeding to Step 1: Add Product Images.');
       return;
     }
-    setCategoryId(newCatId);
-    const cat = categories.find((c) => c.categoryId === newCatId);
-    if (cat && cat.subcategories.length > 0) {
-      setSubcategoryId(cat.subcategories[0].subcategoryId);
-      setProductType(cat.subcategories[0].subcategoryName);
+    if (!categoryId || !subcategoryId) {
+      setErrorMessage('Select both Category and Subcategory before proceeding to Step 1: Add Product Images.');
+      return;
     }
-
-    if (newCatId === 'food-items') {
-      setDimensionType('WEIGHT_GRAMS');
-      setSizeRows([
-        {
-          id: 'wt-std',
-          label: 'Standard Pack',
-          sellingPrice: '50',
-          wrongDefectivePrice: '48',
-          mrp: '60',
-          stock: '50',
-          sku: 'ESK-SNK-STD',
-        },
-        {
-          id: 'wt-combo',
-          label: 'Family Pack (Pack of 3)',
-          sellingPrice: '140',
-          wrongDefectivePrice: '135',
-          mrp: '180',
-          stock: '30',
-          sku: 'ESK-SNK-PK3',
-        },
-      ]);
-      setSinglePrice('50');
-      setSingleMrp('60');
-      setSingleStock('50');
-      setAttrFabricOrMaterial('Crispy Potato & Corn Snacks');
-      setAttrPatternOrType('100% Vegetarian (Green Dot)');
-      setAttrOccasionOrShelfLife('6 Months Shelf Life');
-      setAttrPackOrBlouseInfo('Nitrogen Foil Pack (Stay-Crisp)');
-      setActivePreviewRowIdx(0);
-    } else if (newCatId === 'home-and-living') {
-      setDimensionType('PACK_COUNT');
-      setSizeRows([
-        {
-          id: 'pk-6',
-          label: 'Pack of 6',
-          sellingPrice: '85',
-          wrongDefectivePrice: '80',
-          mrp: '120',
-          stock: '40',
-          sku: 'ESK-HOME-PK6',
-        },
-        {
-          id: 'pk-12',
-          label: 'Pack of 12',
-          sellingPrice: '150',
-          wrongDefectivePrice: '142',
-          mrp: '220',
-          stock: '30',
-          sku: 'ESK-HOME-PK12',
-        },
-      ]);
-      setAttrFabricOrMaterial('Natural Terracotta Clay / Bamboo');
-      setAttrPatternOrType('Hand-Painted Artisan Finish');
-      setAttrOccasionOrShelfLife('Festive & Home Decor');
-      setAttrPackOrBlouseInfo('Bubble-Wrapped Safe Box');
-      setActivePreviewRowIdx(0);
-    } else if (newCatId === 'personal-care') {
-      setDimensionType('WEIGHT_GRAMS');
-      setSizeRows([
-        {
-          id: 'pc-100g',
-          label: '100g',
-          sellingPrice: '95',
-          wrongDefectivePrice: '90',
-          mrp: '130',
-          stock: '35',
-          sku: 'ESK-HERB-100G',
-        },
-        {
-          id: 'pc-200g',
-          label: '200g',
-          sellingPrice: '175',
-          wrongDefectivePrice: '165',
-          mrp: '240',
-          stock: '20',
-          sku: 'ESK-HERB-200G',
-        },
-      ]);
-      setAttrFabricOrMaterial('Multani Mitti, Neem & Aloe Vera');
-      setAttrPatternOrType('100% Herbal Cold-Processed');
-      setAttrOccasionOrShelfLife('All Skin & Hair Types');
-      setAttrPackOrBlouseInfo('12 Months Shelf Life');
-      setActivePreviewRowIdx(0);
-    } else {
-      setDimensionType('APPAREL_SIZE');
-      setSizeRows([
-        {
-          id: 'sz-free',
-          label: 'Free Size',
-          sellingPrice: '1499',
-          wrongDefectivePrice: '1449',
-          mrp: '1999',
-          stock: '20',
-          sku: 'ESK-APP-FREE',
-        },
-      ]);
-      setAttrFabricOrMaterial('Chanderi Silk / Pure Cotton');
-      setAttrPatternOrType('Handloom Zari Woven');
-      setAttrOccasionOrShelfLife('Festive & Party Wear');
-      setAttrPackOrBlouseInfo('With Unstitched Blouse Piece');
-      setActivePreviewRowIdx(0);
+    if (productStatus !== 'draft' && !description.trim()) {
+      setErrorMessage('Enter (or Auto-Generate) a Product Description before proceeding to Step 1.');
+      return;
     }
+    setActiveStep('images');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // Toggle a size / weight chip in the Meesho table
-  const toggleSizeOption = (optionLabel: string) => {
-    const exists = sizeRows.some((r) => r.label.toLowerCase() === optionLabel.toLowerCase());
-    if (exists) {
-      if (sizeRows.length <= 1) {
-        setErrorMessage('At least 1 size or pack quantity must remain selected.');
-        setTimeout(() => setErrorMessage(''), 3000);
-        return;
+  const validateAndAdvanceFromImages = () => {
+    setErrorMessage('');
+    if (totalUniquePhotoCount < 3) {
+      setErrorMessage(`Upload at least 3 actual product photos in Step 1 first (currently ${totalUniquePhotoCount}/3).`);
+      return;
+    }
+    if (!primaryGroupComplete) {
+      setErrorMessage('Complete your primary product colour/design, sizes/units, selling price, and stock in Step 1 before adding additional variants.');
+      return;
+    }
+    setActiveStep('variants');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const validateAndAdvanceFromVariants = () => {
+    setErrorMessage('');
+    if (!variantsValidationResult.complete) {
+      setErrorMessage(variantsValidationResult.message);
+      return;
+    }
+    const cleanFssai = fssaiNumber.replace(/\D/g, '');
+    if (isFoodCategory && !/^\d{14}$/.test(cleanFssai)) {
+      setErrorMessage('Enter a valid 14-digit FSSAI License Number for food products before proceeding to Final Review.');
+      return;
+    }
+    setActiveStep('review');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleReplaceCommonImage = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    const idx = replacingImageIdx;
+    setReplacingImageIdx(null);
+    if (!file || idx === null) return;
+    setUploadingImage(true);
+    setErrorMessage('');
+    try {
+      const res = await api.uploadSellerProductImage(file);
+      if (res.imageUrl) {
+        setImageUrls((prev) => prev.map((url, i) => (i === idx ? res.imageUrl : url)));
       }
-      setSizeRows((prev) => prev.filter((r) => r.label.toLowerCase() !== optionLabel.toLowerCase()));
-      setActivePreviewRowIdx(0);
-    } else {
-      const basePriceNum = Number(sizeRows[0]?.sellingPrice) || 150;
-      const baseMrpNum = Number(sizeRows[0]?.mrp) || 220;
-      let smartPrice = basePriceNum;
-      let smartMrp = baseMrpNum;
-      const lower = optionLabel.toLowerCase();
-      if (lower === '50g' || lower === '50 ml') {
-        smartPrice = 30;
-        smartMrp = 40;
-      } else if (lower === '100g' || lower === '100 ml') {
-        smartPrice = 50;
-        smartMrp = 70;
-      } else if (lower === '200g' || lower === '200 ml') {
-        smartPrice = 80;
-        smartMrp = 110;
-      } else if (lower === '250g' || lower === '250 ml') {
-        smartPrice = 95;
-        smartMrp = 130;
-      } else if (lower === '500g' || lower === '500 ml') {
-        smartPrice = 175;
-        smartMrp = 230;
-      } else if (lower === '1 kg' || lower === '1 litre') {
-        smartPrice = 320;
-        smartMrp = 420;
-      } else if (lower === '2 kg') {
-        smartPrice = 600;
-        smartMrp = 780;
-      } else if (lower === '5 kg') {
-        smartPrice = 1400;
-        smartMrp = 1800;
-      }
-      const baseStock = sizeRows[0]?.stock || '20';
-      const cleanCode = optionLabel.replace(/[^a-zA-Z0-9]/g, '').toUpperCase() || 'VAR';
-      const newRow: MeeshoSizeRow = {
-        id: `row-${crypto.randomUUID()}`,
-        label: optionLabel,
-        sellingPrice: String(smartPrice),
-        wrongDefectivePrice: String(Math.max(5, Math.round(smartPrice * 0.96))),
-        mrp: String(smartMrp),
-        stock: baseStock,
-        sku: `ESK-${cleanCode}-${sizeRows.length + 1}`,
-      };
-      setSizeRows((prev) => [...prev, newRow]);
+    } catch (err) {
+      setErrorMessage(displayError(err));
+    } finally {
+      setUploadingImage(false);
     }
   };
 
-  const handleAddCustomSize = () => {
-    const trimmed = customSizeInput.trim();
-    if (!trimmed) return;
-    if (!sizeRows.some((r) => r.label.toLowerCase() === trimmed.toLowerCase())) {
-      toggleSizeOption(trimmed);
-    }
-    setCustomSizeInput('');
-  };
+  const commissionRatePct = useMemo(() => {
+    const rate = commissionRates[subcategoryId] ?? commissionRates[categoryId];
+    return typeof rate === 'number' ? rate : 10;
+  }, [commissionRates, categoryId, subcategoryId]);
 
-  const handleAddBlankVariant = () => {
-    const basePrice = singlePrice || sizeRows[0]?.sellingPrice || '199';
-    const baseMrp = singleMrp || sizeRows[0]?.mrp || String(Math.round(Number(basePrice) * 1.3));
-    const baseStock = singleStock || sizeRows[0]?.stock || '20';
-    const nextIdx = sizeRows.length + 1;
-    const newRow: MeeshoSizeRow = {
-      id: `row-${crypto.randomUUID()}`,
-      label: `Option ${nextIdx}`,
-      sellingPrice: basePrice,
-      wrongDefectivePrice: String(Math.max(5, Math.round(Number(basePrice) * 0.96))),
-      mrp: baseMrp,
-      stock: baseStock,
-      sku: buildClientVariantSku(sku, `OPT${nextIdx}`, nextIdx),
-    };
-    setSizeRows((prev) => [...prev, newRow]);
-    setActivePreviewRowIdx(sizeRows.length);
-  };
-
-  // Meesho "Apply to All Selected Sizes" 1-Click handler
-  const handleApplyBulkToAllSizes = () => {
-    setSizeRows((prev) =>
-      prev.map((row) => {
-        const nextPrice = bulkPrice.trim() ? bulkPrice.trim() : row.sellingPrice;
-        return {
-          ...row,
-          sellingPrice: nextPrice,
-          wrongDefectivePrice: String(Math.max(5, Math.round((Number(nextPrice) || 0) * 0.96))),
-          mrp: bulkMrp.trim() ? bulkMrp.trim() : row.mrp,
-          stock: bulkStock.trim() ? bulkStock.trim() : row.stock,
-        };
-      })
-    );
-    setSavedMessage('✓ Applied price, MRP & stock across all selected sizes!');
-    setTimeout(() => setSavedMessage(''), 3000);
-  };
-
-  const updateSizeRow = (idx: number, field: keyof MeeshoSizeRow, value: string) => {
-    setSizeRows((prev) =>
-      prev.map((row, i) => {
-        if (i !== idx) return row;
-        const updated = { ...row, [field]: value };
-        if (field === 'sellingPrice') {
-          const num = Number(value) || 0;
-          updated.wrongDefectivePrice = String(Math.max(5, Math.round(num * 0.96)));
-        }
-        return updated;
-      })
-    );
-  };
-
-  // Helper to compute per-row financials (MOQ & Net Bank Payout)
-  const computeRowFinancials = (row: MeeshoSizeRow) => {
-    const p = Number(row.sellingPrice) || 0;
-    const m = Number(row.mrp) || p;
-    return calculateProductFinancials({
-      sellerBasePrice: p,
-      printedUnitMrp: m > 0 ? m : p,
-      category: categoryId,
-      productGstRate: chargeTax && taxProfile === 'GST_REGISTERED' ? gstRate : 0,
+  const payoutPreview = useMemo(() => {
+    if (effectiveDisplayPrice <= 0) return null;
+    const basePrice = effectiveDisplayPrice / 1.1;
+    const financials = calculateProductFinancials({
+      sellerBasePrice: basePrice,
+      printedUnitMrp: effectiveDisplayMrp > effectiveDisplayPrice ? effectiveDisplayMrp : effectiveDisplayPrice,
+      category: categoryId || 'home-and-living',
+      categoryCommissionRate: commissionRatePct,
+      productGstRate: taxProfile === 'GST_REGISTERED' ? gstRate : 0,
       sellerTaxProfile: taxProfile,
       minOrderQuantity: 1,
-      isInterState: false,
       sellerAnnualSalesExceeds5Lakh: annualSalesExceeds5Lakh,
     });
+    const commissionAmount = (effectiveDisplayPrice * commissionRatePct) / 100;
+    return {
+      sellingPrice: effectiveDisplayPrice,
+      commissionRatePct,
+      commissionAmount,
+      netPayout: Math.max(0, effectiveDisplayPrice - commissionAmount),
+      taxableValue: financials.taxableValue,
+    };
+  }, [effectiveDisplayPrice, effectiveDisplayMrp, categoryId, commissionRatePct, taxProfile, gstRate, annualSalesExceeds5Lakh]);
+
+  const handleUploadCommonImages = async (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = '';
+    if (!files.length) return;
+    setUploadingImage(true);
+    setErrorMessage('');
+    try {
+      const added: string[] = [];
+      for (const file of files) {
+        if (imageUrls.length + added.length >= MAX_COMMON_IMAGES) break;
+        const res = await api.uploadSellerProductImage(file);
+        if (res.imageUrl) added.push(res.imageUrl);
+      }
+      if (added.length) {
+        setImageUrls((prev) => [...prev, ...added].slice(0, MAX_COMMON_IMAGES));
+      }
+    } catch (err) {
+      setErrorMessage(displayError(err));
+    } finally {
+      setUploadingImage(false);
+    }
   };
 
-  const financials = useMemo(() => computeRowFinancials(primaryRow), [
-    primaryRow.sellingPrice,
-    primaryRow.mrp,
-    categoryId,
-    chargeTax,
-    taxProfile,
-    gstRate,
-  ]);
-
-  const discountPercent = useMemo(() => {
-    if (numCompare > numSelling && numSelling > 0) {
-      return Math.round(((numCompare - numSelling) / numCompare) * 100);
-    }
-    return 0;
-  }, [numSelling, numCompare]);
-
-  // Image Upload Handlers
-  const handleAddImageUrl = () => {
-    const trimmed = imageUrlInput.trim();
-    if (!trimmed) return;
-    if (!trimmed.startsWith('https://') && !trimmed.startsWith('data:image/')) {
-      setErrorMessage('Please enter a valid HTTPS image URL.');
+  const handleAddCommonImageUrl = () => {
+    const url = imageUrlInput.trim();
+    if (!url) return;
+    if (!url.startsWith('https://') && !url.startsWith('/uploads/product-images/')) {
+      setErrorMessage('Image URL must start with https:// or be an uploaded Quicky image.');
       return;
     }
-    if (imageUrls.length >= 8) {
-      setErrorMessage('Maximum 8 product photos allowed.');
+    if (imageUrls.length >= MAX_COMMON_IMAGES) {
+      setErrorMessage(`Up to ${MAX_COMMON_IMAGES} common images are allowed.`);
       return;
     }
-    setImageUrls([...imageUrls, trimmed]);
+    if (!imageUrls.includes(url)) {
+      setImageUrls((prev) => [...prev, url]);
+    }
     setImageUrlInput('');
     setErrorMessage('');
   };
 
-  const handleFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setUploadingImage(true);
-    setErrorMessage('');
-    try {
-      const res = await api.uploadProductImage(file);
-      if (res.imageUrl) {
-        setImageUrls((prev) => [...prev, res.imageUrl]);
-      }
-    } catch {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        if (typeof reader.result === 'string') {
-          setImageUrls((prev) => [...prev, reader.result as string]);
-        }
-      };
-      reader.readAsDataURL(file);
-    } finally {
-      setUploadingImage(false);
-      if (fileInputRef.current) fileInputRef.current.value = '';
+  const handleAutoGenerateDescription = (overrideTone?: DescriptionTone) => {
+    const activeTone = overrideTone ?? descriptionTone;
+    if (!name.trim() && !description.trim() && !productType.trim()) {
+      setErrorMessage('Enter a Product Name (or a short hint in Description) first to auto-generate a description.');
+      return;
     }
-  };
-
-  // Auto-write description from selected attributes & sizes
-  const handleAutoWriteDescription = () => {
-    const isFood = categoryId === 'food-items' || dimensionType === 'WEIGHT_GRAMS';
-    let generated = '';
-    if (isFood) {
-      const packInfo = hasVariants
-        ? `available in pack sizes (${sizeRows.map((r) => r.label).join(', ')})`
-        : `standard pack`;
-      generated = [
-        `Fresh and delicious ${title || productType} from ${brand}.`,
-        `Product details: ${attrFabricOrMaterial} (${attrPatternOrType.toLowerCase()}).`,
-        `Comes sealed in ${attrPackOrBlouseInfo.toLowerCase()} with ${attrOccasionOrShelfLife.toLowerCase()}, ${packInfo}.`,
-        `Hygienically stored with fast local doorstep delivery across Damoh.`,
-      ].join(' ');
-    } else {
-      const sizesText = sizeRows.map((r) => r.label).join(', ');
-      const dimLabel = DIMENSION_PRESETS[dimensionType].attributeKey.replace('_', ' ');
-      generated = [
-        `Authentic ${title || productType} by ${brand} in Damoh, Madhya Pradesh.`,
-        `Crafted with ${attrFabricOrMaterial} featuring ${attrPatternOrType.toLowerCase()}.`,
-        `Available in ${dimLabel} options (${sizesText}) — ideal for ${attrOccasionOrShelfLife.toLowerCase()}.`,
-        `Comes as ${attrPackOrBlouseInfo} with fast local doorstep delivery across Damoh.`,
-      ].join(' ');
+    setErrorMessage('');
+    const activeSub = activeCategory?.subcategories.find((s) => s.subcategoryId === subcategoryId);
+    const generated = generateBeautifulProductDescription({
+      name: name.trim(),
+      brand: brand.trim(),
+      productType: productType.trim(),
+      categoryId,
+      categoryName: activeCategory?.categoryName,
+      subcategoryId,
+      subcategoryName: activeSub?.subcategoryName,
+      existingNote: description,
+      variationAttributes: hasVariants ? variationAttributes : undefined,
+      shippingWeightGrams,
+      fssaiNumber,
+      bestBeforeDate,
+      shopName: sellerRecord?.supplierDetails?.shgName,
+      tone: activeTone,
+    });
+    if (description.trim() && description !== generated) {
+      setPreviousDescription(description);
     }
     setDescription(generated);
-    setSavedMessage('✓ Auto-generated clean product description!');
-    setTimeout(() => setSavedMessage(''), 3000);
+    setStatusMessage('✨ Beautiful product description generated! Feel free to customize any line.');
+    window.setTimeout(() => setStatusMessage(''), 3200);
   };
 
-  // 1-Click Template Application
-  const applyTemplate = (tmpl: DamohProductTemplate) => {
-    setTitle(tmpl.name);
-    setDescription(tmpl.description);
-    setCategoryId(tmpl.categoryId);
-    setSubcategoryId(tmpl.subcategoryId);
-    setProductType(tmpl.productType);
-    setWeight('500');
-    setWeightUnit('g');
-    const mrpVal = Math.round(tmpl.defaultPrice * 1.3);
-    setSinglePrice(String(tmpl.defaultPrice));
-    setSingleMrp(String(mrpVal));
-    setSingleStock(String(tmpl.defaultStock || 15));
-    const skuCode = tmpl.id.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
+  // Permanent SKU lock: once submitted (non-draft), Master SKU, Barcode, and existing Variant SKUs cannot be edited
+  const isSkuLocked = isEditMode && loadedInitialStatus !== null && loadedInitialStatus !== 'draft';
+  const isMasterSkuLocked = isSkuLocked && Boolean(masterSku.trim());
+  const isBarcodeLocked = isSkuLocked && Boolean(barcode.trim());
 
-    if (tmpl.categoryId === 'womens-apparel-accessories') {
-      setDimensionType('APPAREL_SIZE');
-      setImageUrls(['https://images.unsplash.com/photo-1610030469983-98e550d6193c?auto=format&fit=crop&w=800&q=80']);
-      setSizeRows([
-        {
-          id: 'sar-free',
-          label: 'Free Size',
-          sellingPrice: String(tmpl.defaultPrice),
-          wrongDefectivePrice: String(Math.round(tmpl.defaultPrice * 0.96)),
-          mrp: String(mrpVal),
-          stock: String(tmpl.defaultStock || 15),
-          sku: `${skuCode}-FREE`,
-        },
-      ]);
-      setAttrFabricOrMaterial('Authentic Chanderi Silk');
-      setAttrPatternOrType('Handloom Zari Border');
-      setAttrOccasionOrShelfLife('Festive & Wedding Wear');
-      setAttrPackOrBlouseInfo('With 0.8m Unstitched Blouse Piece');
-    } else if (tmpl.categoryId === 'home-and-living') {
-      setDimensionType('PACK_COUNT');
-      setImageUrls(['https://images.unsplash.com/photo-1578749556568-bc2c40e68b61?auto=format&fit=crop&w=800&q=80']);
-      setSizeRows([
-        {
-          id: 'diya-pk6',
-          label: 'Pack of 6',
-          sellingPrice: '85',
-          wrongDefectivePrice: '80',
-          mrp: '120',
-          stock: '40',
-          sku: `${skuCode}-PK6`,
-        },
-        {
-          id: 'diya-pk12',
-          label: 'Pack of 12',
-          sellingPrice: String(tmpl.defaultPrice),
-          wrongDefectivePrice: String(Math.round(tmpl.defaultPrice * 0.96)),
-          mrp: String(mrpVal),
-          stock: String(tmpl.defaultStock || 30),
-          sku: `${skuCode}-PK12`,
-        },
-      ]);
-      setAttrFabricOrMaterial('Natural Baked Terracotta Clay');
-      setAttrPatternOrType('Hand-Painted Bundeli Art');
-      setAttrOccasionOrShelfLife('Diwali & Daily Pooja');
-      setAttrPackOrBlouseInfo('Safe Cushion Box Pack');
-    } else if (tmpl.categoryId === 'personal-care') {
-      setDimensionType('WEIGHT_GRAMS');
-      setImageUrls(['https://images.unsplash.com/photo-1607006311820-d858c345a0b7?auto=format&fit=crop&w=800&q=80']);
-      setSizeRows([
-        {
-          id: 'soap-100g',
-          label: '100g',
-          sellingPrice: String(tmpl.defaultPrice),
-          wrongDefectivePrice: String(Math.round(tmpl.defaultPrice * 0.96)),
-          mrp: String(mrpVal),
-          stock: String(tmpl.defaultStock || 35),
-          sku: `${skuCode}-100G`,
-        },
-        {
-          id: 'soap-300g',
-          label: '300g (Pack of 3)',
-          sellingPrice: String(tmpl.defaultPrice * 3 - 20),
-          wrongDefectivePrice: String(Math.round((tmpl.defaultPrice * 3 - 20) * 0.96)),
-          mrp: String(mrpVal * 3),
-          stock: '20',
-          sku: `${skuCode}-300G`,
-        },
-      ]);
-      setAttrFabricOrMaterial('Multani Mitti, Neem & Coconut Oil');
-      setAttrPatternOrType('100% Handmade Cold-Process');
-      setAttrOccasionOrShelfLife('All Skin Types · 12M Shelf Life');
-      setAttrPackOrBlouseInfo('Eco-Friendly Butter Paper Box');
-    } else {
-      setDimensionType('WEIGHT_GRAMS');
-      setImageUrls(['https://images.unsplash.com/photo-1589301760014-d929f3979dbc?auto=format&fit=crop&w=800&q=80']);
-      setSizeRows([
-        {
-          id: 'fd-250g',
-          label: '250g',
-          sellingPrice: String(Math.max(45, Math.round(tmpl.defaultPrice * 0.55))),
-          wrongDefectivePrice: String(Math.max(42, Math.round(tmpl.defaultPrice * 0.52))),
-          mrp: String(Math.round(mrpVal * 0.55)),
-          stock: '35',
-          sku: `${skuCode}-250G`,
-        },
-        {
-          id: 'fd-500g',
-          label: '500g',
-          sellingPrice: String(tmpl.defaultPrice),
-          wrongDefectivePrice: String(Math.round(tmpl.defaultPrice * 0.96)),
-          mrp: String(mrpVal),
-          stock: String(tmpl.defaultStock || 25),
-          sku: `${skuCode}-500G`,
-        },
-        {
-          id: 'fd-1kg',
-          label: '1 kg',
-          sellingPrice: String(tmpl.defaultPrice * 2 - 25),
-          wrongDefectivePrice: String(Math.round((tmpl.defaultPrice * 2 - 25) * 0.96)),
-          mrp: String(mrpVal * 2),
-          stock: '15',
-          sku: `${skuCode}-1KG`,
-        },
-      ]);
-      setAttrFabricOrMaterial('Farm-Fresh Mango, Mustard Oil & Spices');
-      setAttrPatternOrType('100% Vegetarian · Zero Preservatives');
-      setAttrOccasionOrShelfLife('12 Months Shelf Life');
-      setAttrPackOrBlouseInfo('Leak-Proof Sealed Jar');
-    }
-
-    setActivePreviewRowIdx(0);
-    setSavedMessage(`✓ Loaded Meesho-style template: ${tmpl.shortLabel}`);
-    setTimeout(() => setSavedMessage(''), 3500);
-  };
-
-  // Submit Handler
-  const handleSubmit = async (publishImmediately: boolean) => {
-    setErrorMessage('');
-    setSavedMessage('');
-
-    if (!title.trim()) {
-      setErrorMessage(
-        lang === 'hi'
-          ? 'कृपया उत्पाद का नाम दर्ज करें।'
-          : 'Please enter a Product Name / Title.'
-      );
+  const handleAutoGenerateSku = async () => {
+    if (isMasterSkuLocked) {
+      setErrorMessage('Master SKU is permanently locked after submission so SKU search, bills, and returns stay accurate.');
       return;
     }
+    if (!name.trim()) {
+      setErrorMessage('Enter a Product Name first to generate a Master SKU.');
+      return;
+    }
+    setErrorMessage('');
+    try {
+      const res = await api.generateProductSkusPreview({
+        categoryId: categoryId || undefined,
+        brandOrShg: brand.trim() || sellerRecord?.supplierDetails?.shgName || undefined,
+        productName: name.trim(),
+        variantLabels: variants.map((v) => Object.values(v.attributes).join('-')),
+      });
+      if (res.masterSku && !isMasterSkuLocked) setMasterSku(res.masterSku);
+      if (res.barcode && !isBarcodeLocked) setBarcode(res.barcode);
+      setStatusMessage(`Generated Master SKU: ${res.masterSku}`);
+      window.setTimeout(() => setStatusMessage(''), 3000);
+    } catch (err) {
+      setErrorMessage(displayError(err));
+    }
+  };
+
+  const handleSubmit = async (mode: 'draft' | 'publish') => {
+    setErrorMessage('');
+    setStatusMessage('');
+
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      setErrorMessage('Product Name is required.');
+      return;
+    }
+    if (!categoryId || !subcategoryId) {
+      setErrorMessage('Select both a Product Category and Subcategory.');
+      return;
+    }
+    const cleanFssai = fssaiNumber.replace(/\D/g, '');
+    if (isFoodCategory && !/^\d{14}$/.test(cleanFssai)) {
+      setErrorMessage('A valid 14-digit FSSAI License Number is mandatory for all food products.');
+      return;
+    }
+    const rawBasePriceNum = priceRupees.trim() ? Number(priceRupees) : NaN;
+    const rawBaseMrpNum = mrpRupees.trim() ? Number(mrpRupees) : undefined;
+    if (!hasVariants) {
+      if (!Number.isFinite(rawBasePriceNum) || rawBasePriceNum < 1) {
+        setErrorMessage('Enter a valid selling price in ₹ (at least ₹1).');
+        return;
+      }
+      if (rawBaseMrpNum !== undefined && (!Number.isFinite(rawBaseMrpNum) || rawBaseMrpNum < rawBasePriceNum)) {
+        setErrorMessage('Printed MRP must be greater than or equal to the selling price.');
+        return;
+      }
+    }
+
+    if (mode === 'publish') {
+      if (!description.trim()) {
+        setActiveStep('basic');
+        setErrorMessage('Product description is required before publishing (or click Save Draft).');
+        return;
+      }
+      const uniquePhotoCount = new Set([
+        ...imageUrls,
+        ...variants.flatMap((v) => v.imageUrls ?? []),
+      ]).size;
+      if (uniquePhotoCount < 3) {
+        setActiveStep('images');
+        setErrorMessage(`Upload at least 3 actual product photos before publishing (currently ${uniquePhotoCount}/3), or click Save Draft.`);
+        return;
+      }
+    }
+
+    // Validate variants if multi-variant mode is enabled
+    let variantsPayload: Array<{
+      _id?: string;
+      colorGroupId?: string | null;
+      colorGroupName?: string | null;
+      optionLabel?: string | null;
+      optionValue?: string | null;
+      sku?: string;
+      attributes: Record<string, string>;
+      pricePaise: number;
+      mrpPaise?: number;
+      imageUrls: string[];
+      stock: number;
+      isAvailable: boolean;
+    }> = [];
 
     if (hasVariants) {
-      if (sizeRows.length === 0) {
-        setErrorMessage('Please select at least one Size, Weight, or Pack option.');
+      if (variants.length === 0 && mode === 'publish') {
+        setActiveStep('variants');
+        setErrorMessage('Add at least one colour/design (or Standard / No Colour) variant combination in Step 2 before publishing.');
         return;
       }
-      for (const row of sizeRows) {
-        const rowPrice = Number(row.sellingPrice) || 0;
-        const rowMrp = Number(row.mrp) || 0;
-        if (rowPrice < 5) {
-          setErrorMessage(
-            `Size "${row.label}": Minimum unit selling price is ₹5. Products below ₹5 are not eligible.`
-          );
+      const seenSkus = new Set<string>();
+      for (const v of variants) {
+        const vSku = v.sku.trim();
+        if (vSku) {
+          if (seenSkus.has(vSku.toLowerCase())) {
+            setActiveStep('variants');
+            setErrorMessage(`Duplicate variant SKU "${vSku}". Every variant must have a unique SKU.`);
+            return;
+          }
+          seenSkus.add(vSku.toLowerCase());
+        }
+        const vPrice = v.priceRupees.trim() ? Number(v.priceRupees) : rawBasePriceNum;
+        if (!Number.isFinite(vPrice) || vPrice < 1) {
+          if (mode === 'draft') continue;
+          setActiveStep('variants');
+          setErrorMessage(`Variant "${vSku || Object.values(v.attributes).join(' / ')}" requires a valid selling price ≥ ₹1.`);
           return;
         }
-        if (rowMrp > 0 && rowPrice > rowMrp) {
-          setErrorMessage(
-            `Size "${row.label}": Selling Price (₹${rowPrice}) cannot exceed Printed MRP (₹${rowMrp}).`
-          );
+        const vMrp = v.mrpRupees.trim() ? Number(v.mrpRupees) : rawBaseMrpNum;
+        if (vMrp !== undefined && (!Number.isFinite(vMrp) || vMrp < vPrice)) {
+          setActiveStep('variants');
+          setErrorMessage(`Variant "${vSku || Object.values(v.attributes).join(' / ')}" MRP must be ≥ its selling price.`);
           return;
         }
+        const vStock = v.stock.trim() === '' ? (mode === 'draft' ? 0 : NaN) : Number(v.stock);
+        if (!Number.isInteger(vStock) || vStock < 0) {
+          setActiveStep('variants');
+          setErrorMessage(`Variant "${vSku || Object.values(v.attributes).join(' / ')}" stock must be a non-negative whole number.`);
+          return;
+        }
+        variantsPayload.push({
+          ...(v._id ? { _id: v._id } : {}),
+          ...(v.colorGroupId ? { colorGroupId: v.colorGroupId } : {}),
+          ...(v.colorGroupName ? { colorGroupName: v.colorGroupName } : {}),
+          ...(v.optionLabel ? { optionLabel: v.optionLabel } : {}),
+          ...(v.optionValue ? { optionValue: v.optionValue } : {}),
+          ...(vSku ? { sku: vSku } : {}),
+          attributes: v.attributes,
+          pricePaise: Math.round(vPrice * 100),
+          ...(vMrp !== undefined ? { mrpPaise: Math.round(vMrp * 100) } : {}),
+          imageUrls: v.imageUrls,
+          stock: vStock,
+          isAvailable: v.isAvailable,
+        });
       }
     } else {
-      const priceNum = Number(singlePrice) || 0;
-      const mrpNum = Number(singleMrp) || 0;
-      if (priceNum < 5) {
-        setErrorMessage('Minimum unit selling price is ₹5.');
-        return;
-      }
-      if (mrpNum > 0 && priceNum > mrpNum) {
-        setErrorMessage('Selling Price cannot exceed Printed MRP.');
+      const singleStockNum = Number(stock);
+      if (!Number.isInteger(singleStockNum) || singleStockNum < 0) {
+        setErrorMessage('Available stock must be a non-negative whole number.');
         return;
       }
     }
 
-    if (taxProfile === 'GST_REGISTERED' && !hsnCode.trim()) {
-      setErrorMessage('HSN Code is mandatory for GST-registered sellers.');
-      return;
-    }
+    // Derive parent display price, MRP, and cover photos automatically
+    const lowestVariant = hasVariants && variantsPayload.length > 0
+      ? [...variantsPayload].sort((a, b) => a.pricePaise - b.pricePaise)[0]
+      : undefined;
+    const effectivePricePaise = hasVariants && lowestVariant
+      ? lowestVariant.pricePaise
+      : Number.isFinite(rawBasePriceNum) && rawBasePriceNum >= 1
+        ? Math.round(rawBasePriceNum * 100)
+        : 100;
+    const effectiveMrpPaise = hasVariants && lowestVariant
+      ? lowestVariant.mrpPaise
+      : (rawBaseMrpNum !== undefined ? Math.round(rawBaseMrpNum * 100) : undefined);
+    const derivedVariantGallery = Array.from(
+      new Set(variantsPayload.flatMap((v) => v.imageUrls)),
+    ).slice(0, MAX_COMMON_IMAGES);
+    const effectiveImageUrls = imageUrls.length > 0 ? imageUrls : derivedVariantGallery;
 
-    setSaving(true);
+    const weightNum = shippingWeightGrams.trim() ? Number(shippingWeightGrams) : null;
+    const lenNum = lengthCm.trim() ? Number(lengthCm) : null;
+    const widNum = widthCm.trim() ? Number(widthCm) : null;
+    const heiNum = heightCm.trim() ? Number(heightCm) : null;
+    const hasDims = lenNum !== null || widNum !== null || heiNum !== null;
+
+    const cleanAttributes = variationAttributes
+      .map((a) => ({ name: a.name.trim(), values: a.values.map((v) => v.trim()).filter(Boolean) }))
+      .filter((a) => a.name && a.values.length > 0);
+
+    const targetStatus: 'draft' | 'active' | 'inactive' =
+      mode === 'draft' ? 'draft' : (productStatus === 'inactive' ? 'inactive' : 'active');
+
+    const commonPayload = {
+      ...(productGroupId.trim() ? { productGroupId: productGroupId.trim() } : {}),
+      name: trimmedName,
+      ...(brand.trim() ? { brand: brand.trim() } : {}),
+      description: description.trim(),
+      categoryId,
+      subcategoryId,
+      productType: productType.trim() || activeCategory?.subcategories.find((s) => s.subcategoryId === subcategoryId)?.subcategoryName || trimmedName,
+      pricePaise: effectivePricePaise,
+      ...(effectiveMrpPaise !== undefined ? { printedUnitMrpPaise: effectiveMrpPaise } : {}),
+      imageUrls: effectiveImageUrls,
+      stock: hasVariants ? 0 : Math.max(0, Number(stock) || 0),
+      lowStockThreshold: Math.max(0, Number(lowStockThreshold) || 5),
+      variants: hasVariants ? variantsPayload : [],
+      variationAttributes: hasVariants ? cleanAttributes : [],
+      useVariantPricing: hasVariants ? true : false,
+      shippingWeightGrams: weightNum !== null && Number.isFinite(weightNum) && weightNum >= 0 ? weightNum : null,
+      shippingDimensionsCm: hasDims
+        ? {
+            length: lenNum !== null && Number.isFinite(lenNum) && lenNum >= 0 ? lenNum : null,
+            width: widNum !== null && Number.isFinite(widNum) && widNum >= 0 ? widNum : null,
+            height: heiNum !== null && Number.isFinite(heiNum) && heiNum >= 0 ? heiNum : null,
+          }
+        : null,
+      status: targetStatus,
+      ...(masterSku.trim() ? { masterSku: masterSku.trim() } : {}),
+      ...(barcode.trim() ? { barcode: barcode.trim() } : {}),
+      ...(hsnCode.trim() ? { hsnCode: hsnCode.trim() } : {}),
+      productGstRate: taxProfile === 'GST_REGISTERED' ? gstRate : 0,
+      ...(bestBeforeDate.trim() ? { bestBeforeDate: bestBeforeDate.trim() } : {}),
+      ...(isFoodCategory && cleanFssai ? { fssaiNumber: cleanFssai } : {}),
+    };
+
+    setSavingMode(mode);
     try {
-      const dimKey = DIMENSION_PRESETS[dimensionType].attributeKey;
-      const cleanDimTitle = dimKey.replace('_', ' ');
-      const sizesSummary = sizeRows
-        .map((r) => `${r.label} (₹${r.sellingPrice})`)
-        .join(', ');
-
-      // Strip any previously auto-generated bullet lines from description to prevent duplicate specs
-      const cleanNarrative = (description.trim() || `${title.trim()} handcrafted by ${brand} in Damoh, Madhya Pradesh.`)
-        .split('\n')
-        .filter((line) => !line.trim().startsWith('•') && !line.trim().startsWith('Product Specifications:'))
-        .join(' ')
-        .trim();
-
-      const fullDescription = [
-        cleanNarrative,
-        `\nProduct Specifications:`,
-        `• Brand / SHG: ${brand}`,
-        `• Available ${cleanDimTitle}: ${sizesSummary}`,
-        `• ${attrMeta.label1}: ${attrFabricOrMaterial}`,
-        `• ${attrMeta.label2}: ${attrPatternOrType}`,
-        `• ${attrMeta.label3}: ${attrOccasionOrShelfLife}`,
-        `• ${attrMeta.label4}: ${attrPackOrBlouseInfo}`,
-        `• Net Quantity (N): ${netQuantity} | Package Weight: ${weight}${weightUnit}`,
-      ]
-        .filter(Boolean)
-        .join('\n');
-
-      const pricePaise = hasVariants
-        ? Math.round((Number(sizeRows[0]?.sellingPrice) || 100) * 100)
-        : Math.round((Number(singlePrice) || 100) * 100);
-      const printedUnitMrpPaise = hasVariants
-        ? (Number(sizeRows[0]?.mrp) > 0 ? Math.round(Number(sizeRows[0].mrp) * 100) : undefined)
-        : (Number(singleMrp) > 0 ? Math.round(Number(singleMrp) * 100) : undefined);
-      const basePricePaise = Math.round(pricePaise * 0.9);
-
-      const variantsPayload = hasVariants
-        ? sizeRows.map((r) => ({
-            sku: r.sku.trim() || undefined,
-            stock: Number(r.stock) || 0,
-            attributes: {
-              [dimKey]: r.label,
-              SellingPrice: String(r.sellingPrice),
-              MRP: String(r.mrp || r.sellingPrice),
-            },
-          }))
-        : [];
-
-      await api.createSellerProduct({
-        name: title.trim(),
-        description: fullDescription,
-        categoryId,
-        subcategoryId,
-        productType: productType.trim() || 'Handcrafted',
-        pricePaise,
-        basePricePaise,
-        printedUnitMrpPaise,
-        imageUrls:
-          imageUrls.length > 0
-            ? imageUrls
-            : [
-                'https://images.unsplash.com/photo-1610030469983-98e550d6193c?auto=format&fit=crop&w=800&q=80',
-              ],
-        stock: hasVariants && variantsPayload.length > 0 ? 0 : Number(singleStock) || 0,
-        lowStockThreshold: Number(lowStockThreshold) || 5,
-        variants: variantsPayload,
-        masterSku: sku.trim() || undefined,
-        barcode: barcode.trim() || undefined,
-        hsnCode: hsnCode.trim() || undefined,
-        productGstRate: chargeTax && taxProfile === 'GST_REGISTERED' ? gstRate : 0,
-        minOrderQuantity: financials.minOrderQuantity,
-        isActive: publishImmediately && status === 'active',
-      });
-
-      setSavedMessage(
-        publishImmediately
-          ? '🎉 Catalog submitted & published! All size/weight variants are now live.'
-          : '✓ Catalog saved as draft.'
-      );
-      setTimeout(() => {
-        onSubmitted();
-      }, 900);
+      if (isEditMode && editingProductId) {
+        await api.updateSellerProduct(editingProductId, commonPayload);
+        onSubmitted(
+          targetStatus === 'draft'
+            ? `"${trimmedName}" draft updated.`
+            : `"${trimmedName}" updated cleanly.`,
+        );
+      } else {
+        await api.createSellerProduct(commonPayload);
+        onSubmitted(
+          targetStatus === 'draft'
+            ? `"${trimmedName}" saved as Draft. Complete photos & publish anytime.`
+            : `"${trimmedName}" submitted for City Admin review & publication.`,
+        );
+      }
     } catch (err) {
       setErrorMessage(displayError(err));
     } finally {
-      setSaving(false);
+      setSavingMode(null);
     }
   };
 
-  const activePreset = DIMENSION_PRESETS[dimensionType];
+  if (loadingProduct) {
+    return (
+      <div className="qs-card" style={{ padding: '2rem' }}>
+        <Loading label="Loading product details…" />
+      </div>
+    );
+  }
 
   return (
-    <div className="min-h-screen bg-[#F6F7FB] text-slate-900 pb-24">
-      {/* ===================================================================== */}
-      {/* TOP MEESHO-STYLE STICKY ACTION BAR                                    */}
-      {/* ===================================================================== */}
-      <div className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 sm:px-8 py-3 shadow-xs">
-        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={onCancel}
-              className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 hover:text-slate-900 px-2.5 py-1.5 rounded-lg hover:bg-slate-100 transition-colors"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              <span>{lang === 'hi' ? 'वापस जाएं' : 'Back to Products'}</span>
-            </button>
-            <div className="h-4 w-[1px] bg-slate-200 hidden sm:block" />
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-base sm:text-lg font-black tracking-tight text-slate-900">
-                  {lang === 'hi' ? 'नया उत्पाद जोड़ें (Meesho, Flipkart व Amazon स्टाइल)' : 'Add New Product'}
-                </h1>
-                <span className="px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider bg-purple-100 text-purple-900 rounded-full border border-purple-200">
-                  E-Commerce Listing
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-500 hidden sm:block">
-                List products easily with instant price, stock &amp; photos — just like Meesho, Flipkart, Blinkit &amp; Amazon
-              </p>
-            </div>
+    <div className="qs-workspace-container">
+      {/* Clean Header Bar — ZERO dummy "1-Tap Sample Product" button */}
+      <div className="qs-card" style={{ padding: '1rem 1.25rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.85rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', flexWrap: 'wrap' }}>
+          <button type="button" className="seller-secondary-action" onClick={onCancel} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0.45rem 0.85rem', fontSize: '0.82rem' }}>
+            <ArrowLeft size={15} /> Back to Products
+          </button>
+          <div>
+            <h2 style={{ margin: 0, fontSize: '1.2rem' }}>
+              {isEditMode ? 'Edit Product & Variants' : 'Add Single Product'}
+            </h2>
+            <small style={{ color: 'var(--qs-text-muted, #94a3b8)' }}>
+              Create listings for any category with custom attributes, explicit variant combinations, and SKU-level inventory.
+            </small>
           </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setLang(lang === 'en' ? 'hi' : 'en')}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              <Languages className="w-3.5 h-3.5 text-slate-500" />
-              <span>{lang === 'en' ? 'हिंदी' : 'English'}</span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+          {!isEditMode && onOpenBulkUpload && (
+            <button type="button" className="seller-secondary-action" onClick={onOpenBulkUpload} style={{ padding: '0.48rem 0.9rem', fontSize: '0.82rem' }}>
+              ⬆ Switch to Bulk Upload
             </button>
-
-            {/* Quick Demo Fill */}
-            <div className="relative group">
-              <button
-                type="button"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-purple-200 bg-purple-50 text-xs font-bold text-purple-800 hover:bg-purple-100 transition-all"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-purple-600" />
-                <span>{lang === 'hi' ? 'उदाहरण भरें' : '1-Tap Sample Product'}</span>
-                <ChevronDown className="w-3 h-3 text-purple-600" />
-              </button>
-              <div className="absolute right-0 mt-1 w-64 bg-white border border-slate-200 rounded-xl shadow-xl p-1.5 hidden group-hover:block hover:block z-40">
-                <div className="px-2.5 py-1 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                  Try Ready Catalogs (with Sizes/Weights):
-                </div>
-                {DAMOH_PRODUCT_TEMPLATES.map((tmpl) => (
-                  <button
-                    key={tmpl.id}
-                    type="button"
-                    onClick={() => applyTemplate(tmpl)}
-                    className="w-full text-left px-2.5 py-2 rounded-lg text-xs font-semibold text-slate-800 hover:bg-purple-50 hover:text-purple-900 flex items-center justify-between"
-                  >
-                    <span>{tmpl.shortLabel}</span>
-                    <span className="text-[11px] font-bold text-purple-700">₹{tmpl.defaultPrice}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => handleSubmit(false)}
-              disabled={saving}
-              className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50"
-            >
-              {lang === 'hi' ? 'ड्राफ्ट सहेजें' : 'Save Draft'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleSubmit(true)}
-              disabled={saving}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#3C1E70] hover:bg-[#2c1554] text-white text-xs font-extrabold shadow-sm transition-all disabled:opacity-50 cursor-pointer"
-            >
-              {saving ? (
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Check className="w-3.5 h-3.5 text-[#A3E635]" />
-              )}
-              <span>
-                {saving
-                  ? 'Submitting…'
-                  : lang === 'hi'
-                  ? 'उत्पाद प्रकाशित करें'
-                  : 'Publish Product'}
-              </span>
-            </button>
-          </div>
+          )}
+          <button
+            type="button"
+            className="seller-secondary-action"
+            disabled={savingMode !== null}
+            onClick={() => void handleSubmit('draft')}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0.5rem 0.95rem', fontSize: '0.84rem', fontWeight: 700 }}
+          >
+            <Save size={15} /> {savingMode === 'draft' ? 'Saving Draft…' : 'Save Draft'}
+          </button>
+          <button
+            type="button"
+            className="seller-primary-action"
+            disabled={savingMode !== null}
+            onClick={() => {
+              if (activeStep !== 'review') {
+                if (!basicInfoComplete) {
+                  setActiveStep('basic');
+                  validateAndAdvanceFromBasic();
+                } else if (!imagesStepComplete) {
+                  setActiveStep('images');
+                  validateAndAdvanceFromImages();
+                } else if (!variantsStepComplete) {
+                  setActiveStep('variants');
+                  validateAndAdvanceFromVariants();
+                } else {
+                  setActiveStep('review');
+                }
+                return;
+              }
+              void handleSubmit('publish');
+            }}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0.52rem 1.15rem', fontSize: '0.84rem', fontWeight: 800 }}
+          >
+            <Send size={15} />{' '}
+            {savingMode === 'publish'
+              ? 'Saving…'
+              : activeStep !== 'review'
+                ? 'Review & Submit'
+                : isEditMode
+                  ? 'Save & Submit Changes'
+                  : 'Submit for Approval'}
+          </button>
         </div>
       </div>
 
-      {/* TOAST BANNERS */}
-      {savedMessage && (
-        <div className="max-w-7xl mx-auto px-4 sm:px-8 mt-4">
-          <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 text-xs font-bold flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>{savedMessage}</span>
-          </div>
-        </div>
-      )}
-
       {errorMessage && (
-        <div className="max-w-7xl mx-auto px-4 sm:px-8 mt-4">
-          <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-900 text-xs font-bold flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-            <span>{errorMessage}</span>
+        <div role="alert" style={{ padding: '0.85rem 1.1rem', borderRadius: 12, background: 'rgba(220,38,38,0.12)', border: '1px solid rgba(248,113,113,0.45)', color: '#f87171', fontSize: '0.86rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8 }}>
+          <AlertTriangle size={17} />
+          <span>{errorMessage}</span>
+        </div>
+      )}
+      {isEditMode &&
+        (loadedApprovalStatus === 'correction_required' ||
+          loadedApprovalStatus === 'rejected' ||
+          Boolean(loadedCorrectionReason?.trim()) ||
+          loadedCityAdminFlags.length > 0 ||
+          Boolean(loadedClassificationNote?.trim())) && (
+        <div
+          role="alert"
+          style={{
+            padding: '0.95rem 1.15rem',
+            borderRadius: 12,
+            background: 'rgba(239,68,68,0.12)',
+            border: '1.5px solid rgba(248,113,113,0.5)',
+            display: 'grid',
+            gap: 6,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: '0.88rem', fontWeight: 800, color: '#fca5a5' }}>
+            <AlertTriangle size={17} />
+            <span>
+              {loadedApprovalStatus === 'rejected'
+                ? 'City Admin Rejected This Product — Necessary Changes Required Before Going Live'
+                : loadedApprovalStatus === 'correction_required'
+                  ? 'City Admin Requested Changes — Product Will Not Go Live Until Updated & Re-Approved'
+                  : 'Issue Reported by City Admin — Please Review & Fix'}
+            </span>
           </div>
+          {(loadedApprovalStatus === 'correction_required' ||
+            loadedApprovalStatus === 'rejected' ||
+            Boolean(loadedCorrectionReason?.trim())) && (
+            <div style={{ fontSize: '0.86rem', color: 'var(--qs-text, #f8fafc)', lineHeight: 1.5 }}>
+              <strong>City Admin Issue / Requested Changes:</strong>{' '}
+              {loadedCorrectionReason?.trim()
+                ? loadedCorrectionReason
+                : 'Please review and update the product details, photos, pricing, or variants as requested by City Admin.'}
+            </div>
+          )}
+          {loadedCityAdminFlags.length > 0 && (
+            <div style={{ display: 'grid', gap: 4 }}>
+              <strong style={{ fontSize: '0.82rem', color: '#fca5a5' }}>
+                Flagged Issue{loadedCityAdminFlags.length > 1 ? 's' : ''} by City Admin:
+              </strong>
+              {loadedCityAdminFlags.map((flag) => (
+                <div
+                  key={flag._id}
+                  style={{
+                    fontSize: '0.84rem',
+                    color: 'var(--qs-text, #f8fafc)',
+                    padding: '0.4rem 0.65rem',
+                    borderRadius: 8,
+                    background: 'rgba(15, 23, 42, 0.35)',
+                    border: '1px solid rgba(248, 113, 113, 0.3)',
+                  }}
+                >
+                  • {flag.reason}
+                </div>
+              ))}
+            </div>
+          )}
+          {loadedClassificationNote?.trim() && (
+            <div style={{ fontSize: '0.84rem', color: 'var(--qs-text, #f8fafc)' }}>
+              <strong>Category Review Note:</strong> {loadedClassificationNote}
+            </div>
+          )}
+          <small style={{ fontSize: '0.76rem', color: '#fbbf24', fontWeight: 600 }}>
+            Make the required updates below and submit for City Admin review. Submitting without making changes will be blocked and the product will stay hidden from customers.
+          </small>
+        </div>
+      )}
+      {statusMessage && (
+        <div role="status" style={{ padding: '0.8rem 1.1rem', borderRadius: 12, background: 'rgba(22,163,74,0.12)', border: '1px solid rgba(74,222,128,0.4)', color: '#4ade80', fontSize: '0.85rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8 }}>
+          <CheckCircle2 size={17} />
+          <span>{statusMessage}</span>
         </div>
       )}
 
-      {/* ===================================================================== */}
-      {/* MAIN 2-COLUMN WORKSPACE                                               */}
-      {/* ===================================================================== */}
-      <div className="max-w-7xl mx-auto px-4 sm:px-8 mt-5">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* LEFT 8 COLUMNS: E-COMMERCE SELLER STEPS */}
-          <div className="lg:col-span-8 space-y-6">
-            {/* =============================================================== */}
-            {/* STEP 1: PRODUCT BASICS, BRAND & CATEGORY                        */}
-            {/* =============================================================== */}
-            <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-2xs space-y-5">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <div className="flex items-center gap-2.5">
-                  <span className="w-6 h-6 rounded-full bg-[#3C1E70] text-white text-xs font-black flex items-center justify-center">
-                    1
-                  </span>
-                  <div>
-                    <h2 className="text-sm font-extrabold text-slate-900">
-                      {lang === 'hi'
-                        ? 'उत्पाद का नाम, ब्रांड और श्रेणी'
-                        : 'Product Basics & Category'}
-                    </h2>
-                    <p className="text-[11px] text-slate-500">
-                      Give your product a clear title and pick the right category so shoppers can discover it.
-                    </p>
-                  </div>
+      {/* STEP-BY-STEP PROGRESS BAR WITH LIVE COMPLETION CHECKMARKS */}
+      <nav
+        aria-label="Product creation steps"
+        className="qs-card qs-editor-steps"
+        style={{
+          padding: '0.75rem 1rem',
+        }}
+      >
+        {([
+          {
+            id: 'basic' as const,
+            badge: 'Basic',
+            title: 'Basic Product Info',
+            subtitle: basicInfoComplete ? 'Completed' : 'Title, category & details',
+            complete: basicInfoComplete,
+            unlocked: true,
+          },
+          {
+            id: 'images' as const,
+            badge: 'Step 1',
+            title: 'Primary Product Setup',
+            subtitle: step1PrimaryComplete
+              ? `${imageUrls.length} photos · ${previewColorGroups[0]?.label || 'Primary'} ✓`
+              : !imagesStepComplete
+                ? `${imageUrls.length} / 3 photos required`
+                : 'Set colour, size, price & stock',
+            complete: step1PrimaryComplete,
+            unlocked: isEditMode || basicInfoComplete,
+          },
+          {
+            id: 'variants' as const,
+            badge: 'Step 2',
+            title: 'More Colour Variants',
+            subtitle: previewColorGroups.length > 1
+              ? `${previewColorGroups.length - 1} extra colour(s) added`
+              : 'Optional: add more colours',
+            complete: step1PrimaryComplete && variantsStepComplete,
+            unlocked: isEditMode || (basicInfoComplete && step1PrimaryComplete),
+          },
+          {
+            id: 'review' as const,
+            badge: 'Final',
+            title: 'Review & Submit',
+            subtitle: 'Verify & send for approval',
+            complete: basicInfoComplete && step1PrimaryComplete && variantsStepComplete,
+            unlocked: isEditMode || (basicInfoComplete && step1PrimaryComplete && variantsStepComplete),
+          },
+        ]).map((step) => {
+          const isCurrent = activeStep === step.id;
+          return (
+            <button
+              key={step.id}
+              type="button"
+              onClick={() => {
+                setErrorMessage('');
+                if (step.id === 'basic') {
+                  setActiveStep('basic');
+                } else if (step.id === 'images') {
+                  if (isEditMode || basicInfoComplete) setActiveStep('images');
+                  else validateAndAdvanceFromBasic();
+                } else if (step.id === 'variants') {
+                  if (!isEditMode && !basicInfoComplete) {
+                    validateAndAdvanceFromBasic();
+                  } else if (!isEditMode && !imagesStepComplete) {
+                    setActiveStep('images');
+                    setErrorMessage(`Upload at least 3 product photos in Step 1 before configuring variants (currently ${imageUrls.length}/3).`);
+                  } else {
+                    setActiveStep('variants');
+                  }
+                } else if (step.id === 'review') {
+                  if (!isEditMode && !basicInfoComplete) validateAndAdvanceFromBasic();
+                  else if (!isEditMode && !imagesStepComplete) {
+                    setActiveStep('images');
+                    setErrorMessage(`Upload at least 3 product photos in Step 1 first (currently ${imageUrls.length}/3).`);
+                  } else if (!variantsStepComplete) {
+                    setActiveStep('variants');
+                    setErrorMessage(variantsValidationResult.message);
+                  } else {
+                    setActiveStep('review');
+                  }
+                }
+              }}
+              style={{
+                textAlign: 'left',
+                padding: '0.62rem 0.8rem',
+                borderRadius: 11,
+                border: isCurrent
+                  ? '1.5px solid #a78bfa'
+                  : step.complete
+                    ? '1px solid rgba(74,222,128,0.45)'
+                    : '1px solid var(--qs-border, rgba(148,163,184,0.25))',
+                background: isCurrent
+                  ? 'rgba(139,92,246,0.22)'
+                  : step.complete
+                    ? 'rgba(22,163,74,0.1)'
+                    : 'transparent',
+                color: 'inherit',
+                cursor: step.unlocked ? 'pointer' : 'not-allowed',
+                opacity: step.unlocked || isCurrent ? 1 : 0.55,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+              }}
+            >
+              <span
+                style={{
+                  width: 26,
+                  height: 26,
+                  borderRadius: 999,
+                  display: 'grid',
+                  placeItems: 'center',
+                  flexShrink: 0,
+                  fontSize: '0.72rem',
+                  fontWeight: 800,
+                  background: step.complete
+                    ? 'rgba(22,163,74,0.28)'
+                    : isCurrent
+                      ? '#7c3aed'
+                      : 'rgba(148,163,184,0.18)',
+                  color: step.complete ? '#4ade80' : '#ffffff',
+                }}
+              >
+                {step.complete ? <CheckCircle2 size={15} /> : step.badge.replace('Step ', '')}
+              </span>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: '0.79rem', fontWeight: 800, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {step.title}
                 </div>
-                <span className="text-[11px] font-bold text-purple-700 bg-purple-50 px-2.5 py-1 rounded-md border border-purple-200">
-                  Step 1 of 4
-                </span>
+                <div style={{ fontSize: '0.69rem', color: step.complete ? '#4ade80' : 'var(--qs-text-muted, #94a3b8)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {step.subtitle}
+                </div>
               </div>
+            </button>
+          );
+        })}
+      </nav>
 
-              {/* Product Title & Brand */}
-              <div className="space-y-4">
-                <div>
-                  <label className="block text-xs font-bold text-slate-800 mb-1">
-                    {lang === 'hi' ? 'उत्पाद का नाम (Product Title) *' : 'Product Name / Title *'}
-                  </label>
+      {/* Main 2-Column Layout: Step Form (Left) + Live Customer Preview & Payout (Right) */}
+      <div className="qs-editor-layout">
+        <div style={{ display: 'grid', gap: '1.15rem' }}>
+          {/* SECTION 1: BASIC PRODUCT INFORMATION */}
+          {activeStep === 'basic' && (
+          <section className="qs-card" style={{ padding: '1.25rem', display: 'grid', gap: '1rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.08rem' }}>Basic Product Information</h3>
+                <small style={{ color: 'var(--qs-text-muted, #94a3b8)' }}>Complete basic details first before uploading product photos and adding variants.</small>
+              </div>
+              {basicInfoComplete ? (
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: '0.74rem', fontWeight: 800, padding: '0.22rem 0.65rem', borderRadius: 999, background: 'rgba(22,163,74,0.2)', color: '#4ade80' }}>
+                  <CheckCircle2 size={14} /> Complete
+                </span>
+              ) : (
+                <span style={{ fontSize: '0.72rem', fontWeight: 700, opacity: 0.7 }}>Section 1 of 4</span>
+              )}
+            </div>
+
+            <div style={{ display: 'grid', gap: '0.85rem' }}>
+              <label className="field" style={{ margin: 0 }}>
+                <span>Product Name *</span>
+                <input
+                  type="text"
+                  required
+                  maxLength={160}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="e.g. Premium Cotton T-Shirt, Wireless Earbuds Pro, Basmati Rice 5kg, Insulated Steel Flask"
+                />
+              </label>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.85rem' }}>
+                <label className="field" style={{ margin: 0 }}>
+                  <span>Brand (Optional)</span>
                   <input
                     type="text"
-                    required
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder="e.g. Kurkure Masala Munch 80g / Lay's Magic Masala / Dairy Milk Silk 150g / Pure Chanderi Saree"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold text-slate-900 focus:ring-2 focus:ring-[#3C1E70]"
+                    maxLength={120}
+                    value={brand}
+                    onChange={(e) => setBrand(e.target.value)}
+                    placeholder="e.g. TechNova, Local Craft, Own Brand"
                   />
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                      Brand / Store Name
-                    </label>
-                    <input
-                      type="text"
-                      value={brand}
-                      onChange={(e) => setBrand(e.target.value)}
-                      placeholder="e.g. Store Brand or Handcrafted Collective"
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-900"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                      Product Type Tag (shown on card)
-                    </label>
-                    <input
-                      type="text"
-                      value={productType}
-                      onChange={(e) => setProductType(e.target.value)}
-                      placeholder="e.g. Chanderi Saree, Mango Pickle, Terracotta Diya"
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-900"
-                    />
-                  </div>
-                </div>
+                </label>
+                <label className="field" style={{ margin: 0 }}>
+                  <span>Product Type</span>
+                  <input
+                    type="text"
+                    maxLength={160}
+                    value={productType}
+                    onChange={(e) => setProductType(e.target.value)}
+                    placeholder="e.g. Smartphone, T-Shirt, Mixer Grinder, Snack Pack"
+                  />
+                </label>
+                <label className="field" style={{ margin: 0 }}>
+                  <span>Product Status</span>
+                  <select
+                    value={productStatus}
+                    onChange={(e) => setProductStatus(e.target.value as 'draft' | 'active' | 'inactive')}
+                  >
+                    <option value="active">Ready to Publish (Submit for Approval)</option>
+                    <option value="draft">Draft (Private to You)</option>
+                    {isEditMode && <option value="inactive">Inactive (Hidden from Customers)</option>}
+                  </select>
+                </label>
               </div>
 
-              {/* 1-Tap Visual Category Selector Pills */}
-              <div className="pt-2 border-t border-slate-100">
-                <label className="block text-xs font-bold text-slate-800 mb-2">
-                  {lang === 'hi' ? 'आप क्या बेच रहे हैं? (मुख्य श्रेणी चुनें) *' : 'What are you selling? (Choose Category) *'}
-                </label>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                  {[
-                    {
-                      id: 'womens-apparel-accessories',
-                      label: '👗 Sarees, Kurtis & Apparel',
-                      sub: 'Sizes: Free Size, S, M, L, XL, XXL',
-                    },
-                    {
-                      id: 'bangles-jewellery-special',
-                      label: '💍 Bangles, Chudi & Jewellery',
-                      sub: 'Bangle Sizes: 2.2, 2.4, 2.6, 2.8, Pair/Set',
-                    },
-                    {
-                      id: 'food-items',
-                      label: '🍿 Grocery, Snacks, Chips & Food',
-                      sub: 'Chips, Kurkure, Chocolates, Groceries, Pickles',
-                    },
-                    {
-                      id: 'home-and-living',
-                      label: '🪔 Handicrafts, Diyas & Home Decor',
-                      sub: 'Packs: Single, Pack of 2, 6, 12',
-                    },
-                    {
-                      id: 'personal-care',
-                      label: '🌿 Herbal Soaps, Oils & Beauty',
-                      sub: 'Weights/Volumes: 50g, 100g, 200ml',
-                    },
-                    {
-                      id: 'mens-apparel-accessories',
-                      label: '👔 Men’s Kurta, Shirts & Wear',
-                      sub: 'Sizes: S, M, L, XL, XXL',
-                    },
-                  ].map((catPill) => {
-                    const active =
-                      catPill.id === 'bangles-jewellery-special'
-                        ? isJewelleryOrBangle
-                        : categoryId === catPill.id && !isJewelleryOrBangle;
-                    return (
-                      <button
-                        key={catPill.id}
-                        type="button"
-                        onClick={() => handleCategoryChange(catPill.id)}
-                        className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer ${
-                          active
-                            ? 'border-[#3C1E70] bg-purple-50/60 shadow-2xs'
-                            : 'border-slate-200 hover:border-slate-300 bg-white'
-                        }`}
-                      >
-                        <div className="text-xs font-extrabold text-slate-900">{catPill.label}</div>
-                        <div className="text-[10px] text-slate-500 mt-0.5">{catPill.sub}</div>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Subcategory */}
-                <div className="mt-3 pt-3 border-t border-slate-100">
-                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                    Subcategory <span className="text-rose-500">*</span>
-                  </label>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.85rem' }}>
+                <label className="field" style={{ margin: 0 }}>
+                  <span>Category * {categoriesLoading ? '(Loading…)' : ''}</span>
+                  <input
+                    type="search"
+                    value={categorySearch}
+                    onChange={(e) => setCategorySearch(e.target.value)}
+                    placeholder="Filter categories…"
+                    style={{ marginBottom: 6 }}
+                  />
                   <select
-                    value={subcategoryId}
+                    required
+                    value={categoryId}
                     onChange={(e) => {
-                      const nextSub = e.target.value;
-                      setSubcategoryId(nextSub);
-                      const sub = subcategoryList.find((s) => s.subcategoryId === nextSub);
-                      if (sub) setProductType(sub.subcategoryName);
-                      if (nextSub === 'jewellery-accessories') {
-                        applyBangleJewelleryMode();
-                      }
+                      const nextCatId = e.target.value;
+                      setCategoryId(nextCatId);
+                      const matched = categories.find((c) => c.categoryId === nextCatId);
+                      setSubcategoryId(matched?.subcategories[0]?.subcategoryId ?? '');
                     }}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-900 bg-white"
                   >
-                    {subcategoryList.map((s) => (
-                      <option key={s.subcategoryId} value={s.subcategoryId}>
-                        {s.subcategoryName}
+                    <option value="">Select Category…</option>
+                    {filteredCategories.map((cat) => (
+                      <option key={cat.categoryId} value={cat.categoryId}>
+                        {cat.categoryName}
                       </option>
                     ))}
-                    {subcategoryList.length === 0 && (
-                      <option value={subcategoryId}>{subcategoryId || 'General'}</option>
-                    )}
                   </select>
-                </div>
+                  {categoryFilterResult.fellBackToAll && (
+                    <small style={{ fontSize: '0.72rem', color: 'var(--qs-text-muted, #94a3b8)', marginTop: 4 }}>
+                      No exact match for &ldquo;{categorySearch.trim()}&rdquo; — showing all {categories.length} categories.
+                    </small>
+                  )}
+                </label>
+
+                <label className="field" style={{ margin: 0 }}>
+                  <span>Subcategory *</span>
+                  <select
+                    required
+                    disabled={!activeCategory}
+                    value={subcategoryId}
+                    onChange={(e) => setSubcategoryId(e.target.value)}
+                  >
+                    <option value="">{activeCategory ? 'Select Subcategory…' : 'Select Category first'}</option>
+                    {(activeCategory?.subcategories ?? []).map((sub) => (
+                      <option key={sub.subcategoryId} value={sub.subcategoryId}>
+                        {sub.subcategoryName}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </div>
 
-              {/* Product Description with Auto-Write */}
-              <div className="pt-2 border-t border-slate-100">
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-                  <label className="text-xs font-bold text-slate-800">
-                    Product Description (Optional — or click Auto-Write)
+              <div className="field" style={{ margin: 0, display: 'grid', gap: '0.45rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                  <label htmlFor="seller-product-description" style={{ fontWeight: 700, fontSize: '0.84rem' }}>
+                    Product Description {productStatus === 'draft' ? '(Optional for Draft)' : '*'}
                   </label>
-                  <button
-                    type="button"
-                    onClick={handleAutoWriteDescription}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 text-[11px] font-bold cursor-pointer"
-                  >
-                    <Sparkles className="w-3 h-3" />
-                    <span>✨ Auto-Write Description</span>
-                  </button>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <div
+                      role="group"
+                      aria-label="Description style"
+                      style={{
+                        display: 'inline-flex',
+                        padding: 2,
+                        borderRadius: 999,
+                        border: '1px solid var(--qs-border, rgba(167,139,250,0.32))',
+                        background: 'var(--qs-surface-muted, rgba(139,92,246,0.08))',
+                      }}
+                    >
+                      {([
+                        { id: 'premium', label: 'Premium' },
+                        { id: 'concise', label: 'Concise' },
+                        { id: 'boutique', label: 'Boutique' },
+                      ] as const).map((t) => {
+                        const active = descriptionTone === t.id;
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => {
+                              setDescriptionTone(t.id);
+                              if (name.trim() || description.trim()) {
+                                handleAutoGenerateDescription(t.id);
+                              }
+                            }}
+                            style={{
+                              border: 'none',
+                              borderRadius: 999,
+                              padding: '0.2rem 0.6rem',
+                              fontSize: '0.7rem',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              background: active ? '#6d28d9' : 'transparent',
+                              color: active ? '#ffffff' : 'var(--qs-text-muted, #94a3b8)',
+                            }}
+                          >
+                            {t.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {previousDescription !== null && (
+                      <button
+                        type="button"
+                        className="seller-secondary-action"
+                        onClick={() => {
+                          setDescription(previousDescription);
+                          setPreviousDescription(null);
+                        }}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
+                          padding: '0.32rem 0.65rem',
+                          fontSize: '0.73rem',
+                          fontWeight: 700,
+                        }}
+                        title="Restore your previous text"
+                      >
+                        <RotateCcw size={12} /> Undo
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => handleAutoGenerateDescription()}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        padding: '0.34rem 0.8rem',
+                        borderRadius: 999,
+                        border: 'none',
+                        background: 'linear-gradient(135deg, #6FDCE2 0%, #8EE3B6 55%, #E9E27B 100%)',
+                        color: '#0f172a',
+                        fontSize: '0.75rem',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                        boxShadow: '0 2px 10px rgba(111,220,226,0.28)',
+                      }}
+                    >
+                      <Sparkles size={13} />
+                      {description.trim().length > 0 && description.trim().length <= 120 && !description.includes('•')
+                        ? 'Enhance & Beautify'
+                        : 'Auto-Generate Description'}
+                    </button>
+                  </div>
                 </div>
                 <textarea
-                  rows={3}
+                  id="seller-product-description"
+                  rows={6}
+                  maxLength={5000}
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Describe your product material, features, usage, or click 'Auto-Write Description' above..."
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs leading-relaxed text-slate-900"
+                  placeholder="Type a quick hint (e.g. 'women boots', 'pure cotton festive kurti') and click Auto-Generate Description — or write your own details…"
                 />
+                <small style={{ fontSize: '0.72rem', color: 'var(--qs-text-muted, #94a3b8)' }}>
+                  Tip: Type a short phrase like <em>&ldquo;women boots&rdquo;</em> and click <strong>Enhance &amp; Beautify</strong> (or pick <strong>Premium / Concise / Boutique</strong>) to build a customer-ready description.
+                </small>
               </div>
             </div>
 
-            {/* =============================================================== */}
-            {/* STEP 2: PRODUCT PHOTOS                                          */}
-            {/* =============================================================== */}
-            <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-2xs space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <div className="flex items-center gap-2.5">
-                  <span className="w-6 h-6 rounded-full bg-[#3C1E70] text-white text-xs font-black flex items-center justify-center">
-                    2
-                  </span>
-                  <div>
-                    <h2 className="text-sm font-extrabold text-slate-900">
-                      {lang === 'hi' ? 'उत्पाद की फोटो' : 'Product Photos'}
-                    </h2>
-                    <p className="text-[11px] text-slate-500">
-                      Clear front photos get 3x more customer orders. The 1st photo is used as main cover image.
-                    </p>
-                  </div>
-                </div>
-                <span className="text-[11px] font-bold text-slate-500">
-                  {imageUrls.length} / 8 Photos Uploaded
-                </span>
-              </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: '0.75rem', borderTop: '1px solid var(--qs-border, rgba(148,163,184,0.2))' }}>
+              <button
+                type="button"
+                className="seller-primary-action"
+                onClick={validateAndAdvanceFromBasic}
+                style={{
+                  padding: '0.62rem 1.3rem',
+                  fontWeight: 800,
+                  fontSize: '0.88rem',
+                  background: 'linear-gradient(135deg, #6FDCE2 0%, #8EE3B6 55%, #E9E27B 100%)',
+                  color: '#0f172a',
+                  border: 'none',
+                  borderRadius: 10,
+                  cursor: 'pointer',
+                }}
+              >
+                Continue to Step 1: Photos, Colour, Size &amp; Stock →
+              </button>
+            </div>
+          </section>
+          )}
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                {imageUrls.map((url, idx) => (
+          {/* SECTION 2 — STEP 1: COMPLETE PRIMARY PRODUCT (PHOTOS + COLOUR + SIZES/UNITS + PRICE + STOCK FIRST!) */}
+          {activeStep === 'images' && (
+          <section className="qs-card" style={{ padding: '1.25rem', display: 'grid', gap: '1.1rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.08rem' }}>Step 1. Complete Primary Product (Photos, Colour, Sizes, Price &amp; Stock)</h3>
+                <small style={{ color: 'var(--qs-text-muted, #94a3b8)' }}>
+                  First upload at least 3 photos of your main product, then complete its colour, sizes/units, price, and stock right here before adding any other colours.
+                </small>
+              </div>
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontSize: '0.76rem',
+                  fontWeight: 800,
+                  padding: '0.25rem 0.72rem',
+                  borderRadius: 999,
+                  background: step1PrimaryComplete ? 'rgba(22,163,74,0.2)' : 'rgba(245,158,11,0.16)',
+                  border: step1PrimaryComplete ? '1px solid rgba(74,222,128,0.5)' : '1px solid rgba(251,191,36,0.4)',
+                  color: step1PrimaryComplete ? '#4ade80' : '#fbbf24',
+                }}
+              >
+                {step1PrimaryComplete ? <CheckCircle2 size={14} /> : null}
+                {step1PrimaryComplete
+                  ? 'Step 1 ✓ Complete'
+                  : !imagesStepComplete
+                    ? `${imageUrls.length} / 3 Photos Required`
+                    : 'Photos ✓ · Now set Colour, Size, Price & Stock'}
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.85rem', alignItems: 'flex-start' }}>
+              {imageUrls.map((url, idx) => (
+                <div
+                  key={`${url}-${idx}`}
+                  style={{ display: 'grid', gap: 5, width: 108 }}
+                >
                   <div
-                    key={idx}
-                    className="relative group aspect-square rounded-xl overflow-hidden border-2 border-slate-200 bg-slate-50"
+                    style={{ position: 'relative', width: 108, height: 108, borderRadius: 10, overflow: 'hidden', border: idx === 0 ? '2px solid #8b5cf6' : '1px solid var(--qs-border, rgba(148,163,184,0.35))' }}
                   >
-                    <img
-                      src={url}
-                      alt={`Product ${idx + 1}`}
-                      className="w-full h-full object-cover"
-                    />
-                    <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-[#3C1E70] text-white text-[10px] font-bold">
-                      {idx === 0 ? '★ Main Cover' : `Photo ${idx + 1}`}
-                    </span>
+                    <img src={resolveProductImageUrl(url)} alt={`Product photo ${idx + 1}`} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                    {idx === 0 && (
+                      <span style={{ position: 'absolute', bottom: 4, left: 4, fontSize: '0.62rem', fontWeight: 800, background: 'rgba(74,14,78,0.9)', color: '#fff', padding: '1px 6px', borderRadius: 4 }}>
+                        Cover
+                      </span>
+                    )}
                     <button
                       type="button"
-                      onClick={() => setImageUrls(imageUrls.filter((_, i) => i !== idx))}
-                      className="absolute top-2 right-2 p-1.5 rounded-lg bg-rose-600 text-white opacity-90 hover:opacity-100 shadow-xs"
-                      title="Remove Photo"
+                      aria-label={`Remove image ${idx + 1}`}
+                      onClick={() => setImageUrls((prev) => prev.filter((_, i) => i !== idx))}
+                      style={{ position: 'absolute', top: 4, right: 4, width: 22, height: 22, borderRadius: 999, border: 'none', background: 'rgba(15,23,42,0.85)', color: '#fff', cursor: 'pointer', display: 'grid', placeItems: 'center' }}
+                      title="Remove image"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Trash2 size={12} />
                     </button>
                   </div>
-                ))}
+                  <button
+                    type="button"
+                    className="seller-secondary-action"
+                    disabled={uploadingImage}
+                    onClick={() => {
+                      setReplacingImageIdx(idx);
+                      replaceFileInputRef.current?.click();
+                    }}
+                    style={{ fontSize: '0.7rem', padding: '0.24rem 0.4rem', textAlign: 'center' }}
+                  >
+                    ↻ Replace
+                  </button>
+                </div>
+              ))}
 
-                {imageUrls.length < 8 && (
-                  <label className="aspect-square rounded-xl border-2 border-dashed border-purple-300 bg-purple-50/40 hover:bg-purple-50 flex flex-col items-center justify-center p-3 text-center cursor-pointer transition-all">
-                    <UploadCloud className="w-6 h-6 text-purple-700 mb-1" />
-                    <span className="text-xs font-bold text-purple-950">
-                      {uploadingImage ? 'Uploading…' : '+ Add Photo'}
-                    </span>
-                    <span className="text-[10px] text-slate-500 mt-0.5">
-                      Front, Back, or Pack Label
-                    </span>
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      onChange={handleFileUpload}
-                      className="hidden"
-                    />
-                  </label>
-                )}
-              </div>
-
-              <div className="flex gap-2 mt-3">
-                <input
-                  type="url"
-                  value={imageUrlInput}
-                  onChange={(e) => setImageUrlInput(e.target.value)}
-                  placeholder="Or paste an image link (https://...) here"
-                  className="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-900"
-                />
+              {imageUrls.length < MAX_COMMON_IMAGES && (
                 <button
                   type="button"
-                  onClick={handleAddImageUrl}
-                  className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 cursor-pointer"
+                  disabled={uploadingImage}
+                  onClick={() => fileInputRef.current?.click()}
+                  style={{
+                    width: 118,
+                    height: 108,
+                    borderRadius: 10,
+                    border: '1.5px dashed var(--qs-border, rgba(148,163,184,0.45))',
+                    background: 'rgba(139,92,246,0.06)',
+                    color: 'inherit',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                    fontSize: '0.75rem',
+                    fontWeight: 700,
+                  }}
                 >
-                  Add Photo URL
+                  <UploadCloud size={22} />
+                  <span>{uploadingImage ? 'Uploading…' : '+ Upload Photos'}</span>
+                </button>
+              )}
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                multiple
+                onChange={(e) => void handleUploadCommonImages(e)}
+                style={{ display: 'none' }}
+              />
+              <input
+                ref={replaceFileInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                onChange={(e) => void handleReplaceCommonImage(e)}
+                style={{ display: 'none' }}
+              />
+            </div>
+
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <input
+                type="url"
+                value={imageUrlInput}
+                onChange={(e) => setImageUrlInput(e.target.value)}
+                placeholder="Or paste an HTTPS product image URL…"
+                style={{ flex: '1 1 240px', padding: '0.5rem 0.75rem', borderRadius: 8, border: '1px solid var(--qs-border, rgba(148,163,184,0.35))', background: 'transparent', color: 'inherit', fontSize: '0.83rem' }}
+              />
+              <button type="button" className="seller-secondary-action" onClick={handleAddCommonImageUrl} style={{ padding: '0.48rem 0.9rem', fontSize: '0.82rem' }}>
+                Add Photo URL
+              </button>
+            </div>
+
+            {imagesStepComplete ? (
+              <div style={{ display: 'grid', gap: '0.85rem', paddingTop: '0.85rem', borderTop: '1px solid var(--qs-border, rgba(148,163,184,0.22))' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '0.62rem 0.85rem', borderRadius: 10, background: 'rgba(22,163,74,0.12)', border: '1px solid rgba(74,222,128,0.4)', color: '#4ade80', fontSize: '0.81rem', fontWeight: 700 }}>
+                  <CheckCircle2 size={16} />
+                  <span>{imageUrls.length} photos uploaded! Now complete the colour, sizes/units, price, and stock for these photos below.</span>
+                </div>
+
+                {hasVariants ? (
+                  <CustomVariantBuilder
+                    stageMode="primary"
+                    masterSku={masterSku || 'QKY-PROD'}
+                    lockExistingSkus={isSkuLocked}
+                    commonPriceRupees={priceRupees}
+                    commonMrpRupees={mrpRupees}
+                    commonImageUrls={imageUrls}
+                    categoryId={categoryId}
+                    subcategoryId={subcategoryId}
+                    attributes={variationAttributes}
+                    onAttributesChange={setVariationAttributes}
+                    variants={variants}
+                    onVariantsChange={setVariants}
+                    useVariantPricing={useVariantPricing}
+                    onUseVariantPricingChange={setUseVariantPricing}
+                    onActivePreviewVariantId={setActivePreviewVariantId}
+                  />
+                ) : (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '0.85rem' }}>
+                    <label className="field" style={{ margin: 0 }}>
+                      <span>Selling Price (₹) *</span>
+                      <input type="number" min="1" step="0.01" required value={priceRupees} onChange={(e) => setPriceRupees(e.target.value)} />
+                    </label>
+                    <label className="field" style={{ margin: 0 }}>
+                      <span>Printed MRP (₹, Optional)</span>
+                      <input type="number" min="1" step="0.01" value={mrpRupees} onChange={(e) => setMrpRupees(e.target.value)} />
+                    </label>
+                    <label className="field" style={{ margin: 0 }}>
+                      <span>Available Stock (Units) *</span>
+                      <input type="number" min="0" step="1" value={stock} onChange={(e) => setStock(e.target.value)} />
+                    </label>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div style={{ padding: '0.65rem 0.9rem', borderRadius: 10, background: 'rgba(245,158,11,0.1)', border: '1px solid rgba(251,191,36,0.35)', color: '#fbbf24', fontSize: '0.8rem', fontWeight: 600 }}>
+                Upload at least <strong>{Math.max(0, 3 - imageUrls.length)} more</strong> product photo(s) first — then Colour, Size/Unit, Price &amp; Stock fields will appear right here.
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, paddingTop: '0.75rem', borderTop: '1px solid var(--qs-border, rgba(148,163,184,0.2))' }}>
+              <button
+                type="button"
+                className="seller-secondary-action"
+                onClick={() => setActiveStep('basic')}
+                style={{ padding: '0.52rem 1rem', fontSize: '0.84rem', fontWeight: 700 }}
+              >
+                ← Back to Basic Info
+              </button>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                {step1PrimaryComplete && (
+                  <button
+                    type="button"
+                    className="seller-secondary-action"
+                    onClick={() => {
+                      if (isFoodCategory && !/^\d{14}$/.test(fssaiNumber.replace(/\D/g, ''))) {
+                        setActiveStep('variants');
+                        setErrorMessage('Enter the mandatory 14-digit FSSAI License Number in Step 2 before Final Review.');
+                        return;
+                      }
+                      setActiveStep('review');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    style={{ padding: '0.58rem 1rem', fontSize: '0.84rem', fontWeight: 700 }}
+                  >
+                    Only This Variant → Final Review
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={!step1PrimaryComplete}
+                  onClick={validateAndAdvanceFromImages}
+                  style={{
+                    padding: '0.62rem 1.3rem',
+                    fontWeight: 800,
+                    fontSize: '0.88rem',
+                    background: step1PrimaryComplete
+                      ? 'linear-gradient(135deg, #6FDCE2 0%, #8EE3B6 55%, #E9E27B 100%)'
+                      : 'rgba(148,163,184,0.2)',
+                    color: step1PrimaryComplete ? '#0f172a' : 'var(--qs-text-muted, #94a3b8)',
+                    border: 'none',
+                    borderRadius: 10,
+                    cursor: step1PrimaryComplete ? 'pointer' : 'not-allowed',
+                  }}
+                >
+                  + Add More Colour Variants (Step 2) →
                 </button>
               </div>
             </div>
+          </section>
+          )}
 
-            {/* =============================================================== */}
-            {/* STEP 3: PRICING, STOCK & VARIANTS (UNIVERSAL E-COMMERCE ENGINE) */}
-            {/* =============================================================== */}
-            <div className="bg-white border-2 border-purple-200 rounded-2xl p-5 sm:p-6 shadow-xs space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                <div className="flex items-center gap-2.5">
-                  <span className="w-6 h-6 rounded-full bg-[#3C1E70] text-white text-xs font-black flex items-center justify-center">
-                    3
-                  </span>
-                  <div>
-                    <h2 className="text-sm font-extrabold text-slate-900">
-                      {lang === 'hi'
-                        ? 'कीमत, स्टॉक और वेरिएंट (Pricing, Stock & Variants)'
-                        : 'Pricing, Stock & Variants'}
-                    </h2>
-                    <p className="text-[11px] text-slate-500">
-                      Enter selling price, printed MRP, and available stock. Easily add sizes, weights, packs, or flavors if applicable.
-                    </p>
-                  </div>
-                </div>
-                <span className="text-[11px] font-bold text-purple-700 bg-purple-50 px-2.5 py-1 rounded-md border border-purple-200">
-                  Step 3 of 4
+          {/* SECTION 3 — STEP 2: ADD MORE LINKED COLOUR / DESIGN VARIANTS + COMPLIANCE */}
+          {activeStep === 'variants' && (
+          <>
+          <section className="qs-card" style={{ padding: '1.25rem', display: 'grid', gap: '0.95rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.08rem' }}>Step 2. Add More Colour / Design Variants (Optional)</h3>
+                <small style={{ color: 'var(--qs-text-muted, #94a3b8)' }}>
+                  Your primary variant is complete! Add any additional colours/designs (e.g. Brown, White, Blue Striped) with their own photos, independent sizes/units, prices, and stock.
+                </small>
+              </div>
+              {variantsStepComplete ? (
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: '0.75rem', fontWeight: 800, padding: '0.24rem 0.7rem', borderRadius: 999, background: 'rgba(22,163,74,0.2)', border: '1px solid rgba(74,222,128,0.5)', color: '#4ade80' }}>
+                  <CheckCircle2 size={14} /> All Variants Complete
                 </span>
+              ) : (
+                <span style={{ fontSize: '0.73rem', fontWeight: 700, padding: '0.22rem 0.65rem', borderRadius: 999, background: 'rgba(245,158,11,0.16)', color: '#fbbf24' }}>
+                  Complete active variant
+                </span>
+              )}
+            </div>
+
+            {hasVariants && (
+              <CustomVariantBuilder
+                stageMode="additional"
+                masterSku={masterSku || 'QKY-PROD'}
+                lockExistingSkus={isSkuLocked}
+                commonPriceRupees={priceRupees}
+                commonMrpRupees={mrpRupees}
+                commonImageUrls={imageUrls}
+                categoryId={categoryId}
+                subcategoryId={subcategoryId}
+                attributes={variationAttributes}
+                onAttributesChange={setVariationAttributes}
+                variants={variants}
+                onVariantsChange={setVariants}
+                useVariantPricing={useVariantPricing}
+                onUseVariantPricingChange={setUseVariantPricing}
+                onActivePreviewVariantId={setActivePreviewVariantId}
+              />
+            )}
+          </section>
+
+          {/* SHIPPING, SKU & COMPLIANCE DETAILS (KEPT CLEANLY IN STEP 2 SO FOOD FSSAI & GST HSN REMAIN ENFORCED) */}
+          <section className="qs-card" style={{ padding: '1.25rem', display: 'grid', gap: '0.9rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.02rem' }}>Shipping Dimensions, Master SKU &amp; Compliance</h3>
+                <small style={{ color: 'var(--qs-text-muted, #94a3b8)' }}>
+                  Optional package weight/dimensions, Master SKU, barcode, and GST/FSSAI compliance details.
+                </small>
               </div>
+              {isMasterSkuLocked ? (
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    fontSize: '0.74rem',
+                    fontWeight: 800,
+                    padding: '0.32rem 0.75rem',
+                    borderRadius: 999,
+                    background: 'rgba(139, 92, 246, 0.16)',
+                    border: '1px solid rgba(167, 139, 250, 0.4)',
+                    color: '#c4b5fd',
+                  }}
+                >
+                  🔒 Permanent SKU Locked
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className="seller-secondary-action"
+                  onClick={() => void handleAutoGenerateSku()}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0.4rem 0.8rem', fontSize: '0.78rem' }}
+                >
+                  <RefreshCw size={14} /> Auto-Generate Master SKU
+                </button>
+              )}
+            </div>
 
-              {/* 1. Base Product Pricing & Stock (Always visible & simple) */}
-              <div className="p-4 bg-purple-50/40 rounded-xl border border-purple-200 space-y-3">
-                <div className="text-xs font-black text-slate-900 uppercase tracking-wider flex items-center justify-between">
-                  <span>💰 {hasVariants ? 'Base Pricing & Stock (Default for all variants)' : 'Standard Pricing & Stock'}</span>
-                  <span className="text-[10px] font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded border border-emerald-300">
-                    Net Payout: ₹{financials.netBankPayout.toFixed(2)}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                      Selling Price (₹) <span className="text-rose-500">*</span>
-                    </label>
-                    <div className="relative">
-                      <span className="absolute left-3 top-2 text-slate-400 font-bold text-xs">₹</span>
-                      <input
-                        type="number"
-                        min="5"
-                        value={singlePrice}
-                        onChange={(e) => {
-                          setSinglePrice(e.target.value);
-                          if (hasVariants && sizeRows.length > 0) {
-                            updateSizeRow(0, 'sellingPrice', e.target.value);
-                          }
-                        }}
-                        placeholder="e.g. 499"
-                        className="w-full pl-7 pr-3 py-2 rounded-lg border border-purple-300 bg-white text-xs font-extrabold text-[#3C1E70]"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                      Printed MRP (₹) <span className="text-slate-400 font-normal">(Optional)</span>
-                    </label>
-                    <div className="relative">
-                      <span className="absolute left-3 top-2 text-slate-400 font-bold text-xs">₹</span>
-                      <input
-                        type="number"
-                        min="0"
-                        value={singleMrp}
-                        onChange={(e) => {
-                          setSingleMrp(e.target.value);
-                          if (hasVariants && sizeRows.length > 0) {
-                            updateSizeRow(0, 'mrp', e.target.value);
-                          }
-                        }}
-                        placeholder="e.g. 799"
-                        className="w-full pl-7 pr-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-900"
-                      />
-                    </div>
-                    {Number(singleMrp) > Number(singlePrice) && Number(singlePrice) > 0 && (
-                      <div className="text-[10px] font-bold text-emerald-700 mt-1">
-                        🎉 {Math.round(((Number(singleMrp) - Number(singlePrice)) / Number(singleMrp)) * 100)}% Discount for shoppers!
-                      </div>
-                    )}
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                      Available Stock (Units) <span className="text-rose-500">*</span>
-                    </label>
-                    <input
-                      type="number"
-                      min="0"
-                      value={hasVariants ? totalStockAcrossSizes : singleStock}
-                      onChange={(e) => {
-                        setSingleStock(e.target.value);
-                        if (hasVariants && sizeRows.length > 0) {
-                          updateSizeRow(0, 'stock', e.target.value);
-                        }
-                      }}
-                      placeholder="e.g. 25"
-                      disabled={hasVariants}
-                      className={`w-full px-3 py-2 rounded-lg border text-xs font-bold ${
-                        hasVariants
-                          ? 'border-slate-200 bg-slate-100 text-slate-600 cursor-not-allowed'
-                          : 'border-slate-300 bg-white text-slate-900'
-                      }`}
-                    />
-                    {hasVariants && (
-                      <div className="text-[10px] text-slate-500 mt-0.5">
-                        Summed from variant rows below
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <div className="pt-2 border-t border-purple-100 flex flex-wrap items-center justify-between text-[11px] text-slate-600">
-                  <div className="flex items-center gap-1.5 text-purple-900 font-semibold">
-                    <span>✨ Free Doorstep Pickup</span>
-                    <span>·</span>
-                    <span>10% Platform Fee</span>
-                    <span>·</span>
-                    <span>Daily T+1 Bank Transfer</span>
-                  </div>
-                  <div className="text-emerald-700 font-extrabold">
-                    You receive ₹{financials.netBankPayout.toFixed(2)} / item sold
-                  </div>
-                </div>
-              </div>
-
-              {/* 2. Variant Switcher Toggle Card */}
-              <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2.5">
-                    <span className="text-lg">📐</span>
-                    <div>
-                      <div className="text-xs font-black text-slate-900">
-                        Does this product have multiple variants?
-                      </div>
-                      <div className="text-[11px] text-slate-500">
-                        Turn ON to sell different Sizes (S, M, L), Weights (250g, 500g), Packs, Flavours, or Colors.
-                      </div>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = !hasVariants;
-                      setHasVariants(next);
-                      if (next && sizeRows.length === 0) {
-                        const p = singlePrice || '199';
-                        const m = singleMrp || String(Math.round(Number(p) * 1.3));
-                        const s = singleStock || '20';
-                        setSizeRows([
-                          {
-                            id: `row-${crypto.randomUUID()}`,
-                            label: activePreset.options[0] || 'Standard',
-                            sellingPrice: p,
-                            wrongDefectivePrice: String(Math.max(5, Math.round(Number(p) * 0.96))),
-                            mrp: m,
-                            stock: s,
-                            sku: buildClientVariantSku(sku, activePreset.options[0] || 'STD', 0),
-                          },
-                        ]);
-                      }
-                    }}
-                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                      hasVariants ? 'bg-[#3C1E70]' : 'bg-slate-300'
-                    }`}
-                  >
-                    <span
-                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs ring-0 transition duration-200 ease-in-out ${
-                        hasVariants ? 'translate-x-5' : 'translate-x-0'
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                {!hasVariants && (
-                  <div className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg flex items-center gap-1.5 mt-1">
-                    <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                    <span>Single Product active — ready with price &amp; stock above. No variant setup needed!</span>
-                  </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.85rem' }}>
+              <label className="field" style={{ margin: 0 }}>
+                <span>Master SKU {isMasterSkuLocked ? '🔒 (Locked)' : '(Auto if blank)'}</span>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={masterSku}
+                  readOnly={isMasterSkuLocked}
+                  onChange={(e) => {
+                    if (!isMasterSkuLocked) setMasterSku(e.target.value);
+                  }}
+                  placeholder="Auto-generated unique SKU"
+                  style={isMasterSkuLocked ? { opacity: 0.72, cursor: 'not-allowed', fontFamily: 'monospace' } : undefined}
+                />
+                {isMasterSkuLocked && (
+                  <small style={{ fontSize: '0.7rem', color: 'var(--qs-text-muted, #94a3b8)' }}>
+                    Permanently locked after submission so SKU search, bills &amp; returns always match.
+                  </small>
                 )}
+              </label>
+              <label className="field" style={{ margin: 0 }}>
+                <span>Barcode / EAN {isBarcodeLocked ? '🔒 (Locked)' : '(Optional)'}</span>
+                <input
+                  type="text"
+                  maxLength={30}
+                  value={barcode}
+                  readOnly={isBarcodeLocked}
+                  onChange={(e) => {
+                    if (!isBarcodeLocked) setBarcode(e.target.value);
+                  }}
+                  placeholder="Auto-generated if blank"
+                  style={isBarcodeLocked ? { opacity: 0.72, cursor: 'not-allowed', fontFamily: 'monospace' } : undefined}
+                />
+              </label>
+              <label className="field" style={{ margin: 0 }}>
+                <span>Low-Stock Alert Threshold</span>
+                <input type="number" min="0" step="1" value={lowStockThreshold} onChange={(e) => setLowStockThreshold(e.target.value)} />
+              </label>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '0.85rem' }}>
+              <label className="field" style={{ margin: 0 }}>
+                <span>Shipping Weight (g)</span>
+                <input type="number" min="0" step="1" value={shippingWeightGrams} onChange={(e) => setShippingWeightGrams(e.target.value)} placeholder="e.g. 350" />
+              </label>
+              <label className="field" style={{ margin: 0 }}>
+                <span>Length (cm)</span>
+                <input type="number" min="0" step="0.1" value={lengthCm} onChange={(e) => setLengthCm(e.target.value)} placeholder="Optional" />
+              </label>
+              <label className="field" style={{ margin: 0 }}>
+                <span>Width (cm)</span>
+                <input type="number" min="0" step="0.1" value={widthCm} onChange={(e) => setWidthCm(e.target.value)} placeholder="Optional" />
+              </label>
+              <label className="field" style={{ margin: 0 }}>
+                <span>Height (cm)</span>
+                <input type="number" min="0" step="0.1" value={heightCm} onChange={(e) => setHeightCm(e.target.value)} placeholder="Optional" />
+              </label>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.85rem' }}>
+              <label className="field" style={{ margin: 0 }}>
+                <span>HSN Code {taxProfile === 'GST_REGISTERED' ? '(4/6/8 digits)' : '(Optional)'}</span>
+                <input type="text" maxLength={20} value={hsnCode} onChange={(e) => setHsnCode(e.target.value)} placeholder="e.g. 6109 or 8517" />
+              </label>
+              <label className="field" style={{ margin: 0 }}>
+                <span>GST Rate</span>
+                <select
+                  disabled={taxProfile !== 'GST_REGISTERED'}
+                  value={taxProfile === 'GST_REGISTERED' ? gstRate : 0}
+                  onChange={(e) => setGstRate(Number(e.target.value))}
+                >
+                  <option value={0}>0% (Exempt / Non-GST)</option>
+                  <option value={5}>5% GST</option>
+                  <option value={12}>12% GST</option>
+                  <option value={18}>18% GST</option>
+                  <option value={28}>28% GST</option>
+                </select>
+              </label>
+              {isFoodCategory && (
+                <>
+                  <label className="field" style={{ margin: 0 }}>
+                    <span>
+                      FSSAI License Number (14 digits) <strong style={{ color: '#ef4444' }}>*</strong>
+                    </span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={14}
+                      required
+                      value={fssaiNumber}
+                      onChange={(e) => setFssaiNumber(e.target.value.replace(/\D/g, ''))}
+                      placeholder="Mandatory 14-digit FSSAI number"
+                    />
+                    <small style={{ fontSize: '0.72rem', color: /^\d{14}$/.test(fssaiNumber) ? '#22c55e' : '#f59e0b', fontWeight: 600 }}>
+                      {/^\d{14}$/.test(fssaiNumber)
+                        ? '✓ Valid 14-digit FSSAI license number'
+                        : 'Mandatory by FSSAI food safety rules for all food & grocery products'}
+                    </small>
+                  </label>
+                  <label className="field" style={{ margin: 0 }}>
+                    <span>Best Before / Expiry Date</span>
+                    <input type="date" value={bestBeforeDate} onChange={(e) => setBestBeforeDate(e.target.value)} />
+                  </label>
+                </>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, paddingTop: '0.75rem', borderTop: '1px solid var(--qs-border, rgba(148,163,184,0.2))' }}>
+              <button
+                type="button"
+                className="seller-secondary-action"
+                onClick={() => setActiveStep('images')}
+                style={{ padding: '0.52rem 1rem', fontSize: '0.84rem', fontWeight: 700 }}
+              >
+                ← Back to Step 1: Product Images
+              </button>
+              <button
+                type="button"
+                onClick={validateAndAdvanceFromVariants}
+                style={{
+                  padding: '0.62rem 1.3rem',
+                  fontWeight: 800,
+                  fontSize: '0.88rem',
+                  background: variantsStepComplete
+                    ? 'linear-gradient(135deg, #6FDCE2 0%, #8EE3B6 55%, #E9E27B 100%)'
+                    : 'rgba(148,163,184,0.22)',
+                  color: variantsStepComplete ? '#0f172a' : 'inherit',
+                  border: 'none',
+                  borderRadius: 10,
+                  cursor: 'pointer',
+                }}
+              >
+                Continue to Final Review &amp; Submission →
+              </button>
+            </div>
+          </section>
+          </>
+          )}
+
+          {/* SECTION 4 — FINAL REVIEW AND SUBMISSION */}
+          {activeStep === 'review' && (
+          <section className="qs-card" style={{ padding: '1.25rem', display: 'grid', gap: '1.1rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.1rem' }}>Final Review &amp; Submission</h3>
+                <small style={{ color: 'var(--qs-text-muted, #94a3b8)' }}>
+                  Verify your basic info, uploaded photos, colour/design variants, sizes/units, prices, stock, and SKUs before submitting for City Admin approval.
+                </small>
               </div>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: '0.75rem', fontWeight: 800, padding: '0.24rem 0.72rem', borderRadius: 999, background: 'rgba(22,163,74,0.2)', color: '#4ade80' }}>
+                <CheckCircle2 size={14} /> Ready to Submit
+              </span>
+            </div>
 
-              {/* 3. Multi-Variant Matrix Workspace (Shows when hasVariants === true) */}
-              {hasVariants && (
-                <div className="space-y-4 pt-1">
-                  {/* Dimension Type Switcher */}
-                  <div>
-                    <label className="block text-xs font-bold text-slate-800 mb-2">
-                      Choose Variant Type:
-                    </label>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      {(
-                        [
-                          { key: 'APPAREL_SIZE', icon: Tag, label: 'Clothing Sizes' },
-                          { key: 'WEIGHT_GRAMS', icon: Scale, label: 'Weight / Grams' },
-                          { key: 'PACK_COUNT', icon: Layers, label: 'Packs & Combos' },
-                          { key: 'FLAVOUR_TYPE', icon: Cookie, label: 'Flavours & Taste' },
-                          { key: 'COLOR_VARIANT', icon: Palette, label: 'Colours & Shades' },
-                          { key: 'BANGLE_JEWELLERY', icon: Sparkles, label: 'Bangles & Sets' },
-                          { key: 'VOLUME_ML', icon: Package, label: 'Liquid Volume' },
-                          { key: 'CUSTOM_OPTION', icon: Plus, label: 'Custom Option' },
-                        ] as const
-                      ).map((item) => {
-                        const Icon = item.icon;
-                        const isSelected = dimensionType === item.key;
-                        return (
-                          <button
-                            key={item.key}
-                            type="button"
-                            onClick={() => handleSwitchDimensionType(item.key)}
-                            className={`p-2.5 rounded-xl border text-left flex items-center gap-2 transition-all cursor-pointer ${
-                              isSelected
-                                ? 'border-[#3C1E70] bg-[#3C1E70] text-white font-bold shadow-2xs'
-                                : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-semibold'
-                            }`}
-                          >
-                            <Icon className="w-4 h-4 shrink-0" />
-                            <span className="text-[11px] leading-tight">{item.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Preset Checkable Pills */}
-                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <div className="text-xs font-extrabold text-slate-900">
-                          {lang === 'hi' ? activePreset.titleHi : activePreset.titleEn}
-                        </div>
-                        <div className="text-[11px] text-slate-500">{activePreset.subtitleEn}</div>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap gap-2">
-                      {activePreset.options.map((opt) => {
-                        const isChecked = sizeRows.some(
-                          (r) => r.label.toLowerCase() === opt.toLowerCase()
-                        );
-                        return (
-                          <button
-                            key={opt}
-                            type="button"
-                            onClick={() => toggleSizeOption(opt)}
-                            className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border-2 flex items-center gap-1.5 transition-all cursor-pointer ${
-                              isChecked
-                                ? 'border-[#3C1E70] bg-purple-100/80 text-[#3C1E70] shadow-2xs'
-                                : 'border-slate-300 bg-white text-slate-700 hover:border-slate-400'
-                            }`}
-                          >
-                            <span
-                              className={`w-3.5 h-3.5 rounded flex items-center justify-center text-[10px] ${
-                                isChecked
-                                  ? 'bg-[#3C1E70] text-white'
-                                  : 'border border-slate-300 bg-slate-50'
-                              }`}
-                            >
-                              {isChecked ? '✓' : ''}
-                            </span>
-                            <span>{opt}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* Custom Option Input */}
-                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/80">
-                      <span className="text-[11px] font-bold text-slate-600">
-                        Need a custom size, weight, pack, or combo?
-                      </span>
-                      <input
-                        type="text"
-                        value={customSizeInput}
-                        onChange={(e) => setCustomSizeInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            handleAddCustomSize();
-                          }
-                        }}
-                        placeholder="e.g. 350g Jar, Special Combo, Family Pack"
-                        className="flex-1 min-w-[180px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-900"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleAddCustomSize}
-                        className="px-3 py-1.5 rounded-lg bg-[#3C1E70] text-white text-xs font-bold hover:bg-[#2c1554] flex items-center gap-1 cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>Add Option</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Bulk Fill Tool */}
-                  {sizeRows.length > 1 && (
-                    <div className="p-3 rounded-xl bg-purple-50/70 border border-purple-200 flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 text-xs font-bold text-purple-950">
-                        <Copy className="w-3.5 h-3.5 text-purple-700" />
-                        <span>Same price for all variants? Fill once:</span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <input
-                          type="number"
-                          placeholder="Price ₹"
-                          value={bulkPrice}
-                          onChange={(e) => setBulkPrice(e.target.value)}
-                          className="w-24 px-2.5 py-1 rounded-lg border border-purple-300 bg-white text-xs font-bold"
-                        />
-                        <input
-                          type="number"
-                          placeholder="MRP ₹"
-                          value={bulkMrp}
-                          onChange={(e) => setBulkMrp(e.target.value)}
-                          className="w-24 px-2.5 py-1 rounded-lg border border-purple-300 bg-white text-xs font-bold"
-                        />
-                        <input
-                          type="number"
-                          placeholder="Stock Qty"
-                          value={bulkStock}
-                          onChange={(e) => setBulkStock(e.target.value)}
-                          className="w-24 px-2.5 py-1 rounded-lg border border-purple-300 bg-white text-xs font-bold"
-                        />
-                        <button
-                          type="button"
-                          onClick={handleApplyBulkToAllSizes}
-                          className="px-3 py-1 rounded-lg bg-purple-800 hover:bg-purple-900 text-white text-xs font-bold cursor-pointer"
-                        >
-                          Apply to All {sizeRows.length} Variants
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Unified Variant Table */}
-                  <div className="overflow-x-auto rounded-xl border border-slate-200 shadow-2xs">
-                    <table className="w-full text-left border-collapse">
-                      <thead>
-                        <tr className="bg-slate-100 text-slate-700 border-b border-slate-200 text-[10px] font-extrabold uppercase tracking-wider">
-                          <th className="py-2.5 px-2.5">{activePreset.attributeKey} Name</th>
-                          <th className="py-2.5 px-2">Selling Price (₹) *</th>
-                          <th className="py-2.5 px-2">Printed MRP (₹)</th>
-                          <th className="py-2.5 px-2">Stock (Qty) *</th>
-                          <th className="py-2.5 px-2">SKU ID</th>
-                          <th className="py-2.5 px-2">Bank Payout</th>
-                          <th className="py-2.5 px-1.5 text-center">Del</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200 text-xs">
-                        {sizeRows.map((row, idx) => {
-                          const rowFin = computeRowFinancials(row);
-                          const rowPriceNum = Number(row.sellingPrice) || 0;
-                          const rowMrpNum = Number(row.mrp) || 0;
-                          const isMrpInvalid = rowMrpNum > 0 && rowPriceNum > rowMrpNum;
-                          const isFloorInvalid = rowPriceNum > 0 && rowPriceNum < 5;
-
-                          return (
-                            <tr
-                              key={row.id}
-                              onClick={() => setActivePreviewRowIdx(idx)}
-                              className={`transition-colors cursor-pointer ${
-                                activePreviewRowIdx === idx ? 'bg-purple-50/50' : 'hover:bg-slate-50'
-                              }`}
-                            >
-                              <td className="py-2.5 px-2.5 font-extrabold text-slate-900 whitespace-nowrap">
-                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-300 text-xs font-black text-slate-900">
-                                  {row.label}
-                                </span>
-                              </td>
-
-                              <td className="py-2.5 px-2">
-                                <div className="relative w-20">
-                                  <span className="absolute left-2 top-1.5 text-slate-400 font-bold text-xs">₹</span>
-                                  <input
-                                    type="number"
-                                    min="5"
-                                    value={row.sellingPrice}
-                                    onChange={(e) => updateSizeRow(idx, 'sellingPrice', e.target.value)}
-                                    className={`w-full pl-5 pr-1.5 py-1 rounded-lg border text-xs font-extrabold text-slate-900 ${
-                                      isFloorInvalid
-                                        ? 'border-rose-500 bg-rose-50'
-                                        : 'border-slate-300 bg-white'
-                                    }`}
-                                  />
-                                </div>
-                              </td>
-
-                              <td className="py-2.5 px-2">
-                                <div className="relative w-20">
-                                  <span className="absolute left-2 top-1.5 text-slate-400 font-bold text-xs">₹</span>
-                                  <input
-                                    type="number"
-                                    min="0"
-                                    value={row.mrp}
-                                    onChange={(e) => updateSizeRow(idx, 'mrp', e.target.value)}
-                                    className={`w-full pl-5 pr-1.5 py-1 rounded-lg border text-xs font-bold text-slate-900 ${
-                                      isMrpInvalid
-                                        ? 'border-rose-500 bg-rose-50'
-                                        : 'border-slate-300 bg-white'
-                                    }`}
-                                  />
-                                </div>
-                                {rowMrpNum > rowPriceNum && rowPriceNum > 0 && (
-                                  <div className="text-[9px] font-bold text-emerald-700 mt-0.5">
-                                    {Math.round(((rowMrpNum - rowPriceNum) / rowMrpNum) * 100)}% OFF
-                                  </div>
-                                )}
-                              </td>
-
-                              <td className="py-2.5 px-2">
-                                <input
-                                  type="number"
-                                  min="0"
-                                  value={row.stock}
-                                  onChange={(e) => updateSizeRow(idx, 'stock', e.target.value)}
-                                  className="w-16 px-2 py-1 rounded-lg border border-slate-300 bg-white text-xs font-extrabold text-slate-900"
-                                />
-                              </td>
-
-                              <td className="py-2.5 px-2">
-                                <input
-                                  type="text"
-                                  value={row.sku}
-                                  onChange={(e) => updateSizeRow(idx, 'sku', e.target.value)}
-                                  className="w-24 px-2 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-mono text-slate-800"
-                                />
-                              </td>
-
-                              <td className="py-2.5 px-2 whitespace-nowrap">
-                                <div className="text-xs font-black text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-lg inline-block">
-                                  ₹{rowFin.netBankPayout.toFixed(2)}
-                                </div>
-                              </td>
-
-                              <td className="py-2.5 px-1.5 text-center">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    toggleSizeOption(row.label);
-                                  }}
-                                  className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
-                                  title="Remove this variant"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-
-                    <div className="p-2.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={handleAddBlankVariant}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer shadow-2xs"
-                      >
-                        <Plus className="w-3.5 h-3.5 text-purple-700" />
-                        <span>Add Another Variant Row</span>
-                      </button>
-
-                      <div className="text-xs text-slate-600 flex items-center gap-2">
-                        <span><strong>Total Variant Stock:</strong> <span className="font-black text-slate-900">{totalStockAcrossSizes} Units</span></span>
-                        <span className="text-slate-300">|</span>
-                        <span className="text-[11px] text-slate-500">Click any row to preview customer card</span>
-                      </div>
-                    </div>
-                  </div>
+            {/* 1. Basic Information Summary */}
+            <div style={{ padding: '0.95rem 1rem', borderRadius: 12, border: '1px solid var(--qs-border, rgba(148,163,184,0.28))', background: 'rgba(15,23,42,0.2)', display: 'grid', gap: 6 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong style={{ fontSize: '0.88rem', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <CheckCircle2 size={15} color="#4ade80" /> Basic Product Information
+                </strong>
+                <button type="button" className="seller-secondary-action" onClick={() => setActiveStep('basic')} style={{ fontSize: '0.73rem', padding: '0.24rem 0.6rem' }}>
+                  ✎ Edit
+                </button>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 6, fontSize: '0.8rem' }}>
+                <div><span style={{ opacity: 0.7 }}>Product Name:</span> <strong>{name}</strong></div>
+                {brand && <div><span style={{ opacity: 0.7 }}>Brand:</span> <strong>{brand}</strong></div>}
+                <div><span style={{ opacity: 0.7 }}>Category:</span> <strong>{activeCategory?.categoryName || categoryId}</strong></div>
+                <div><span style={{ opacity: 0.7 }}>Subcategory:</span> <strong>{activeCategory?.subcategories.find((s) => s.subcategoryId === subcategoryId)?.subcategoryName || subcategoryId}</strong></div>
+                {productType && <div><span style={{ opacity: 0.7 }}>Product Type:</span> <strong>{productType}</strong></div>}
+                <div><span style={{ opacity: 0.7 }}>Status:</span> <strong>{productStatus}</strong></div>
+              </div>
+              {description && (
+                <div style={{ fontSize: '0.78rem', color: 'var(--qs-text-muted, #cbd5e1)', whiteSpace: 'pre-line', marginTop: 4, paddingTop: 6, borderTop: '1px solid var(--qs-border, rgba(148,163,184,0.16))' }}>
+                  {description}
                 </div>
               )}
             </div>
 
-            {/* =============================================================== */}
-            {/* STEP 4: SPECIFICATIONS, SKU & COMPLIANCE                        */}
-            {/* =============================================================== */}
-            <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-2xs space-y-5">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <div className="flex items-center gap-2.5">
-                  <span className="w-6 h-6 rounded-full bg-[#3C1E70] text-white text-xs font-black flex items-center justify-center">
-                    4
-                  </span>
-                  <div>
-                    <h2 className="text-sm font-extrabold text-slate-900">
-                      {lang === 'hi'
-                        ? 'उत्पाद विवरण, SKU और अनुपालन'
-                        : 'Specifications, SKU & Compliance'}
-                    </h2>
-                    <p className="text-[11px] text-slate-500">
-                      Auto-generated identifiers, packaging weights, and material specifications.
-                    </p>
-                  </div>
-                </div>
-                <span className="text-[11px] font-bold text-purple-700 bg-purple-50 px-2.5 py-1 rounded-md border border-purple-200">
-                  Step 4 of 4
-                </span>
+            {/* 2. Product Images Summary */}
+            <div style={{ padding: '0.95rem 1rem', borderRadius: 12, border: '1px solid var(--qs-border, rgba(148,163,184,0.28))', background: 'rgba(15,23,42,0.2)', display: 'grid', gap: 8 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong style={{ fontSize: '0.88rem', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <CheckCircle2 size={15} color="#4ade80" /> Step 1 · Uploaded Product Images ({imageUrls.length})
+                </strong>
+                <button type="button" className="seller-secondary-action" onClick={() => setActiveStep('images')} style={{ fontSize: '0.73rem', padding: '0.24rem 0.6rem' }}>
+                  ✎ Edit Photos
+                </button>
               </div>
-
-              {/* SKU & Barcode */}
-              <div className="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-200 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-xs font-extrabold text-indigo-950 flex items-center gap-1.5">
-                    <Tag className="w-3.5 h-3.5 text-indigo-700" />
-                    <span>Master SKU & Barcode</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleRegenerateAllSkus()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#3C1E70] hover:bg-[#2c1554] text-white text-xs font-extrabold shadow-2xs cursor-pointer"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5 text-[#A3E635]" />
-                    <span>⚡ Re-Generate SKU</span>
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-700 mb-0.5">
-                      Master Catalog SKU *
-                    </label>
-                    <input
-                      type="text"
-                      value={sku}
-                      onChange={(e) => setSku(e.target.value.toUpperCase())}
-                      className="w-full px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white text-xs font-mono font-bold text-slate-900"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-700 mb-0.5">
-                      GS1 India Barcode
-                    </label>
-                    <input
-                      type="text"
-                      value={barcode}
-                      onChange={(e) => setBarcode(e.target.value)}
-                      className="w-full px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white text-xs font-mono font-bold text-slate-900"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-700 mb-0.5">
-                      HSN / SAC Code
-                    </label>
-                    <input
-                      type="text"
-                      value={hsnCode}
-                      onChange={(e) => setHSNCode(e.target.value)}
-                      placeholder="e.g. 5208 / 1905"
-                      className="w-full px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white text-xs font-mono font-bold text-slate-900"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Dynamic Specifications */}
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3.5">
-                <div className="text-xs font-extrabold text-slate-800 uppercase tracking-wider">
-                  {attrMeta.groupTitle}
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                      {attrMeta.label1}
-                    </label>
-                    <input
-                      type="text"
-                      value={attrFabricOrMaterial}
-                      onChange={(e) => setAttrFabricOrMaterial(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-900"
-                    />
-                    <div className="flex flex-wrap gap-1 mt-1">
-                      {attrMeta.chips1.map((chip) => (
-                        <button
-                          key={chip}
-                          type="button"
-                          onClick={() => setAttrFabricOrMaterial(chip)}
-                          className="px-2 py-0.5 rounded bg-white hover:bg-purple-50 border border-slate-200 text-[10px] font-medium text-slate-600 hover:text-purple-800 cursor-pointer"
-                        >
-                          + {chip}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                      {attrMeta.label2}
-                    </label>
-                    <input
-                      type="text"
-                      value={attrPatternOrType}
-                      onChange={(e) => setAttrPatternOrType(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-900"
-                    />
-                    <div className="flex flex-wrap gap-1 mt-1">
-                      {attrMeta.chips2.map((chip) => (
-                        <button
-                          key={chip}
-                          type="button"
-                          onClick={() => setAttrPatternOrType(chip)}
-                          className="px-2 py-0.5 rounded bg-white hover:bg-purple-50 border border-slate-200 text-[10px] font-medium text-slate-600 hover:text-purple-800 cursor-pointer"
-                        >
-                          + {chip}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Net Quantity, Weight & Country */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-200">
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                      Net Quantity (N)
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      value={netQuantity}
-                      onChange={(e) => setNetQuantity(e.target.value)}
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-900"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                      Parcel Weight
-                    </label>
-                    <div className="flex">
-                      <input
-                        type="number"
-                        value={weight}
-                        onChange={(e) => setWeight(e.target.value)}
-                        className="w-full px-3 py-1.5 rounded-l-lg border border-slate-300 bg-white text-xs font-bold text-slate-900"
-                      />
-                      <select
-                        value={weightUnit}
-                        onChange={(e) => setWeightUnit(e.target.value as 'g' | 'kg')}
-                        className="px-2 py-1.5 rounded-r-lg border-y border-r border-slate-300 bg-slate-100 text-xs font-bold text-slate-700"
-                      >
-                        <option value="g">g</option>
-                        <option value="kg">kg</option>
-                      </select>
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                      Country of Origin
-                    </label>
-                    <input
-                      type="text"
-                      value={countryOfOrigin}
-                      onChange={(e) => setCountryOfOrigin(e.target.value)}
-                      className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-900"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Tax & Bill Compliance (Clean Collapsed Note) */}
-              <div className="pt-2 border-t border-slate-100">
-                <div className="p-3 rounded-xl border border-emerald-200 bg-emerald-50/70 flex items-center justify-between text-xs text-emerald-900">
-                  <div className="flex items-center gap-2">
-                    <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0" />
-                    <div>
-                      <strong>100% Tax Compliant Store:</strong>{' '}
-                      {taxProfile === 'NON_GST_ENROLMENT'
-                        ? `Enrolment ID (${registeredEnrolmentId}) — 0% GST, 0% TCS under Govt Notification 34/2023-CT.`
-                        : `GSTIN (${registeredGstin || '23AAAAA0000A1Z5'}) active.`}
-                    </div>
-                  </div>
-                  <span className="text-[10px] font-bold bg-emerald-100 px-2 py-0.5 rounded border border-emerald-300">
-                    ✓ Verified
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* =============================================================== */}
-          {/* RIGHT 4 COLUMNS: LIVE E-COMMERCE BUYER CARD & SELLER PAYOUT     */}
-          {/* =============================================================== */}
-          <div className="lg:col-span-4 space-y-5">
-            {/* 1. LIVE CUSTOMER APP PREVIEW */}
-            <div className="bg-white border border-slate-200 rounded-2xl p-5 shadow-2xs space-y-3 sticky top-20">
-              <div className="flex items-center justify-between">
-                <h2 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
-                  Live Customer App Preview
-                </h2>
-                <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                  Interactive
-                </span>
-              </div>
-
-              <div className="border border-slate-200 rounded-xl overflow-hidden bg-white shadow-xs">
-                <div className="aspect-4/3 bg-slate-100 relative">
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                {imageUrls.map((url, idx) => (
                   <img
-                    src={
-                      imageUrls[0] ||
-                      'https://images.unsplash.com/photo-1610030469983-98e550d6193c?auto=format&fit=crop&w=800&q=80'
-                    }
-                    alt="Preview"
-                    className="w-full h-full object-cover"
+                    key={`${url}-${idx}`}
+                    src={resolveProductImageUrl(url)}
+                    alt={`Product ${idx + 1}`}
+                    style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 8, border: idx === 0 ? '2px solid #a78bfa' : '1px solid rgba(148,163,184,0.35)' }}
                   />
-                  {discountPercent > 0 && (
-                    <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-[#A3E635] text-slate-950 font-black text-[10px]">
-                      {discountPercent}% OFF
-                    </span>
-                  )}
-                  <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/75 text-white text-[10px] font-bold">
-                    🚚 Fast Courier Delivery
-                  </span>
-                </div>
-
-                <div className="p-3.5 space-y-2.5">
-                  <div className="text-[10px] font-bold text-purple-700 uppercase tracking-wider">
-                    {brand || 'Store Brand'}
-                  </div>
-                  <div className="text-sm font-bold text-slate-900 line-clamp-2">
-                    {title || `${productType} (${primaryRow.label})`}
-                  </div>
-
-                  {/* Rating Stars Mock */}
-                  <div className="flex items-center gap-1.5 text-xs">
-                    <span className="text-amber-500 font-extrabold">★ 4.8</span>
-                    <span className="text-[11px] text-slate-400">· 120+ ratings</span>
-                    <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.2 rounded ml-auto">
-                      In Stock
-                    </span>
-                  </div>
-
-                  {/* Interactive Size / Weight Selector on Buyer Card (if hasVariants) */}
-                  {hasVariants && sizeRows.length > 1 && (
-                    <div className="pt-1">
-                      <div className="text-[10px] font-bold text-slate-500 mb-1">
-                        Select {activePreset.attributeKey} (Click to preview):
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {sizeRows.map((r, idx) => (
-                          <button
-                            key={r.id}
-                            type="button"
-                            onClick={() => setActivePreviewRowIdx(idx)}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold border transition-all cursor-pointer ${
-                              activePreviewRowIdx === idx
-                                ? 'border-[#3C1E70] bg-purple-100 text-[#3C1E70]'
-                                : 'border-slate-200 bg-slate-50 text-slate-700'
-                            }`}
-                          >
-                            {r.label} · ₹{r.sellingPrice}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="flex items-baseline gap-2 pt-1 border-t border-slate-100">
-                    <span className="text-xl font-black text-slate-900">
-                      ₹{financials.packSellingPrice.toFixed(0)}
-                    </span>
-                    {numCompare > numSelling && (
-                      <span className="text-xs text-slate-400 line-through">
-                        ₹{(numCompare * financials.minOrderQuantity).toFixed(0)}
-                      </span>
-                    )}
-                    <span className="text-[11px] text-slate-500 font-semibold ml-auto">
-                      Free Doorstep Pickup
-                    </span>
-                  </div>
-
-                  <button
-                    type="button"
-                    className="w-full py-2 bg-[#3C1E70] text-white text-xs font-extrabold rounded-lg text-center cursor-default"
-                  >
-                    🛒 Add to Cart
-                  </button>
-                </div>
-              </div>
-
-              {/* 2. SELLER EARNINGS & NET BANK PAYOUT */}
-              <div className="bg-gradient-to-br from-[#1E1B4B] to-[#311042] text-white rounded-2xl p-5 shadow-md space-y-3">
-                <div className="flex items-center justify-between border-b border-white/15 pb-2.5">
-                  <div>
-                    <span className="text-xs font-extrabold uppercase tracking-wider text-[#A3E635] block">
-                      💰 Your Net Bank Payout
-                    </span>
-                    <span className="text-[10px] text-purple-300">
-                      Direct deposit to verified bank
-                    </span>
-                  </div>
-                  <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 font-bold">
-                    Stock: {primaryRow.stock}
-                  </span>
-                </div>
-
-                <div className="space-y-1.5 text-xs">
-                  <div className="flex justify-between text-purple-100">
-                    <span>Customer Selling Price:</span>
-                    <span className="font-bold">₹{financials.packSellingPrice.toFixed(2)}</span>
-                  </div>
-                  <div className="flex justify-between text-purple-200/80 text-[11px]">
-                    <span>Courier Pickup from Store:</span>
-                    <span className="text-emerald-300 font-bold">FREE</span>
-                  </div>
-                  <div className="flex justify-between text-rose-200 text-[11px]">
-                    <span>Platform Fee (10%):</span>
-                    <span>-₹{financials.commissionAmount.toFixed(2)}</span>
-                  </div>
-
-                  <div className="pt-2 border-t border-white/20 flex justify-between items-baseline">
-                    <div>
-                      <div className="text-xs font-extrabold text-white">Net You Receive:</div>
-                      <div className="text-[10px] text-purple-300">Settles daily via T+1</div>
-                    </div>
-                    <div className="text-2xl font-black text-[#A3E635]">
-                      ₹{financials.netBankPayout.toFixed(2)}
-                    </div>
-                  </div>
-                </div>
+                ))}
               </div>
             </div>
-          </div>
+
+            {/* 3. Colour / Design Variants Summary */}
+            <div style={{ padding: '0.95rem 1rem', borderRadius: 12, border: '1px solid var(--qs-border, rgba(148,163,184,0.28))', background: 'rgba(15,23,42,0.2)', display: 'grid', gap: 10 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong style={{ fontSize: '0.88rem', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <CheckCircle2 size={15} color="#4ade80" /> Step 2 · Variants, Sizes/Units, Prices, Stock &amp; SKUs
+                </strong>
+                <button type="button" className="seller-secondary-action" onClick={() => setActiveStep('variants')} style={{ fontSize: '0.73rem', padding: '0.24rem 0.6rem' }}>
+                  ✎ Edit Variants
+                </button>
+              </div>
+
+              {hasVariants && previewColorGroups.length > 0 ? (
+                <div style={{ display: 'grid', gap: 10 }}>
+                  {previewColorGroups.map((grp) => (
+                    <div key={grp.key} style={{ borderRadius: 10, border: '1px solid rgba(167,139,250,0.3)', overflow: 'hidden' }}>
+                      <div style={{ padding: '0.5rem 0.75rem', background: 'rgba(139,92,246,0.14)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          {grp.thumb ? (
+                            <img src={resolveProductImageUrl(grp.thumb)} alt="" style={{ width: 24, height: 24, borderRadius: 6, objectFit: 'cover' }} />
+                          ) : !grp.isStandard ? (
+                            <span style={{ width: 14, height: 14, borderRadius: 999, background: resolveColorSwatch(grp.label), border: '1px solid rgba(255,255,255,0.7)' }} />
+                          ) : null}
+                          <strong style={{ fontSize: '0.85rem' }}>{grp.isStandard ? 'Standard / No Colour' : grp.label}</strong>
+                        </div>
+                        <span style={{ fontSize: '0.73rem', color: '#4ade80', fontWeight: 700 }}>
+                          ✓ {grp.items.length} option(s) · {grp.items.reduce((s, it) => s + (Number(it.stock) || 0), 0)} units
+                        </span>
+                      </div>
+                      <div style={{ overflowX: 'auto' }}>
+                        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem' }}>
+                          <thead>
+                            <tr style={{ textAlign: 'left', borderBottom: '1px solid var(--qs-border, rgba(148,163,184,0.2))', opacity: 0.75 }}>
+                              <th style={{ padding: '0.4rem 0.65rem' }}>Size / Unit</th>
+                              <th style={{ padding: '0.4rem 0.65rem' }}>Price</th>
+                              <th style={{ padding: '0.4rem 0.65rem' }}>MRP</th>
+                              <th style={{ padding: '0.4rem 0.65rem' }}>Stock</th>
+                              <th style={{ padding: '0.4rem 0.65rem' }}>SKU</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {grp.items.map((it) => {
+                              const opt = getPreviewOptionLabel(it);
+                              return (
+                                <tr key={it.id} style={{ borderBottom: '1px solid var(--qs-border, rgba(148,163,184,0.12))' }}>
+                                  <td style={{ padding: '0.4rem 0.65rem', fontWeight: 700 }}>{opt?.value || grp.label}</td>
+                                  <td style={{ padding: '0.4rem 0.65rem', fontWeight: 700 }}>₹{Number(it.priceRupees || 0).toLocaleString('en-IN')}</td>
+                                  <td style={{ padding: '0.4rem 0.65rem', opacity: 0.75 }}>{it.mrpRupees ? `₹${Number(it.mrpRupees).toLocaleString('en-IN')}` : '—'}</td>
+                                  <td style={{ padding: '0.4rem 0.65rem', color: Number(it.stock) > 0 ? '#4ade80' : '#f87171', fontWeight: 700 }}>{it.stock}</td>
+                                  <td style={{ padding: '0.4rem 0.65rem', fontFamily: 'monospace', fontSize: '0.73rem' }}>{it.sku || 'Auto'}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div style={{ fontSize: '0.82rem' }}>
+                  Single Item · Selling Price: <strong>₹{priceRupees}</strong> · Stock: <strong>{stock}</strong> · SKU: <code>{masterSku || 'Auto-generated'}</code>
+                </div>
+              )}
+            </div>
+
+            {/* 4. Compliance & Shipping Summary */}
+            <div style={{ padding: '0.85rem 1rem', borderRadius: 12, border: '1px solid var(--qs-border, rgba(148,163,184,0.28))', background: 'rgba(15,23,42,0.2)', display: 'flex', flexWrap: 'wrap', gap: '0.6rem 1.25rem', fontSize: '0.78rem' }}>
+              <span><span style={{ opacity: 0.7 }}>Master SKU:</span> <code>{masterSku || 'Auto-generated'}</code></span>
+              <span><span style={{ opacity: 0.7 }}>Barcode:</span> <code>{barcode || 'Auto-generated'}</code></span>
+              <span><span style={{ opacity: 0.7 }}>GST:</span> <strong>{taxProfile === 'GST_REGISTERED' ? `${gstRate}% (HSN: ${hsnCode || 'Auto'})` : '0% Non-GST'}</strong></span>
+              {isFoodCategory && <span><span style={{ opacity: 0.7 }}>FSSAI:</span> <strong>{fssaiNumber}</strong></span>}
+              {shippingWeightGrams && <span><span style={{ opacity: 0.7 }}>Weight:</span> <strong>{shippingWeightGrams} g</strong></span>}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, paddingTop: '0.75rem', borderTop: '1px solid var(--qs-border, rgba(148,163,184,0.2))' }}>
+              <button
+                type="button"
+                className="seller-secondary-action"
+                onClick={() => setActiveStep('variants')}
+                style={{ padding: '0.52rem 1rem', fontSize: '0.84rem', fontWeight: 700 }}
+              >
+                ← Back to Step 2: Variants
+              </button>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="seller-secondary-action"
+                  disabled={savingMode !== null}
+                  onClick={() => void handleSubmit('draft')}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '0.55rem 1rem', fontSize: '0.84rem', fontWeight: 700 }}
+                >
+                  <Save size={15} /> {savingMode === 'draft' ? 'Saving Draft…' : 'Save Draft'}
+                </button>
+                <button
+                  type="button"
+                  disabled={savingMode !== null}
+                  onClick={() => void handleSubmit('publish')}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '0.62rem 1.35rem',
+                    fontWeight: 800,
+                    fontSize: '0.88rem',
+                    background: 'linear-gradient(135deg, #6FDCE2 0%, #8EE3B6 55%, #E9E27B 100%)',
+                    color: '#0f172a',
+                    border: 'none',
+                    borderRadius: 10,
+                    cursor: savingMode !== null ? 'wait' : 'pointer',
+                  }}
+                >
+                  <Send size={15} /> {savingMode === 'publish' ? 'Submitting…' : isEditMode ? 'Save & Submit Changes' : 'Submit for City Admin Approval'}
+                </button>
+              </div>
+            </div>
+          </section>
+          )}
         </div>
+
+        {/* RIGHT STICKY COLUMN: LIVE CUSTOMER PREVIEW & PAYOUT BREAKDOWN */}
+        <aside style={{ display: 'grid', gap: '1rem', position: 'sticky', top: 84 }}>
+          <section className="qs-card" style={{ padding: '1rem', display: 'grid', gap: '0.75rem' }}>
+            <strong style={{ fontSize: '0.78rem', textTransform: 'uppercase', letterSpacing: '0.06em', opacity: 0.75 }}>
+              Live Customer Card Preview
+            </strong>
+            <div style={{ aspectRatio: '4 / 3', borderRadius: 10, overflow: 'hidden', border: '1px solid var(--qs-border, rgba(148,163,184,0.28))', display: 'grid', placeItems: 'center', background: 'rgba(148,163,184,0.08)' }}>
+              {previewImages[0] ? (
+                <img src={resolveProductImageUrl(previewImages[0])} alt={name || 'Preview'} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+              ) : (
+                <div style={{ textAlign: 'center', opacity: 0.55, padding: '1rem' }}>
+                  <Package size={32} style={{ margin: '0 auto 6px' }} />
+                  <div style={{ fontSize: '0.78rem' }}>Upload product photos to preview</div>
+                </div>
+              )}
+            </div>
+            <div>
+              <small style={{ opacity: 0.7 }}>{brand || activeCategory?.categoryName || 'Category'}</small>
+              <strong style={{ display: 'block', fontSize: '1rem', marginTop: 2 }}>
+                {name.trim() || 'Untitled Product'}
+              </strong>
+              {hasVariants && activePreviewVariant && (
+                <small style={{ color: '#a78bfa', fontWeight: 700 }}>
+                  {Object.entries(activePreviewVariant.attributes).map(([k, v]) => `${k}: ${v}`).join(' · ')}
+                </small>
+              )}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+              <strong style={{ fontSize: '1.25rem' }}>
+                {effectiveDisplayPrice > 0 ? `₹${effectiveDisplayPrice.toLocaleString('en-IN')}` : '₹—'}
+              </strong>
+              {effectiveDisplayMrp > effectiveDisplayPrice && (
+                <span style={{ textDecoration: 'line-through', opacity: 0.6, fontSize: '0.88rem' }}>
+                  ₹{effectiveDisplayMrp.toLocaleString('en-IN')}
+                </span>
+              )}
+              {effectiveDisplayMrp > effectiveDisplayPrice && effectiveDisplayPrice > 0 && (
+                <span style={{ fontSize: '0.72rem', fontWeight: 800, color: '#4ade80' }}>
+                  {Math.round(((effectiveDisplayMrp - effectiveDisplayPrice) / effectiveDisplayMrp) * 100)}% OFF
+                </span>
+              )}
+            </div>
+
+            {/* Interactive Colour / Design & Independent Size / Unit Picker inside Live Customer Preview */}
+            {hasVariants && previewColorGroups.length > 0 && (
+              <div style={{ display: 'grid', gap: '0.6rem', paddingTop: '0.5rem', borderTop: '1px solid var(--qs-border, rgba(148,163,184,0.2))' }}>
+                {previewColorGroups.some((g) => !g.isStandard) && (
+                  <div style={{ display: 'grid', gap: 5 }}>
+                    <span style={{ fontSize: '0.68rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--qs-text-muted, #94a3b8)' }}>
+                      Colour / Design:{' '}
+                      <strong style={{ color: 'inherit' }}>{activePreviewColorGroup?.label}</strong>
+                    </span>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                      {previewColorGroups.map((grp) => {
+                        const selected = activePreviewColorGroup?.key === grp.key;
+                        const grpStock = grp.items.reduce((s, it) => s + (Number(it.stock) || 0), 0);
+                        return (
+                          <button
+                            key={grp.key}
+                            type="button"
+                            onClick={() => {
+                              const firstInStock = grp.items.find((it) => Number(it.stock) > 0) ?? grp.items[0];
+                              if (firstInStock) setActivePreviewVariantId(firstInStock.id);
+                            }}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 5,
+                              padding: '0.24rem 0.55rem',
+                              borderRadius: 999,
+                              fontSize: '0.72rem',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              border: selected ? '1.5px solid #a78bfa' : '1px solid var(--qs-border, rgba(148,163,184,0.35))',
+                              background: selected ? 'rgba(139,92,246,0.24)' : 'transparent',
+                              color: 'inherit',
+                              opacity: grpStock > 0 ? 1 : 0.55,
+                            }}
+                          >
+                            {grp.thumb ? (
+                              <img src={resolveProductImageUrl(grp.thumb)} alt="" style={{ width: 16, height: 16, borderRadius: 4, objectFit: 'cover' }} />
+                            ) : !grp.isStandard ? (
+                              <span style={{ width: 11, height: 11, borderRadius: 999, background: resolveColorSwatch(grp.label), border: '1px solid rgba(148,163,184,0.6)' }} />
+                            ) : null}
+                            <span>{grp.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {activePreviewColorGroup && activePreviewColorGroup.items.some((it) => Boolean(getPreviewOptionLabel(it))) && (
+                  <div style={{ display: 'grid', gap: 5 }}>
+                    <span style={{ fontSize: '0.68rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--qs-text-muted, #94a3b8)' }}>
+                      {getPreviewOptionLabel(activePreviewColorGroup.items[0]!)?.label || 'Size / Unit'}:{' '}
+                      <strong style={{ color: 'inherit' }}>
+                        {activePreviewVariant ? (getPreviewOptionLabel(activePreviewVariant)?.value || 'Select') : 'Select'}
+                      </strong>
+                    </span>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                      {activePreviewColorGroup.items.map((it) => {
+                        const opt = getPreviewOptionLabel(it);
+                        if (!opt) return null;
+                        const selected = activePreviewVariant?.id === it.id;
+                        const stockBlank = it.stock.trim() === '';
+                        const qty = Number(it.stock) || 0;
+                        const explicitlyZero = !stockBlank && qty === 0;
+                        return (
+                          <button
+                            key={it.id}
+                            type="button"
+                            onClick={() => setActivePreviewVariantId(it.id)}
+                            style={{
+                              padding: '0.24rem 0.58rem',
+                              borderRadius: 7,
+                              fontSize: '0.73rem',
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                              border: selected ? '1.5px solid #6FDCE2' : '1px solid var(--qs-border, rgba(148,163,184,0.35))',
+                              background: selected ? 'rgba(111,220,226,0.18)' : 'transparent',
+                              color: explicitlyZero ? '#f87171' : 'inherit',
+                              opacity: explicitlyZero ? 0.55 : 1,
+                              textDecoration: explicitlyZero ? 'line-through' : 'none',
+                            }}
+                            title={stockBlank ? 'Enter price & stock' : qty > 0 ? `${qty} in stock` : 'Out of stock'}
+                          >
+                            {opt.value}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div style={{ fontSize: '0.75rem', opacity: 0.85, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 4 }}>
+              {hasVariants && activePreviewVariant ? (
+                <>
+                  {activePreviewVariant.stock.trim() === '' || !activePreviewVariant.priceRupees.trim() ? (
+                    <span style={{ color: '#fbbf24', fontWeight: 700 }}>
+                      Enter price &amp; stock for this size
+                    </span>
+                  ) : (Number(activePreviewVariant.stock) || 0) > 0 ? (
+                    <span style={{ color: '#4ade80', fontWeight: 700 }}>
+                      {Number(activePreviewVariant.stock)} in stock (selected)
+                    </span>
+                  ) : (
+                    <span style={{ color: '#f87171', fontWeight: 700 }}>
+                      Selected option Out of Stock
+                    </span>
+                  )}
+                  <span style={{ opacity: 0.7 }}>
+                    {variants.filter((v) => v.isAvailable).length} combos · {variants.reduce((s, v) => s + (v.isAvailable ? Number(v.stock) || 0 : 0), 0)} total
+                  </span>
+                </>
+              ) : (
+                <span>{Number(stock) || 0} units in stock</span>
+              )}
+            </div>
+            {description.trim() && (
+              <p
+                style={{
+                  margin: 0,
+                  fontSize: '0.75rem',
+                  lineHeight: 1.45,
+                  color: 'var(--qs-text-muted, #94a3b8)',
+                  display: '-webkit-box',
+                  WebkitLineClamp: 3,
+                  WebkitBoxOrient: 'vertical',
+                  overflow: 'hidden',
+                  borderTop: '1px solid var(--qs-border, rgba(148,163,184,0.2))',
+                  paddingTop: '0.55rem',
+                }}
+              >
+                {description.trim()}
+              </p>
+            )}
+          </section>
+
+          <section className="qs-card" style={{ padding: '1rem', display: 'grid', gap: '0.6rem' }}>
+            <strong style={{ fontSize: '0.78rem', textTransform: 'uppercase', letterSpacing: '0.06em', opacity: 0.75 }}>
+              Estimated Net Payout
+            </strong>
+            {payoutPreview ? (
+              <div style={{ display: 'grid', gap: 6, fontSize: '0.82rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span>Selling Price</span>
+                  <strong>₹{payoutPreview.sellingPrice.toFixed(2)}</strong>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span>Category Commission ({payoutPreview.commissionRatePct}%)</span>
+                  <span style={{ color: '#f87171' }}>−₹{payoutPreview.commissionAmount.toFixed(2)}</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', paddingTop: 6, borderTop: '1px solid var(--qs-border, rgba(148,163,184,0.28))', fontSize: '0.95rem' }}>
+                  <strong>Est. Seller Payout</strong>
+                  <strong style={{ color: '#4ade80' }}>₹{payoutPreview.netPayout.toFixed(2)}</strong>
+                </div>
+              </div>
+            ) : (
+              <small style={{ opacity: 0.7 }}>Enter a selling price and category to see estimated net payout.</small>
+            )}
+          </section>
+        </aside>
       </div>
     </div>
   );

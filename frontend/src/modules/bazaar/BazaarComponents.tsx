@@ -252,38 +252,22 @@ export function SellerStoreToggleBanner({
   onToggle: (next: boolean) => void;
 }) {
   return (
-    <div
-      className={`p-4 rounded-2xl border transition-all ${
-        storeOpen
-          ? 'bg-[#F8FAFC] border-[#A3E635]/60 text-[#1E1B4B] shadow-xs'
-          : 'bg-rose-50 border-rose-200 text-rose-900'
-      }`}
-    >
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-start gap-3">
-          <div
-            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 font-bold text-lg shadow-2xs ${
-              storeOpen ? 'bg-[#A3E635] text-[#1E1B4B]' : 'bg-rose-600 text-white'
-            }`}
-          >
+    <div className={`qs-store-banner ${storeOpen ? 'is-open' : 'is-closed'}`}>
+      <div className="qs-store-banner-content">
+        <div className="qs-store-identity">
+          <div className="qs-store-icon">
             <Store className="w-5 h-5" />
           </div>
-          <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <h3 className="font-extrabold text-sm text-[#1E1B4B]">
+          <div className="qs-store-details">
+            <div className="qs-store-title-row">
+              <h3>
                 {sellerName || 'My Local Shop'}
               </h3>
-              <span
-                className={`text-[11px] font-extrabold px-2.5 py-0.5 rounded-full ${
-                  storeOpen
-                    ? 'bg-[#A3E635] text-[#1E1B4B] border border-[#84CC16]'
-                    : 'bg-rose-600 text-white'
-                }`}
-              >
+              <span className="qs-store-status">
                 {storeOpen ? '🟢 SHOP IS LIVE & OPEN' : '🔴 SHOP IS CLOSED'}
               </span>
             </div>
-            <p className="text-xs text-slate-600 mt-0.5">
+            <p>
               {storeOpen
                 ? 'Your shop is open. Products appear at top for nearby customers in Damoh.'
                 : 'Your shop is paused. Products appear demoted and buyers are told you open at 09:30 AM.'}
@@ -292,23 +276,18 @@ export function SellerStoreToggleBanner({
         </div>
 
         {/* Interactive Toggle Switch */}
-        <div className="flex items-center gap-2 self-end sm:self-center">
-          <span className="text-xs font-bold text-slate-700">
+        <div className="qs-store-toggle-row">
+          <span>
             {storeOpen ? 'Open for Orders' : 'Store Closed'}
           </span>
           <button
             type="button"
             onClick={() => onToggle(!storeOpen)}
-            className={`w-14 h-8 rounded-full p-1 transition-colors duration-200 ease-in-out focus:outline-none cursor-pointer ${
-              storeOpen ? 'bg-[#A3E635]' : 'bg-slate-300'
-            }`}
+            className="qs-store-toggle"
             aria-label="Toggle store open status"
+            aria-pressed={storeOpen}
           >
-            <div
-              className={`w-6 h-6 rounded-full bg-white shadow-md transform transition-transform duration-200 ease-in-out ${
-                storeOpen ? 'translate-x-6' : 'translate-x-0'
-              }`}
-            />
+            <span />
           </button>
         </div>
       </div>

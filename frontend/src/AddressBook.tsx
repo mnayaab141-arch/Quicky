@@ -225,8 +225,8 @@ function AddressForm({
             area: detectedStreetArea,
             street: suggestion.street || detectedStreetArea,
             locality: detectedStreetArea,
-            houseNumber: prev.houseNumber.trim() || detectedHouse,
-            landmark: prev.landmark.trim() || (suggestion.area && suggestion.area !== detectedCity ? `Near ${suggestion.area}` : prev.landmark),
+            houseNumber: (prev.houseNumber || '').trim() || detectedHouse,
+            landmark: (prev.landmark || '').trim() || (suggestion.area && suggestion.area !== detectedCity ? `Near ${suggestion.area}` : prev.landmark),
             formattedAddress: suggestion.formattedAddress,
           }));
           setFieldErrors({});
@@ -244,7 +244,7 @@ function AddressForm({
             area: prev.area || 'Damoh',
             street: prev.street || 'Damoh',
             locality: prev.locality || 'Damoh',
-            houseNumber: prev.houseNumber.trim() || 'Near Pinned GPS Location',
+            houseNumber: (prev.houseNumber || '').trim() || 'Near Pinned GPS Location',
           }));
           setFieldErrors({});
           setGpsMessage('GPS coordinates pinned and mandatory fields pre-filled. Please verify your house and street details.');

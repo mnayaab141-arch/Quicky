@@ -17,7 +17,7 @@ function formatInr(paise: number): string {
 
 export interface QuickyProductCardProps {
   product: Product;
-  onAddToCart: (product: Product, quantity: number) => void;
+  onAddToCart: (product: Product, quantity: number, variantId?: string) => void;
 }
 
 export function QuickyProductCard({ product, onAddToCart }: QuickyProductCardProps) {
@@ -25,20 +25,24 @@ export function QuickyProductCard({ product, onAddToCart }: QuickyProductCardPro
   const navigate = useNavigate();
   const location = useLocation();
   const [justAdded, setJustAdded] = useState(false);
-  const [imgFailed, setImgFailed] = useState(false);
+  const [imgIdx, setImgIdx] = useState(0);
 
-  const imageUrl = !imgFailed && product.imageUrls?.[0] ? resolveProductImageUrl(product.imageUrls[0]) : '';
+  const candidateImages = [
+    ...(product.imageUrls || []),
+    ...(product.variants || []).flatMap((v) => v.imageUrls || []),
+  ].filter((u): u is string => Boolean(u && u.trim()));
+  const imageUrl = candidateImages[imgIdx] ? resolveProductImageUrl(candidateImages[imgIdx]) : '';
   const shopName = product.shopName || product.sellerName || 'Local Shop';
   const isShopOpen = product.isShopOpen !== false;
+  const availableVariants = (product.variants || []).filter((v) => v.isAvailable !== false && (v.stock ?? 0) > 0);
+  const needsVariantChoice = availableVariants.length > 1;
+  const singleVariant = availableVariants.length === 1 ? availableVariants[0] : product.variants?.length === 1 ? product.variants[0] : undefined;
   const totalStock = product.totalStock ?? (product.variants?.length
     ? product.variants.reduce((sum, v) => sum + Math.max(0, v.stock), 0)
     : Math.max(0, product.stock));
   const isOutOfStock = product.isOutOfStock ?? totalStock <= 0;
-  const minQty = Math.max(
-    1,
-    product.effectiveMinQuantity ?? product.minOrderQuantity ?? 1,
-    product.pricePaise > 0 && product.pricePaise < 3000 ? Math.ceil(3000 / product.pricePaise) : 1,
-  );
+  const displayPricePaise = singleVariant?.pricePaise ?? product.pricePaise;
+  const minQty = displayPricePaise > 0 && displayPricePaise < 3000 ? Math.ceil(3000 / displayPricePaise) : 1;
 
   const mrpPaise = product.printedUnitMrpPaise && product.printedUnitMrpPaise > product.pricePaise
     ? product.printedUnitMrpPaise
@@ -48,25 +52,26 @@ export function QuickyProductCard({ product, onAddToCart }: QuickyProductCardPro
   const canPurchase = isShopOpen && !isOutOfStock;
 
   const handleAdd = () => {
-    if (!canPurchase) return;
+    if (!canPurchase || justAdded) return;
     // Spec §5: Add to Cart when signed out navigates to full Sign In page (not popup), then returns to intended action
     if (!user) {
-      const hasVariants = Boolean(product.variants && product.variants.length > 0);
       navigate('/sign-in', {
         state: {
-          from: hasVariants ? `/products/${encodeURIComponent(product.slug)}` : location.pathname + location.search,
+          from: needsVariantChoice ? `/products/${encodeURIComponent(product.slug)}` : location.pathname + location.search,
           intent: 'add_to_cart',
           productName: product.name,
-          ...(!hasVariants ? { pendingCartItem: { product, quantity: minQty } } : {}),
+          ...(!needsVariantChoice
+            ? { pendingCartItem: { product, quantity: minQty, ...(singleVariant?._id ? { variantId: singleVariant._id } : {}) } }
+            : {}),
         },
       });
       return;
     }
-    if (product.variants && product.variants.length > 0) {
+    if (needsVariantChoice) {
       navigate(`/products/${encodeURIComponent(product.slug)}`);
       return;
     }
-    onAddToCart(product, minQty);
+    onAddToCart(product, minQty, singleVariant?._id);
     setJustAdded(true);
     window.setTimeout(() => setJustAdded(false), 1600);
   };
@@ -75,7 +80,7 @@ export function QuickyProductCard({ product, onAddToCart }: QuickyProductCardPro
     <article className="q-product-card">
       <Link to={`/products/${encodeURIComponent(product.slug)}`} className="q-product-media" aria-label={product.name}>
         {imageUrl ? (
-          <img src={imageUrl} alt={product.name} loading="lazy" onError={() => setImgFailed(true)} />
+          <img src={imageUrl} alt={product.name} loading="lazy" onError={() => setImgIdx((i) => i + 1)} />
         ) : (
           <div className="q-media-fallback" aria-hidden="true">
             <Package size={32} />
@@ -128,9 +133,11 @@ export function QuickyProductCard({ product, onAddToCart }: QuickyProductCardPro
           ) : (
             <span style={{ color: 'var(--q-success)', fontWeight: 600 }}>In stock</span>
           )}
-          {minQty > 1 && canPurchase && (
+          {minQty > 1 && canPurchase ? (
             <span style={{ color: 'var(--q-text-muted)' }}>Min qty: {minQty}</span>
-          )}
+          ) : needsVariantChoice && canPurchase ? (
+            <span style={{ color: 'var(--q-text-muted)' }}>{availableVariants.length} options</span>
+          ) : null}
         </div>
 
         <div style={{ marginTop: 'auto', paddingTop: '0.6rem' }}>
@@ -153,8 +160,6 @@ export function QuickyProductCard({ product, onAddToCart }: QuickyProductCardPro
                 <Check size={14} aria-hidden="true" />
                 <span>Added</span>
               </>
-            ) : product.variants && product.variants.length > 0 ? (
-              <span>Select Option</span>
             ) : (
               <>
                 <ShoppingCart size={14} aria-hidden="true" />

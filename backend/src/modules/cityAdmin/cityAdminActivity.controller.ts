@@ -19,10 +19,33 @@ export function cityRegex(city: string): RegExp {
   return new RegExp(`^${city.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
 }
 
+const DISTRICT_SELLERS_CACHE_TTL_MS = 15_000;
+const districtSellersCache = new Map<
+  string,
+  { expiresAt: number; sellerIds: mongoose.Types.ObjectId[]; sellerShopNames: Map<string, string> }
+>();
+
+export function invalidateDistrictSellerCache(city?: string): void {
+  if (city) {
+    districtSellersCache.delete(city.trim().toLowerCase());
+  } else {
+    districtSellersCache.clear();
+  }
+}
+
 export async function getDistrictSellerIds(city: string): Promise<{
   sellerIds: mongoose.Types.ObjectId[];
   sellerShopNames: Map<string, string>;
 }> {
+  const cacheKey = city.trim().toLowerCase();
+  const cached = districtSellersCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return {
+      sellerIds: cached.sellerIds,
+      sellerShopNames: new Map(cached.sellerShopNames),
+    };
+  }
+
   const cFilter = cityRegex(city);
   const [users, apps, sellers] = await Promise.all([
     User.find({ role: 'seller', assignedCity: cFilter }).select('_id name phoneE164').lean(),
@@ -59,7 +82,13 @@ export async function getDistrictSellerIds(city: string): Promise<{
     .filter((id) => mongoose.Types.ObjectId.isValid(id))
     .map((id) => new mongoose.Types.ObjectId(id));
 
-  return { sellerIds, sellerShopNames: shopNames };
+  districtSellersCache.set(cacheKey, {
+    expiresAt: Date.now() + DISTRICT_SELLERS_CACHE_TTL_MS,
+    sellerIds,
+    sellerShopNames: shopNames,
+  });
+
+  return { sellerIds, sellerShopNames: new Map(shopNames) };
 }
 
 /**
@@ -125,9 +154,11 @@ export const listCityAdminProductChanges: RequestHandler = async (req, res) => {
   const { sellerIds, sellerShopNames } = await getDistrictSellerIds(city);
 
   const districtProducts = await Product.find(
-    sellerIds.length > 0 ? { sellerId: { $in: sellerIds } } : {},
+    sellerIds.length > 0
+      ? { sellerId: { $in: sellerIds }, status: { $ne: 'draft' }, isArchived: false }
+      : { _id: { $in: [] } },
   )
-    .select('_id name sellerId pricePaise stock approvalStatus imageUrls updatedAt')
+    .select('_id name sellerId pricePaise stock approvalStatus status imageUrls updatedAt')
     .lean();
 
   const productMap = new Map<string, any>();
@@ -174,6 +205,7 @@ export const listCityAdminProductChanges: RequestHandler = async (req, res) => {
   for (const log of logs) {
     const prod = productMap.get(String(log.resourceId));
     const meta = (log.metadata || {}) as Record<string, any>;
+    if (!prod || prod.status === 'draft' || meta.status === 'draft') continue;
     const sid = prod?.sellerId ? String(prod.sellerId) : String(meta.sellerId || '');
     if (query.sellerId && sid !== query.sellerId) continue;
 

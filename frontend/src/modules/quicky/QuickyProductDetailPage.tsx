@@ -20,7 +20,8 @@ import {
 } from 'lucide-react';
 import { api, resolveProductImageUrl } from '../../api';
 import { useAuth } from '../../AuthContext';
-import type { Product } from '../../types';
+import type { Product, Variant } from '../../types';
+import { resolveColorSwatch } from '../seller/CustomVariantBuilder';
 import { QuickyStatePanel, QuickyStatusBadge } from './QuickyPrimitives';
 import {
   displayQuickyError,
@@ -65,9 +66,11 @@ export function QuickyProductDetailPage({ onAddToCart }: QuickyProductDetailPage
       setProduct(data);
       setActiveImgIdx(0);
       setFailedImgs({});
-      const firstInStockVariant = data.variants?.find((v) => v.stock > 0) ?? data.variants?.[0];
+      const enabledVariants = (data.variants ?? []).filter((v) => v.isAvailable !== false);
+      const firstInStockVariant = enabledVariants.find((v) => v.stock > 0) ?? enabledVariants[0] ?? data.variants?.[0];
       setSelectedVariantId(firstInStockVariant?._id);
-      const minQty = Math.max(1, data.effectiveMinQuantity ?? data.minOrderQuantity ?? 1);
+      const initialUnitPrice = firstInStockVariant?.pricePaise ?? data.pricePaise ?? 0;
+      const minQty = initialUnitPrice > 0 && initialUnitPrice < 3000 ? Math.ceil(3000 / initialUnitPrice) : 1;
       setQuantity(minQty);
     } catch (err) {
       setError(displayQuickyError(err));
@@ -86,25 +89,114 @@ export function QuickyProductDetailPage({ onAddToCart }: QuickyProductDetailPage
     setIsSaved(user.savedProductIds.includes(getProductId(product)));
   }, [product, user?.savedProductIds]);
 
+  // Only show enabled combinations to customers (disabled variants are hidden and non-purchasable)
+  const enabledVariants = useMemo(
+    () => (product?.variants ?? []).filter((v) => v.isAvailable !== false),
+    [product?.variants],
+  );
+
+  // Extract universal custom variation attribute axes, always placing Colour / Design first
+  // so selecting a colour shows ONLY the sizes or units configured for that colour.
+  const attributeAxes = useMemo(() => {
+    if (!enabledVariants.length) return [] as Array<{ name: string; values: string[] }>;
+    const orderedNames: string[] = [];
+    const seenLower = new Set<string>();
+    for (const def of product?.variationAttributes ?? []) {
+      const clean = def.name?.trim();
+      if (clean && !seenLower.has(clean.toLowerCase())) {
+        seenLower.add(clean.toLowerCase());
+        orderedNames.push(clean);
+      }
+    }
+    for (const v of enabledVariants) {
+      for (const rawKey of Object.keys(v.attributes ?? {})) {
+        const clean = rawKey.trim();
+        if (!clean || ['sellingprice', 'mrp'].includes(clean.toLowerCase())) continue;
+        if (!seenLower.has(clean.toLowerCase())) {
+          seenLower.add(clean.toLowerCase());
+          orderedNames.push(clean);
+        }
+      }
+    }
+    const isColorAxis = (n: string) => ['colour', 'color', 'design', 'pattern'].includes(n.trim().toLowerCase());
+    orderedNames.sort((a, b) => {
+      const aCol = isColorAxis(a) ? 0 : 1;
+      const bCol = isColorAxis(b) ? 0 : 1;
+      return aCol - bCol;
+    });
+    return orderedNames
+      .map((name) => {
+        const vals: string[] = [];
+        for (const v of enabledVariants) {
+          const val = v.attributes?.[name]?.trim();
+          if (val && !vals.includes(val)) vals.push(val);
+        }
+        return { name, values: vals };
+      })
+      .filter((axis) => axis.values.length > 0);
+  }, [enabledVariants, product?.variationAttributes]);
+
   const activeVariant = useMemo(() => {
-    if (!product?.variants?.length) return undefined;
-    return product.variants.find((v) => v._id === selectedVariantId) ?? product.variants[0];
-  }, [product, selectedVariantId]);
+    if (!enabledVariants.length) return undefined;
+    return enabledVariants.find((v) => v._id === selectedVariantId) ?? enabledVariants[0];
+  }, [enabledVariants, selectedVariantId]);
+
+  const selectAttributeOption = (axisIndex: number, attrName: string, attrValue: string) => {
+    // Keep selections on preceding axes (0..axisIndex-1) so customer narrows valid combinations cleanly
+    const prefixPairs = attributeAxes
+      .slice(0, axisIndex)
+      .map((ax) => [ax.name, activeVariant?.attributes?.[ax.name]] as const)
+      .filter(([, val]) => Boolean(val));
+
+    const exactPrefixMatches = enabledVariants.filter(
+      (v) =>
+        v.attributes?.[attrName] === attrValue &&
+        prefixPairs.every(([k, val]) => v.attributes?.[k] === val),
+    );
+    const fallbackMatches = enabledVariants.filter((v) => v.attributes?.[attrName] === attrValue);
+    const pool = exactPrefixMatches.length > 0 ? exactPrefixMatches : fallbackMatches;
+    // Prefer a match keeping as many remaining current selections as possible, then prefer in-stock
+    const currentAttrs = activeVariant?.attributes ?? {};
+    const scored = [...pool].sort((a, b) => {
+      const score = (v: Variant) => {
+        let s = v.stock > 0 ? 100 : 0;
+        for (const [k, val] of Object.entries(currentAttrs)) {
+          if (k !== attrName && v.attributes?.[k] === val) s += 10;
+        }
+        return s;
+      };
+      return score(b) - score(a);
+    });
+    const next = scored[0];
+    if (next) {
+      setSelectedVariantId(next._id);
+      setActiveImgIdx(0);
+      setFailedImgs({});
+    }
+  };
 
   const unitPricePaise = activeVariant?.pricePaise ?? product?.pricePaise ?? 0;
-  const mrpPaise = product?.printedUnitMrpPaise && product.printedUnitMrpPaise > unitPricePaise
-    ? product.printedUnitMrpPaise
+  const legacyVariantMrpPaise = Number(activeVariant?.attributes?.MRP) * 100;
+  const availableMrpPaise =
+    typeof activeVariant?.mrpPaise === 'number' && activeVariant.mrpPaise > 0
+      ? activeVariant.mrpPaise
+      : Number.isFinite(legacyVariantMrpPaise) && legacyVariantMrpPaise > 0
+        ? legacyVariantMrpPaise
+        : product?.printedUnitMrpPaise;
+  const mrpPaise = availableMrpPaise && availableMrpPaise > unitPricePaise
+    ? availableMrpPaise
     : undefined;
   const discountPct = mrpPaise ? Math.round(((mrpPaise - unitPricePaise) / mrpPaise) * 100) : 0;
 
-  const availableStock = activeVariant ? activeVariant.stock : (product?.stock ?? 0);
+  const hasVariantConfig = (product?.variants?.length ?? 0) > 0;
+  const availableStock = hasVariantConfig
+    ? (activeVariant && activeVariant.isAvailable !== false ? activeVariant.stock : 0)
+    : (product?.stock ?? 0);
   const isShopOpen = product?.isShopOpen !== false;
-  const isOutOfStock = availableStock <= 0 || product?.isOutOfStock === true;
-  const effectiveMinQty = Math.max(
-    1,
-    product?.minOrderQuantity ?? 1,
-    unitPricePaise > 0 && unitPricePaise < 3000 ? Math.ceil(3000 / unitPricePaise) : 1,
-  );
+  const isOutOfStock = hasVariantConfig
+    ? (!activeVariant || activeVariant.isAvailable === false || activeVariant.stock <= 0)
+    : (availableStock <= 0 || product?.isOutOfStock === true);
+  const effectiveMinQty = unitPricePaise > 0 && unitPricePaise < 3000 ? Math.ceil(3000 / unitPricePaise) : 1;
   const canPurchase = isShopOpen && !isOutOfStock;
 
   useEffect(() => {
@@ -114,6 +206,11 @@ export function QuickyProductDetailPage({ onAddToCart }: QuickyProductDetailPage
   const handleAddToCart = () => {
     if (!product || !canPurchase) return;
     setActionError('');
+    const selectedProduct = {
+      ...product,
+      pricePaise: unitPricePaise,
+      imageUrls: activeVariant?.imageUrls?.length ? activeVariant.imageUrls : product.imageUrls,
+    };
     if (!user) {
       navigate('/sign-in', {
         state: {
@@ -121,7 +218,7 @@ export function QuickyProductDetailPage({ onAddToCart }: QuickyProductDetailPage
           intent: 'add_to_cart',
           productName: product.name,
           pendingCartItem: {
-            product: { ...product, pricePaise: unitPricePaise },
+            product: selectedProduct,
             quantity,
             ...(activeVariant?._id ? { variantId: activeVariant._id } : {}),
           },
@@ -129,12 +226,8 @@ export function QuickyProductDetailPage({ onAddToCart }: QuickyProductDetailPage
       });
       return;
     }
-    onAddToCart(product, quantity, activeVariant?._id);
-    void api.addCartItem({
-      productId: getProductId(product),
-      ...(activeVariant?._id ? { variantId: activeVariant._id } : {}),
-      quantity,
-    }).catch(() => {});
+    // onAddToCart (App.add) updates both local state and the per-user backend cart once
+    onAddToCart(selectedProduct, quantity, activeVariant?._id);
     setCartFeedback(`Added ${quantity} × ${product.name} to your cart.`);
     window.setTimeout(() => setCartFeedback(''), 3500);
   };
@@ -144,7 +237,11 @@ export function QuickyProductDetailPage({ onAddToCart }: QuickyProductDetailPage
     setActionError('');
     const checkoutState = {
       buyNow: {
-        product: { ...product, pricePaise: unitPricePaise },
+        product: {
+          ...product,
+          pricePaise: unitPricePaise,
+          imageUrls: activeVariant?.imageUrls?.length ? activeVariant.imageUrls : product.imageUrls,
+        },
         quantity,
         variantId: activeVariant?._id,
       },
@@ -247,7 +344,9 @@ export function QuickyProductDetailPage({ onAddToCart }: QuickyProductDetailPage
     );
   }
 
-  const images = (product.imageUrls ?? []).filter(Boolean).map(resolveProductImageUrl);
+  const images = (activeVariant?.imageUrls?.length ? activeVariant.imageUrls : product.imageUrls ?? [])
+    .filter(Boolean)
+    .map(resolveProductImageUrl);
   const currentImg = images[activeImgIdx];
   const shopName = product.shopName || product.sellerName || 'Local Quicky Shop';
 
@@ -257,6 +356,13 @@ export function QuickyProductDetailPage({ onAddToCart }: QuickyProductDetailPage
     ...(product.subcategoryName ? [{ label: 'Subcategory', value: product.subcategoryName }] : []),
     ...(product.productType ? [{ label: 'Product Type', value: product.productType }] : []),
     ...(activeVariant?.sku || product.masterSku ? [{ label: 'SKU', value: activeVariant?.sku || product.masterSku || '' }] : []),
+    ...(product.shippingWeightGrams ? [{ label: 'Shipping Weight', value: `${product.shippingWeightGrams} g` }] : []),
+    ...(product.shippingDimensionsCm && (product.shippingDimensionsCm.length || product.shippingDimensionsCm.width || product.shippingDimensionsCm.height)
+      ? [{
+          label: 'Dimensions (L × W × H)',
+          value: `${product.shippingDimensionsCm.length ?? '—'} × ${product.shippingDimensionsCm.width ?? '—'} × ${product.shippingDimensionsCm.height ?? '—'} cm`,
+        }]
+      : []),
     ...(product.bestBeforeDate ? [{ label: 'Best Before', value: new Date(product.bestBeforeDate).toLocaleDateString('en-IN') }] : []),
     ...Object.entries(product.specifications ?? {}).map(([k, v]) => ({ label: k, value: String(v) })),
   ];
@@ -511,22 +617,128 @@ export function QuickyProductDetailPage({ onAddToCart }: QuickyProductDetailPage
             )}
           </div>
 
-          {/* Variant Selector Pills (still selectable when closed so customer can inspect specs, PDF pp. 12–13) */}
-          {product.variants && product.variants.length > 0 && (
+          {/* Universal Custom Variant Selector (Shows ONLY valid existing combinations for ANY category) */}
+          {attributeAxes.length > 0 ? (
+            <div className="q-card" style={{ padding: '0.95rem 1.05rem', boxShadow: 'none', display: 'grid', gap: '0.85rem' }}>
+              {attributeAxes.map((axis, axisIdx) => {
+                // Filter values for this axis to ONLY those forming a real combination with earlier selected axes
+                const prefixPairs = attributeAxes
+                  .slice(0, axisIdx)
+                  .map((ax) => [ax.name, activeVariant?.attributes?.[ax.name]] as const)
+                  .filter(([, val]) => Boolean(val));
+
+                const validVariantsForAxis = axisIdx === 0
+                  ? enabledVariants
+                  : enabledVariants.filter((v) =>
+                      prefixPairs.every(([k, val]) => v.attributes?.[k] === val),
+                    );
+
+                const validValues = axis.values.filter((val) =>
+                  validVariantsForAxis.some((v) => v.attributes?.[axis.name] === val),
+                );
+                const isLastAxis = axisIdx === attributeAxes.length - 1;
+
+                return (
+                  <div key={axis.name}>
+                    <div style={{ fontSize: '0.74rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--q-text-muted)', marginBottom: '0.55rem' }}>
+                      {axis.name}:{' '}
+                      <span style={{ color: 'var(--q-text-heading)' }}>
+                        {activeVariant?.attributes?.[axis.name] || 'Select'}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+                      {validValues.map((val) => {
+                        const matchingVariants = validVariantsForAxis.filter(
+                          (v) => v.attributes?.[axis.name] === val,
+                        );
+                        const selected = activeVariant?.attributes?.[axis.name] === val;
+                        const anyInStock = matchingVariants.some((v) => v.stock > 0);
+                        const leafVariant = isLastAxis ? matchingVariants[0] : undefined;
+                        const isColorAxis = ['colour', 'color', 'design', 'pattern'].includes(axis.name.trim().toLowerCase());
+                        const thumbUrl = axisIdx === 0
+                          ? matchingVariants.find((v) => v.imageUrls?.length)?.imageUrls?.[0]
+                          : undefined;
+                        const disableOutOfStockLeaf = isLastAxis && !isColorAxis && !anyInStock && !selected;
+
+                        return (
+                          <button
+                            key={val}
+                            type="button"
+                            disabled={disableOutOfStockLeaf}
+                            aria-pressed={selected}
+                            className={`q-variant-pill ${selected ? 'active' : ''}`}
+                            onClick={() => selectAttributeOption(axisIdx, axis.name, val)}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 6,
+                              ...(anyInStock
+                                ? {}
+                                : {
+                                    opacity: 0.48,
+                                    textDecoration: disableOutOfStockLeaf ? 'line-through' : 'none',
+                                    cursor: disableOutOfStockLeaf ? 'not-allowed' : 'pointer',
+                                  }),
+                            }}
+                          >
+                            {thumbUrl ? (
+                              <img
+                                src={resolveProductImageUrl(thumbUrl)}
+                                alt=""
+                                style={{ width: 26, height: 26, objectFit: 'cover', borderRadius: 6 }}
+                              />
+                            ) : isColorAxis ? (
+                              <span
+                                aria-hidden="true"
+                                style={{
+                                  width: 14,
+                                  height: 14,
+                                  borderRadius: 999,
+                                  background: resolveColorSwatch(val),
+                                  border: '1px solid rgba(148,163,184,0.65)',
+                                  flexShrink: 0,
+                                }}
+                              />
+                            ) : null}
+                            <span>{val}</span>
+                            {leafVariant && typeof leafVariant.pricePaise === 'number' && leafVariant.pricePaise !== product.pricePaise && (
+                              <span style={{ opacity: 0.85, fontSize: '0.78rem' }}>{formatINR(leafVariant.pricePaise)}</span>
+                            )}
+                            {!anyInStock && (
+                              <span style={{ fontSize: '0.72rem', color: 'var(--q-error)', textDecoration: 'none' }}>Out of stock</span>
+                            )}
+                            {leafVariant && anyInStock && leafVariant.stock <= 5 && (
+                              <span style={{ fontSize: '0.72rem', opacity: 0.78 }}>{leafVariant.stock} left</span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : enabledVariants.length > 0 ? (
             <div className="q-card" style={{ padding: '0.95rem 1.05rem', boxShadow: 'none' }}>
               <div style={{ fontSize: '0.74rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--q-text-muted)', marginBottom: '0.6rem' }}>
                 Select Option / Variant
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.55rem' }}>
-                {product.variants.map((variant) => {
+                {enabledVariants.map((variant) => {
                   const label = Object.values(variant.attributes ?? {}).join(' / ') || variant.sku || 'Standard';
                   const selected = variant._id === activeVariant?._id;
                   return (
                     <button
                       key={variant._id}
                       type="button"
+                      disabled={variant.stock <= 0}
                       className={`q-variant-pill ${selected ? 'active' : ''}`}
-                      onClick={() => setSelectedVariantId(variant._id)}
+                      onClick={() => {
+                        setSelectedVariantId(variant._id);
+                        setActiveImgIdx(0);
+                        setFailedImgs({});
+                      }}
+                      style={variant.stock <= 0 ? { opacity: 0.45, cursor: 'not-allowed' } : undefined}
                     >
                       <span>{label}</span>
                       {typeof variant.pricePaise === 'number' && variant.pricePaise !== product.pricePaise && (
@@ -538,7 +750,7 @@ export function QuickyProductDetailPage({ onAddToCart }: QuickyProductDetailPage
                 })}
               </div>
             </div>
-          )}
+          ) : null}
 
           {/* Stock / Closed Shop Status Line */}
           {canPurchase ? (
@@ -727,13 +939,18 @@ export function QuickyProductDetailPage({ onAddToCart }: QuickyProductDetailPage
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
               <RotateCcw size={15} style={{ color: 'var(--q-purple)' }} />
               <span>
-                Seller-wise return requests with photo verification &amp; full-quantity line rule ·{' '}
+                <strong>
+                  {product.returnAllowed
+                    ? 'Return Available (within 48 hours of delivery)'
+                    : 'Non-Returnable · Report a Problem within 48 hours of delivery'}
+                </strong>{' '}
+                · Return &amp; Refund only (no replacement) · Full purchased quantity ·{' '}
                 <Link to="/returns-policy" style={{ color: 'var(--q-purple)', fontWeight: 700 }}>Return Policy</Link>
               </span>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
               <ShieldCheck size={15} style={{ color: 'var(--q-purple)' }} />
-              <span>Pay Online (UPI/Cards/NetBanking), Cash on Delivery, or Doorstep UPI</span>
+              <span>Cash on Delivery (COD) or Doorstep UPI (Pay upon Arrival)</span>
             </div>
           </div>
         </div>

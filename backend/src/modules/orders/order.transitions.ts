@@ -1,8 +1,10 @@
 export type FulfilmentStatus =
   | 'placed'
   | 'order_confirmed'
+  | 'partially_confirmed'
   | 'accepted'
   | 'preparing'
+  | 'partially_cancelled'
   | 'ready_for_pickup'
   | 'delivery_partner_assigned'
   | 'out_for_pickup'
@@ -12,12 +14,15 @@ export type FulfilmentStatus =
   | 'completed'
   | 'cancelled'
   | 'delivery_failed'
+  | 'hub_pending'
   | 'return_requested'
+  | 'return_cancelled'
   | 'return_rejected'
   | 'return_accepted'
   | 'return_partner_assigned'
   | 'return_picked_up'
   | 'return_delivered_to_seller'
+  | 'return_seller_refused'
   | 'ready_for_refund'
   | 'refund_completed';
 
@@ -28,8 +33,10 @@ export function canCustomerDirectCancel(status: FulfilmentStatus): boolean {
   return (
     status === 'placed' ||
     status === 'order_confirmed' ||
+    status === 'partially_confirmed' ||
     status === 'accepted' ||
-    status === 'preparing'
+    status === 'preparing' ||
+    status === 'partially_cancelled'
   );
 }
 
@@ -53,7 +60,9 @@ export function nextFulfilmentStatus(
   const transitions: Partial<Record<FulfilmentStatus, FulfilmentStatus>> = {
     placed: 'accepted',
     order_confirmed: 'preparing',
+    partially_confirmed: 'preparing',
     accepted: 'preparing',
+    partially_cancelled: 'preparing',
     preparing: method === 'pickup' ? 'ready_for_pickup' : 'out_for_delivery',
     ready_for_pickup: 'completed',
     delivery_partner_assigned: 'out_for_pickup',

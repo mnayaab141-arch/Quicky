@@ -11,6 +11,7 @@ import { PenaltyLedger } from '../orders/penaltyLedger.model.js';
 import { cityAdminReturnArbitrationSchema, cityAdminResolveDeliveryFailureSchema, orderPaginationQuerySchema } from '../orders/order.schemas.js';
 import { resolveOrderSellerPickup } from '../orders/order.controller.js';
 import { enqueueOrderStatusNotification } from '../notifications/orderNotification.service.js';
+import { CustomerNotification } from '../notifications/customerNotification.model.js';
 import { SellerApplication } from '../seller/sellerApplication.model.js';
 import {
   canAssignDeliveryPartner,
@@ -21,6 +22,12 @@ import { autoAssignBestPartnerForOrder, autoAssignOrderById } from '../orders/au
 import { evaluateParentOrderReadiness } from '../orders/orderReadiness.js';
 import { buildDistrictOrderScope } from './cityAdminActivity.controller.js';
 import { Product } from '../catalog/product.model.js';
+import {
+  deriveParentFulfilmentStatusFromReturns,
+  findReturnRequestById,
+  generateReturnRequestId,
+  syncLegacyReturnRequestSnapshot,
+} from '../orders/returnPolicy.js';
 
 const orderParamsSchema = z.object({ orderId: z.string().regex(/^[a-f\d]{24}$/i) });
 const assignPartnerSchema = z.object({
@@ -513,10 +520,22 @@ export const arbitrateCityAdminReturnDispute: RequestHandler = async (req, res) 
   const input = cityAdminReturnArbitrationSchema.parse(req.body);
   const actorId = authenticatedUserId(req);
 
-  const order = await Order.findOne({ _id: orderId, 'address.city': cityFilter(city) });
+  const { scopeFilter } = await buildDistrictOrderScope(city);
+  const order = await Order.findOne({ $and: [{ _id: orderId }, scopeFilter] });
   if (!order) throw new AppError(404, 'NOT_FOUND', 'Order not found in your assigned city.');
-  if (order.fulfilmentStatus !== 'return_requested' || !order.returnRequest) {
-    throw new AppError(409, 'RETURN_ARBITRATION_NOT_ALLOWED', 'Only orders in RETURN_REQUESTED state can be arbitrated.');
+
+  const targetReturn = input.returnId
+    ? findReturnRequestById(order, input.returnId)
+    : (order.returnRequests || []).find((r: any) => r.status === 'requested') || order.returnRequest;
+
+  if (!targetReturn || targetReturn.status !== 'requested') {
+    throw new AppError(409, 'RETURN_ARBITRATION_NOT_ALLOWED', 'Only pending Return Requests in REQUESTED state can be reviewed by City Admin.');
+  }
+  if (!targetReturn.returnRequestId) {
+    const idx = Array.isArray(order.returnRequests)
+      ? Math.max(0, order.returnRequests.findIndex((r: any) => String(r._id) === String(targetReturn._id)))
+      : 0;
+    targetReturn.returnRequestId = generateReturnRequestId(order.orderReference, idx + 1);
   }
 
   const resolvedPickup = await resolveOrderSellerPickup(order.toObject());
@@ -527,7 +546,10 @@ export const arbitrateCityAdminReturnDispute: RequestHandler = async (req, res) 
   let penaltyPartyId: mongoose.Types.ObjectId | undefined;
 
   if (input.decision === 'approved' && faultAttribution === 'seller_fault' && penaltyPaise > 0) {
-    const sellerIdStr = resolvedPickup.sellerId || order.items.find((i) => i.sellerId)?.sellerId?.toString();
+    const sellerIdStr =
+      targetReturn.sellerId?.toString() ||
+      resolvedPickup.sellerId ||
+      order.items.find((i) => i.sellerId)?.sellerId?.toString();
     if (sellerIdStr) {
       penaltyPartyId = new mongoose.Types.ObjectId(sellerIdStr);
       const ledgerEntry = await PenaltyLedger.create({
@@ -536,9 +558,9 @@ export const arbitrateCityAdminReturnDispute: RequestHandler = async (req, res) 
         city,
         partyType: 'seller',
         partyId: penaltyPartyId,
-        partyName: resolvedPickup.sellerName || 'SHG Seller',
+        partyName: targetReturn.sellerName || resolvedPickup.sellerName || 'Quicky Seller',
         penaltyAmountPaise: penaltyPaise,
-        reason: `Pre-dispatch/packaging discrepancy on Order #${order.orderReference}: ${input.reviewNote}`,
+        reason: `Pre-dispatch/packaging discrepancy on ${targetReturn.returnRequestId || `Order #${order.orderReference}`} (${targetReturn.productName || 'Product'}): ${input.reviewNote}`,
         faultType: 'seller_fault',
         cityAdminId: new mongoose.Types.ObjectId(actorId),
         settlementStatus: 'SELLER_PENALTY_PENDING',
@@ -546,12 +568,11 @@ export const arbitrateCityAdminReturnDispute: RequestHandler = async (req, res) 
       createdLedgerId = ledgerEntry._id;
     }
   }
-  // Zero-Penalty Policy: Delivery partners are never penalized. Only sellers or consumer return fees apply.
 
-  let nextStatus: 'return_accepted' | 'return_rejected' = input.decision === 'approved' ? 'return_accepted' : 'return_rejected';
-  order.fulfilmentStatus = nextStatus;
-  order.returnRequest.status = input.decision === 'approved' ? 'accepted' : 'rejected';
-  order.returnRequest.arbitration = {
+  const nextStatus: 'return_accepted' | 'return_rejected' = input.decision === 'approved' ? 'return_accepted' : 'return_rejected';
+  const now = new Date();
+  targetReturn.status = input.decision === 'approved' ? 'accepted' : 'rejected';
+  targetReturn.arbitration = {
     decision: input.decision,
     faultAttribution,
     penaltyAmountPaise: penaltyPaise,
@@ -559,26 +580,45 @@ export const arbitrateCityAdminReturnDispute: RequestHandler = async (req, res) 
     ...(createdLedgerId ? { penaltyLedgerId: createdLedgerId } : {}),
     reviewNote: input.reviewNote,
     reviewedBy: new mongoose.Types.ObjectId(actorId),
-    reviewedAt: new Date(),
+    reviewedAt: now,
   };
-
-  const penaltySummaryText =
-    input.decision === 'approved' && faultAttribution !== 'no_fault' && penaltyPaise > 0
-      ? ` | Fault Attribution: ${faultAttribution.replaceAll('_', ' ').toUpperCase()} (Penalty ₹${(penaltyPaise / 100).toFixed(2)} logged)`
-      : '';
-
-  order.statusHistory.push({
-    status: nextStatus,
-    changedAt: new Date(),
+  if (!Array.isArray(targetReturn.auditHistory)) targetReturn.auditHistory = [];
+  targetReturn.auditHistory.push({
+    status: targetReturn.status,
+    changedAt: now,
     actorType: 'user',
     actorId: new mongoose.Types.ObjectId(actorId),
     note:
       input.decision === 'approved'
-        ? `RETURN_ACCEPTED by City Admin: ${input.reviewNote}${penaltySummaryText}`
-        : `RETURN_REJECTED by City Admin: ${input.reviewNote}`,
+        ? `City Admin approved return (${faultAttribution.replaceAll('_', ' ')}): ${input.reviewNote}`
+        : `City Admin rejected return: ${input.reviewNote}`,
   });
 
-  // Autonomous Reverse Partner Fetch & Auto-Assignment upon approval
+  const faultLabel =
+    faultAttribution === 'seller_fault'
+      ? 'Seller Fault (Seller pays return charge; full eligible refund)'
+      : faultAttribution === 'customer_fault'
+        ? 'Customer Fault (₹10/3 km + ₹5/started km + ₹5 Quicky commission deducted)'
+        : 'Standard Review';
+  const penaltySummaryText =
+    input.decision === 'approved'
+      ? ` | ${faultLabel}${penaltyPaise > 0 ? ` · Penalty ₹${(penaltyPaise / 100).toFixed(2)} logged` : ''}`
+      : '';
+
+  const rrPrefix = targetReturn.returnRequestId ? `${targetReturn.returnRequestId} (${targetReturn.productName || 'Product'}) — ` : '';
+  order.statusHistory.push({
+    status: nextStatus,
+    changedAt: now,
+    actorType: 'user',
+    actorId: new mongoose.Types.ObjectId(actorId),
+    note:
+      input.decision === 'approved'
+        ? `${rrPrefix}Return Approved by City Admin: ${input.reviewNote}${penaltySummaryText}`
+        : `${rrPrefix}Return Rejected by City Admin: ${input.reviewNote}`,
+  });
+
+  // Autonomous Reverse Partner Fetch & Auto-Assignment specifically for THIS Return Request
+  let assignedPartnerId: mongoose.Types.ObjectId | null = null;
   if (input.decision === 'approved') {
     const customerLat = order.address?.latitude ?? 23.8342;
     const customerLng = order.address?.longitude ?? 79.4385;
@@ -587,7 +627,12 @@ export const arbitrateCityAdminReturnDispute: RequestHandler = async (req, res) 
       status: 'active',
       isOnline: true,
       availabilityStatus: { $ne: 'offline' },
-      assignedCity: cityFilter(city),
+      $or: [
+        { assignedCity: cityFilter(city) },
+        { assignedCity: { $exists: false } },
+        { assignedCity: null },
+        { assignedCity: '' },
+      ],
     }).select('_id name phoneE164 currentLocation serviceableLocalities').lean();
 
     let closestPartner: (typeof onlinePartners)[0] | null = null;
@@ -604,40 +649,66 @@ export const arbitrateCityAdminReturnDispute: RequestHandler = async (req, res) 
     }
 
     if (closestPartner) {
-      order.fulfilmentStatus = 'return_partner_assigned';
-      order.returnRequest.status = 'partner_assigned';
-      order.returnRequest.reverseDeliveryPartner = {
+      assignedPartnerId = closestPartner._id;
+      const reversePartnerPayload = {
         userId: closestPartner._id,
         name: closestPartner.name || 'Delivery Partner',
         phoneE164: closestPartner.phoneE164,
         distanceKm: shortestDist,
         latitude: closestPartner.currentLocation?.latitude ?? 23.8415,
         longitude: closestPartner.currentLocation?.longitude ?? 79.445,
-        assignedAt: new Date(),
+        assignedAt: now,
         assignedBy: new mongoose.Types.ObjectId(actorId),
       };
-      order.deliveryPartner = {
-        userId: closestPartner._id,
-        name: closestPartner.name || 'Delivery Partner',
-        phoneE164: closestPartner.phoneE164,
-        distanceKm: shortestDist,
-        latitude: closestPartner.currentLocation?.latitude ?? 23.8415,
-        longitude: closestPartner.currentLocation?.longitude ?? 79.445,
-        assignedAt: new Date(),
-        assignedBy: new mongoose.Types.ObjectId(actorId),
-      };
+      targetReturn.status = 'partner_assigned';
+      targetReturn.reverseDeliveryPartner = reversePartnerPayload;
+      targetReturn.auditHistory.push({
+        status: 'partner_assigned',
+        changedAt: now,
+        actorType: 'system',
+        note: `Return Pickup Partner Assigned: ${closestPartner.name} (${shortestDist.toFixed(1)} km away) for ${targetReturn.productName || 'product'}.`,
+      });
+      order.deliveryPartner = reversePartnerPayload;
       order.statusHistory.push({
         status: 'return_partner_assigned',
-        changedAt: new Date(),
+        changedAt: now,
         actorType: 'system',
-        note: `Autonomous Reverse Dispatch: Nearest available partner ${closestPartner.name} (${shortestDist.toFixed(1)} km) auto-selected for return collection.`,
+        note: `${rrPrefix}Return Pickup Partner Assigned: ${closestPartner.name} (${shortestDist.toFixed(1)} km away).`,
       });
     }
   }
 
+  syncLegacyReturnRequestSnapshot(order, targetReturn);
+  if (!Array.isArray(order.returnRequests) || order.returnRequests.length === 0) {
+    order.markModified('returnRequest');
+  }
+  order.fulfilmentStatus = deriveParentFulfilmentStatusFromReturns(order as any) as any;
+
   await order.save();
-  if (input.decision === 'approved' && order.fulfilmentStatus === 'return_accepted') {
+  if (assignedPartnerId) {
+    await User.updateOne(
+      { _id: assignedPartnerId },
+      { $set: { isOnline: true, availabilityStatus: 'busy' } },
+    ).catch(() => null);
+  }
+  if (input.decision === 'approved' && targetReturn.status === 'accepted') {
     await autoAssignBestPartnerForOrder(order).catch(() => null);
+  }
+  if (order.customerId) {
+    await CustomerNotification.create({
+      userId: order.customerId,
+      category: 'cancellation_refund',
+      title:
+        input.decision === 'approved'
+          ? `Return Approved (${targetReturn.returnRequestId || `#${order.orderReference}`})`
+          : `Return Request Rejected (${targetReturn.returnRequestId || `#${order.orderReference}`})`,
+      body:
+        input.decision === 'approved'
+          ? `City Admin approved your return request for ${targetReturn.productName || 'your item'} (${faultLabel}). A Delivery Partner is assigned for pickup. Refund is processed after Seller receipt and City Admin final verification.`
+          : `City Admin reviewed your return request for ${targetReturn.productName || 'your item'} and could not approve it. Reason: ${input.reviewNote}`,
+      orderId: order._id,
+      orderReference: order.orderReference,
+    }).catch(() => {});
   }
   await AuditLog.create({
     actorId,
@@ -645,6 +716,8 @@ export const arbitrateCityAdminReturnDispute: RequestHandler = async (req, res) 
     resourceType: 'order',
     resourceId: String(order._id),
     metadata: {
+      returnRequestId: targetReturn.returnRequestId || String(targetReturn._id),
+      productName: targetReturn.productName,
       orderReference: order.orderReference,
       faultAttribution,
       penaltyAmountPaise: penaltyPaise,
@@ -661,15 +734,22 @@ export const arbitrateCityAdminReturnDispute: RequestHandler = async (req, res) 
 export const assignCityAdminReverseDeliveryPartner: RequestHandler = async (req, res) => {
   const city = cityScope(req);
   const { orderId } = orderParamsSchema.parse(req.params);
-  const { partnerId, note } = z.object({
+  const { partnerId, returnId, note } = z.object({
     partnerId: z.string().regex(/^[a-f\d]{24}$/i),
+    returnId: z.string().trim().min(3).max(64).optional(),
     note: z.string().trim().max(500).optional(),
   }).strict().parse(req.body);
   const actorId = authenticatedUserId(req);
 
-  const order = await Order.findOne({ _id: orderId, 'address.city': cityFilter(city) });
+  const { scopeFilter } = await buildDistrictOrderScope(city);
+  const order = await Order.findOne({ $and: [{ _id: orderId }, scopeFilter] });
   if (!order) throw new AppError(404, 'NOT_FOUND', 'Order not found in your assigned city.');
-  if (!['return_accepted', 'return_partner_assigned'].includes(order.fulfilmentStatus) || !order.returnRequest) {
+
+  const targetReturn = returnId
+    ? findReturnRequestById(order, returnId)
+    : (order.returnRequests || []).find((r: any) => ['accepted', 'partner_assigned'].includes(r.status)) || order.returnRequest;
+
+  if (!targetReturn || !['accepted', 'partner_assigned'].includes(targetReturn.status)) {
     throw new AppError(409, 'REVERSE_PARTNER_NOT_ALLOWED', 'Only approved return requests can be assigned a reverse pickup partner.');
   }
 
@@ -690,36 +770,40 @@ export const assignCityAdminReverseDeliveryPartner: RequestHandler = async (req,
   const partnerLat = partner.currentLocation?.latitude ?? 23.8415;
   const partnerLng = partner.currentLocation?.longitude ?? 79.445;
   const distanceKm = haversineDistanceKm(customerLat, customerLng, partnerLat, partnerLng);
+  const now = new Date();
 
-  order.fulfilmentStatus = 'return_partner_assigned';
-  order.returnRequest.status = 'partner_assigned';
-  order.returnRequest.reverseDeliveryPartner = {
+  const partnerPayload = {
     userId: partner._id,
     name: partner.name || 'Delivery Partner',
     phoneE164: partner.phoneE164,
     distanceKm,
     latitude: partnerLat,
     longitude: partnerLng,
-    assignedAt: new Date(),
+    assignedAt: now,
     assignedBy: new mongoose.Types.ObjectId(actorId),
   };
-  order.deliveryPartner = {
-    userId: partner._id,
-    name: partner.name || 'Delivery Partner',
-    phoneE164: partner.phoneE164,
-    distanceKm,
-    latitude: partnerLat,
-    longitude: partnerLng,
-    assignedAt: new Date(),
-    assignedBy: new mongoose.Types.ObjectId(actorId),
-  };
+
+  targetReturn.status = 'partner_assigned';
+  targetReturn.reverseDeliveryPartner = partnerPayload;
+  if (!Array.isArray(targetReturn.auditHistory)) targetReturn.auditHistory = [];
+  targetReturn.auditHistory.push({
+    status: 'partner_assigned',
+    changedAt: now,
+    actorType: 'user',
+    actorId: new mongoose.Types.ObjectId(actorId),
+    note: note || `Reverse Logistics Partner (${partner.name || 'Partner'}) assigned for ${targetReturn.productName || 'product'} (${distanceKm} km away).`,
+  });
+
+  order.deliveryPartner = partnerPayload;
+  syncLegacyReturnRequestSnapshot(order, targetReturn);
+  order.fulfilmentStatus = deriveParentFulfilmentStatusFromReturns(order as any) as any;
 
   order.statusHistory.push({
     status: 'return_partner_assigned',
-    changedAt: new Date(),
+    changedAt: now,
     actorType: 'user',
     actorId: new mongoose.Types.ObjectId(actorId),
-    note: note || `Reverse Logistics Partner (${partner.name || 'Partner'}) assigned for return pickup from Customer (${distanceKm} km away).`,
+    note: note || `${targetReturn.returnRequestId ? `${targetReturn.returnRequestId} — ` : ''}Reverse Logistics Partner (${partner.name || 'Partner'}) assigned for return pickup of ${targetReturn.productName || 'product'} (${distanceKm} km away).`,
   });
 
   await order.save();
@@ -738,7 +822,13 @@ export const assignCityAdminReverseDeliveryPartner: RequestHandler = async (req,
     action: 'order.reverse_partner_assigned',
     resourceType: 'order',
     resourceId: String(order._id),
-    metadata: { orderReference: order.orderReference, partnerId: String(partner._id), distanceKm },
+    metadata: {
+      returnRequestId: targetReturn.returnRequestId || String(targetReturn._id),
+      productName: targetReturn.productName,
+      orderReference: order.orderReference,
+      partnerId: String(partner._id),
+      distanceKm,
+    },
   });
 
   sendData(res, {
@@ -750,34 +840,169 @@ export const assignCityAdminReverseDeliveryPartner: RequestHandler = async (req,
 export const escalateCityAdminOrderRefund: RequestHandler = async (req, res) => {
   const city = cityScope(req);
   const { orderId } = orderParamsSchema.parse(req.params);
-  const { note } = z.object({ note: z.string().trim().max(500).optional() }).strict().parse(req.body ?? {});
+  const { note, returnId, exceptionalResolution } = z.object({
+    note: z.string().trim().max(500).optional(),
+    returnId: z.string().trim().min(3).max(64).optional(),
+    exceptionalResolution: z.boolean().optional(),
+  }).strict().parse(req.body ?? {});
   const actorId = authenticatedUserId(req);
 
-  const order = await Order.findOne({ _id: orderId, 'address.city': cityFilter(city) });
+  const { scopeFilter } = await buildDistrictOrderScope(city);
+  const order = await Order.findOne({ $and: [{ _id: orderId }, scopeFilter] });
   if (!order) throw new AppError(404, 'NOT_FOUND', 'Order not found in your assigned city.');
-  if (order.fulfilmentStatus !== 'return_delivered_to_seller' || !order.returnRequest) {
-    throw new AppError(409, 'REFUND_ESCALATION_NOT_ALLOWED', 'Order must be in RETURN_DELIVERED_TO_SELLER status before escalating for refund.');
+  const targetReturn = returnId
+    ? findReturnRequestById(order, returnId)
+    : (order.returnRequests || []).find((r: any) => ['delivered_to_seller', 'seller_refused'].includes(r.status)) ||
+      order.returnRequest ||
+      (order.returnRequests || [])[0];
+  if (!targetReturn) {
+    throw new AppError(409, 'REFUND_ESCALATION_NOT_ALLOWED', 'No return request found on this order.');
+  }
+  if (!['delivered_to_seller', 'seller_refused'].includes(targetReturn.status)) {
+    throw new AppError(
+      409,
+      'REFUND_ESCALATION_NOT_ALLOWED',
+      `Return request ${targetReturn.returnRequestId || ''} is currently ${targetReturn.status.replaceAll('_', ' ')} and not ready for final verification.`,
+    );
+  }
+  // PRD Step 7: Refund stays strictly on hold until Seller presses "Received" on THIS specific Return Request
+  const hasReceipt = Boolean(targetReturn.sellerReceiptConfirmed);
+
+  if (!hasReceipt && !exceptionalResolution) {
+    throw new AppError(
+      409,
+      'SELLER_RECEIPT_REQUIRED',
+      'Seller must press "Received" in the Seller dashboard to confirm physical receipt of the returned parcel before City Admin can complete final verification and approve the refund.',
+    );
+  }
+  if (exceptionalResolution && (!note || note.length < 10)) {
+    throw new AppError(
+      400,
+      'EXCEPTIONAL_REASON_REQUIRED',
+      'Provide a detailed documented reason (at least 10 characters) when approving a refund via exceptional resolution.',
+    );
   }
 
-  order.fulfilmentStatus = 'ready_for_refund';
-  order.returnRequest.status = 'ready_for_refund';
-  order.returnRequest.escalatedToSuperAdminBy = new mongoose.Types.ObjectId(actorId);
-  order.returnRequest.escalatedToSuperAdminAt = new Date();
-  order.statusHistory.push({
+  const now = new Date();
+  targetReturn.status = 'ready_for_refund';
+  targetReturn.escalatedToSuperAdminBy = new mongoose.Types.ObjectId(actorId);
+  targetReturn.escalatedToSuperAdminAt = now;
+  if (exceptionalResolution) {
+    targetReturn.exceptionalResolution = {
+      approved: true,
+      reason: note!,
+      approvedBy: new mongoose.Types.ObjectId(actorId),
+      approvedAt: now,
+    };
+  }
+  if (!Array.isArray(targetReturn.auditHistory)) targetReturn.auditHistory = [];
+  targetReturn.auditHistory.push({
     status: 'ready_for_refund',
-    changedAt: new Date(),
+    changedAt: now,
     actorType: 'user',
     actorId: new mongoose.Types.ObjectId(actorId),
-    note: note || 'City Admin verified Seller return receipt and escalated order to Super Admin as READY_FOR_REFUND.',
+    note: note || 'City Admin completed final verification after Seller receipt and approved refund for Super Admin execution (target T+2 days).',
+  });
+
+  syncLegacyReturnRequestSnapshot(order, targetReturn);
+  order.fulfilmentStatus = deriveParentFulfilmentStatusFromReturns(order as any) as any;
+  order.statusHistory.push({
+    status: 'ready_for_refund',
+    changedAt: now,
+    actorType: 'user',
+    actorId: new mongoose.Types.ObjectId(actorId),
+    note: `${targetReturn.returnRequestId ? `${targetReturn.returnRequestId} (${targetReturn.productName || 'Product'}) — ` : ''}${note || 'City Admin completed final verification after Seller receipt and approved refund for Super Admin execution (target T+2 days).'}`,
   });
 
   await order.save();
+
+  // Release Delivery Partner if they have no other active forward or return assignments
+  const reversePartnerId = targetReturn.reverseDeliveryPartner?.userId || order.deliveryPartner?.userId;
+  if (reversePartnerId) {
+    const hasAnotherActiveOnSameOrder = (order.returnRequests || []).some(
+      (r: any) =>
+        String(r._id) !== String(targetReturn._id) &&
+        String(r.reverseDeliveryPartner?.userId || '') === String(reversePartnerId) &&
+        (['partner_assigned', 'picked_up', 'seller_refused'].includes(r.status) ||
+          (r.status === 'delivered_to_seller' && !r.sellerReceiptConfirmed)),
+    );
+    if (!hasAnotherActiveOnSameOrder) {
+      const remainingActive = await Order.countDocuments({
+        _id: { $ne: order._id },
+        $or: [
+          { 'deliveryPartner.userId': reversePartnerId },
+          { 'returnRequest.reverseDeliveryPartner.userId': reversePartnerId },
+          { 'returnRequests.reverseDeliveryPartner.userId': reversePartnerId },
+        ],
+        $and: [
+          {
+            $or: [
+              {
+                fulfilmentStatus: {
+                  $in: [
+                    'delivery_partner_assigned',
+                    'out_for_pickup',
+                    'picked_up',
+                    'out_for_delivery',
+                    'return_partner_assigned',
+                    'return_picked_up',
+                    'return_seller_refused',
+                  ],
+                },
+              },
+              {
+                returnRequests: {
+                  $elemMatch: {
+                    'reverseDeliveryPartner.userId': reversePartnerId,
+                    status: { $in: ['partner_assigned', 'picked_up', 'seller_refused'] },
+                  },
+                },
+              },
+              {
+                returnRequests: {
+                  $elemMatch: {
+                    'reverseDeliveryPartner.userId': reversePartnerId,
+                    status: 'delivered_to_seller',
+                    sellerReceiptConfirmed: { $ne: true },
+                  },
+                },
+              },
+            ],
+          },
+        ],
+      });
+      if (remainingActive === 0) {
+        await User.updateOne(
+          { _id: reversePartnerId, isOnline: true },
+          { $set: { availabilityStatus: 'available' } },
+        ).catch(() => null);
+      }
+    }
+  }
+
+  if (order.customerId) {
+    await CustomerNotification.create({
+      userId: order.customerId,
+      category: 'cancellation_refund',
+      title: `Refund Approved (${targetReturn.returnRequestId || `#${order.orderReference}`})`,
+      body: `City Admin completed final verification for ${targetReturn.productName || 'your returned product'} and approved your refund. Super Admin will execute the payout (target: T+2 days, subject to bank/gateway processing).`,
+      orderId: order._id,
+      orderReference: order.orderReference,
+    }).catch(() => {});
+  }
   await AuditLog.create({
     actorId,
     action: 'order.escalated_ready_for_refund',
     resourceType: 'order',
     resourceId: String(order._id),
-    metadata: { orderReference: order.orderReference, city },
+    metadata: {
+      returnRequestId: targetReturn.returnRequestId || String(targetReturn._id),
+      productName: targetReturn.productName,
+      orderReference: order.orderReference,
+      city,
+      exceptionalResolution: Boolean(exceptionalResolution),
+      reason: note || null,
+    },
   });
 
   const resolvedPickup = await resolveOrderSellerPickup(order.toObject());
@@ -791,12 +1016,17 @@ export const escalateCityAdminOrderRefund: RequestHandler = async (req, res) => 
 export const listCityAdminFailedDeliveries: RequestHandler = async (req, res) => {
   const city = cityScope(req);
   const query = orderPaginationQuerySchema.parse(req.query);
+  const { scopeFilter } = await buildDistrictOrderScope(city);
   const filter: Record<string, any> = {
-    'address.city': cityFilter(city),
-    $or: [
-      { deliveryStatus: { $in: ['DELIVERY_FAILED', 'ESCALATED_TO_ADMIN', 'RETURN_TO_ORIGIN'] } },
-      { fulfilmentStatus: { $in: ['delivery_failed', 'return_partner_assigned', 'return_picked_up', 'return_delivered_to_seller'] } },
-      { 'deliveryExceptions.0': { $exists: true } },
+    $and: [
+      scopeFilter,
+      {
+        $or: [
+          { deliveryStatus: { $in: ['DELIVERY_FAILED', 'ESCALATED_TO_ADMIN', 'RETURN_TO_ORIGIN'] } },
+          { fulfilmentStatus: { $in: ['delivery_failed', 'return_partner_assigned', 'return_picked_up', 'return_delivered_to_seller'] } },
+          { 'deliveryExceptions.0': { $exists: true } },
+        ],
+      },
     ],
   };
 
@@ -974,11 +1204,14 @@ export const resolveCityAdminDeliveryFailure: RequestHandler = async (req, res) 
         order.deliveryStatus = 'RETURN_TO_ORIGIN';
         order.fulfilmentStatus = 'return_requested';
         order.returnRequest = {
+          requestType: 'return' as const,
           status: 'requested',
           reasonCode: 'other',
           reasonText: adminNotes || 'Delivery failed: Return To Origin (RTO) triggered by City Admin.',
           boxConditionImages: [],
           productFaultImages: [],
+          sellerReceiptConfirmed: false,
+          sellerRefused: false,
           requestedBy: new mongoose.Types.ObjectId(actorId),
           requestedAt: resolvedAt,
         };

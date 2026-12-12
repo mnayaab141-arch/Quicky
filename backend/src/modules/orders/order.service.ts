@@ -4,6 +4,12 @@ import { AppError } from '../../utils/AppError.js';
 import { AuditLog } from '../audit/auditLog.model.js';
 import { InventoryAdjustment } from '../inventory/inventoryAdjustment.model.js';
 import { Product } from '../catalog/product.model.js';
+import {
+  calculateSellerCommissionPaise,
+  getCategoryCommissionDefinition,
+  getEffectiveCommissionRates,
+} from '../catalog/commissionRates.js';
+import { resolveVariantPricePaise } from '../catalog/productVariants.js';
 import { Settings } from '../settings/settings.model.js';
 import { SellerApplication } from '../seller/sellerApplication.model.js';
 import { Seller } from '../../models/Seller.js';
@@ -25,6 +31,14 @@ import { searchAddress } from '../auth/geocoding.service.js';
 
 type Checkout = z.infer<typeof createOrderSchema>;
 
+export const PARTNER_PAYOUT_FULFILMENT_STATUSES = [
+  'delivered',
+  'completed',
+  'return_delivered_to_seller',
+  'ready_for_refund',
+  'refund_completed',
+] as const;
+
 export function resolveOrderPartnerPayoutPaise(order: {
   deliveryPartnerPayoutPaise?: number | null | undefined;
   deliveryPricingSnapshot?: { deliveryPartnerPayoutPaise?: number | null | undefined } | null | undefined;
@@ -43,6 +57,21 @@ export function resolveOrderPartnerPayoutPaise(order: {
   return 0;
 }
 
+export function computePartnerTripPayoutPaise(order: {
+  deliveryPartnerPayoutPaise?: number | null | undefined;
+  deliveryPricingSnapshot?: { deliveryPartnerPayoutPaise?: number | null | undefined } | null | undefined;
+  fulfilmentStatus?: string | null | undefined;
+}): number {
+  const basePayout = resolveOrderPartnerPayoutPaise(order);
+  const reverseBonus =
+    order.fulfilmentStatus === 'return_delivered_to_seller' ||
+    order.fulfilmentStatus === 'ready_for_refund' ||
+    order.fulfilmentStatus === 'refund_completed'
+      ? 3500
+      : 0;
+  return basePayout + reverseBonus;
+}
+
 function orderReference(): string {
   const date = new Date().toISOString().slice(0, 10).replaceAll('-', '');
   return `QKY-${date}-${randomBytes(8).toString('hex').toUpperCase()}`;
@@ -52,11 +81,28 @@ async function reserveItem(
   item: Checkout['items'][number],
   actorId: string,
   session: ClientSession,
-): Promise<{ productName: string; imageUrl?: string; sellerId: string | null; unitPricePaise: number; variantAttributes: Map<string, string>; sku?: string; hsnCode?: string; gstRate?: number }> {
+): Promise<{
+  productName: string;
+  imageUrl?: string;
+  sellerId: string | null;
+  unitPricePaise: number;
+  variantAttributes: Map<string, string>;
+  colorGroupId?: string;
+  colorGroupName?: string;
+  optionValue?: string;
+  sku?: string;
+  hsnCode?: string;
+  gstRate?: number;
+  categoryId?: string;
+  subcategoryId?: string;
+  returnAllowed: boolean;
+  returnPolicyRuleVersion: string;
+}> {
   const product = await Product.findOne({
     _id: item.productId,
     isActive: true,
     isArchived: false,
+    status: { $nin: ['draft', 'inactive', 'archived'] },
     approvalStatus: 'approved',
     classificationStatus: 'classified',
     $or: [
@@ -75,10 +121,20 @@ async function reserveItem(
   if (product.variants.length > 0) {
     if (!item.variantId) throw new AppError(400, 'VARIANT_REQUIRED', 'Select an available product option.');
     const variant = product.variants.id(item.variantId);
-    if (!variant) throw new AppError(409, 'VARIANT_UNAVAILABLE', 'A selected product option is no longer available.');
+    if (!variant || variant.isAvailable === false) {
+      throw new AppError(409, 'VARIANT_UNAVAILABLE', 'A selected product option is no longer available.');
+    }
     const update = await Product.updateOne(
-      { _id: product._id, isActive: true, isArchived: false, approvalStatus: 'approved', classificationStatus: 'classified', variants: { $elemMatch: { _id: item.variantId, stock: { $gte: item.quantity } } } },
-      { $inc: { 'variants.$.stock': -item.quantity } },
+      {
+        _id: product._id,
+        isActive: true,
+        isArchived: false,
+        status: { $nin: ['draft', 'inactive', 'archived'] },
+        approvalStatus: 'approved',
+        classificationStatus: 'classified',
+        variants: { $elemMatch: { _id: item.variantId, isAvailable: { $ne: false }, stock: { $gte: item.quantity } } },
+      },
+      { $inc: { 'variants.$.stock': -item.quantity, 'variants.$.reservedStock': item.quantity } },
       { session },
     );
     if (update.modifiedCount !== 1) throw new AppError(409, 'INSUFFICIENT_STOCK', 'The selected product option has insufficient stock.');
@@ -90,16 +146,28 @@ async function reserveItem(
       actorId,
     }], { session });
     const resolvedSku = variant.sku || product.masterSku || undefined;
-    const primaryImageUrl = product.imageUrls?.[0] || undefined;
+    const primaryImageUrl = variant.imageUrls?.[0] || product.imageUrls?.[0] || undefined;
+    const vAny = variant as any;
+    const attrMap = variant.attributes instanceof Map ? variant.attributes : new Map(Object.entries(variant.attributes || {}));
+    const resolvedColorGroupId = vAny.colorGroupId || undefined;
+    const resolvedColorGroupName = vAny.colorGroupName || attrMap.get('Colour') || attrMap.get('Color') || undefined;
+    const resolvedOptionValue = vAny.optionValue || attrMap.get('Size') || attrMap.get('Unit') || attrMap.get('Weight') || attrMap.get('Volume') || undefined;
     return {
       productName: product.name,
       ...(primaryImageUrl ? { imageUrl: primaryImageUrl } : {}),
       sellerId: product.sellerId ? product.sellerId.toString() : null,
-      unitPricePaise: product.pricePaise,
+      unitPricePaise: resolveVariantPricePaise(product.pricePaise, variant.pricePaise),
       variantAttributes: variant.attributes,
+      ...(resolvedColorGroupId ? { colorGroupId: resolvedColorGroupId } : {}),
+      ...(resolvedColorGroupName ? { colorGroupName: resolvedColorGroupName } : {}),
+      ...(resolvedOptionValue ? { optionValue: resolvedOptionValue } : {}),
       ...(resolvedSku ? { sku: resolvedSku } : {}),
       hsnCode,
       gstRate,
+      categoryId: product.categoryId || product.category,
+      ...(product.subcategoryId ? { subcategoryId: product.subcategoryId } : {}),
+      returnAllowed: Boolean(product.returnAllowed),
+      returnPolicyRuleVersion: product.returnPolicyRuleVersion || 'v1.5',
     };
   }
 
@@ -126,6 +194,10 @@ async function reserveItem(
     ...(product.masterSku ? { sku: product.masterSku } : {}),
     hsnCode,
     gstRate,
+    categoryId: product.categoryId || product.category,
+    ...(product.subcategoryId ? { subcategoryId: product.subcategoryId } : {}),
+    returnAllowed: Boolean(product.returnAllowed),
+    returnPolicyRuleVersion: product.returnPolicyRuleVersion || 'v1.5',
   };
 }
 
@@ -203,10 +275,15 @@ export async function createOrder(actorId: string, input: Checkout): Promise<{ o
         }
       }
 
+      const orderCreatedAt = new Date();
+      const effectiveCommission = getEffectiveCommissionRates(settings, orderCreatedAt);
       const itemSnapshots: Array<{
         productId: string;
         sellerId?: string | null;
         variantId?: string;
+        colorGroupId?: string;
+        colorGroupName?: string;
+        optionValue?: string;
         sku?: string;
         productName: string;
         imageUrl?: string;
@@ -219,6 +296,31 @@ export async function createOrder(actorId: string, input: Checkout): Promise<{ o
         cgstPaise?: number;
         sgstPaise?: number;
         igstPaise?: number;
+        commissionCategoryKey: string;
+        commissionRatePercent: number;
+        commissionPaise: number;
+        commissionRateVersion: number;
+        commissionEffectiveFrom: Date | null;
+        policySnapshot: {
+          productId: string;
+          categoryId?: string;
+          subcategoryId?: string;
+          returnAllowed: boolean;
+          appliedRuleLevel: string;
+          ruleVersion: string;
+          returnWindowHours: number;
+          complaintWindowHours: number;
+          orderCreatedAt: Date;
+        };
+        itemStatus: 'pending_confirmation';
+        stockRestored: boolean;
+        itemStatusHistory: Array<{
+          status: 'pending_confirmation';
+          changedAt: Date;
+          actorType: 'user';
+          actorId: mongoose.Types.ObjectId;
+          note: string;
+        }>;
       }> = [];
       let subtotalPaise = 0;
       for (const item of input.items) {
@@ -232,11 +334,19 @@ export async function createOrder(actorId: string, input: Checkout): Promise<{ o
             `${reserved.productName} requires a minimum quantity of ${minQty} (₹${(minLineSubtotalPaise / 100).toFixed(0)} minimum item subtotal).`,
           );
         }
+        const commissionCategory = getCategoryCommissionDefinition(reserved.categoryId, reserved.subcategoryId);
+        if (!commissionCategory) {
+          throw new AppError(409, 'COMMISSION_RATE_NOT_CONFIGURED', 'A selected product has no configured commission category.');
+        }
+        const commissionRatePercent = effectiveCommission.rates[commissionCategory.key]!;
         subtotalPaise += lineTotalPaise;
         itemSnapshots.push({
           productId: item.productId,
           ...(reserved.sellerId ? { sellerId: reserved.sellerId } : { sellerId: null }),
           ...(item.variantId ? { variantId: item.variantId } : {}),
+          ...(reserved.colorGroupId ? { colorGroupId: reserved.colorGroupId } : {}),
+          ...(reserved.colorGroupName ? { colorGroupName: reserved.colorGroupName } : {}),
+          ...(reserved.optionValue ? { optionValue: reserved.optionValue } : {}),
           ...(reserved.sku ? { sku: reserved.sku } : {}),
           productName: reserved.productName,
           ...(reserved.imageUrl ? { imageUrl: reserved.imageUrl } : {}),
@@ -244,8 +354,35 @@ export async function createOrder(actorId: string, input: Checkout): Promise<{ o
           unitPricePaise: reserved.unitPricePaise,
           quantity: item.quantity,
           lineTotalPaise,
+          commissionCategoryKey: commissionCategory.key,
+          commissionRatePercent,
+          commissionPaise: Math.round((lineTotalPaise * commissionRatePercent) / 100),
+          commissionRateVersion: effectiveCommission.version,
+          commissionEffectiveFrom: effectiveCommission.effectiveFrom,
           ...(reserved.hsnCode ? { hsnCode: reserved.hsnCode } : {}),
           ...(reserved.gstRate != null ? { gstRate: reserved.gstRate } : {}),
+          policySnapshot: {
+            productId: item.productId,
+            ...(reserved.categoryId ? { categoryId: reserved.categoryId } : {}),
+            ...(reserved.subcategoryId ? { subcategoryId: reserved.subcategoryId } : {}),
+            returnAllowed: reserved.returnAllowed,
+            appliedRuleLevel: 'product',
+            ruleVersion: reserved.returnPolicyRuleVersion,
+            returnWindowHours: 48,
+            complaintWindowHours: 48,
+            orderCreatedAt,
+          },
+          itemStatus: 'pending_confirmation' as const,
+          stockRestored: false,
+          itemStatusHistory: [
+            {
+              status: 'pending_confirmation' as const,
+              changedAt: orderCreatedAt,
+              actorType: 'user' as const,
+              actorId: new mongoose.Types.ObjectId(actorId),
+              note: 'Awaiting Seller availability confirmation.',
+            },
+          ],
         });
       }
       if (!Number.isSafeInteger(subtotalPaise + deliveryFeePaise)) {
@@ -277,9 +414,12 @@ export async function createOrder(actorId: string, input: Checkout): Promise<{ o
         | {
             sellerId: mongoose.Types.ObjectId;
             sellerName: string;
+            ownerName?: string;
             phoneE164?: string;
             address: string;
+            locality?: string;
             city: string;
+            pincode?: string;
             latitude: number;
             longitude: number;
             hasGst?: boolean;
@@ -305,14 +445,37 @@ export async function createOrder(actorId: string, input: Checkout): Promise<{ o
             .lean()
           : sellerApp;
         const resolvedPhone = fallbackApp?.phoneE164 || sellerUser?.phoneE164;
+        const resolvedOwnerName =
+          sellerProfile?.supplierDetails?.shgLeaderName
+          || fallbackApp?.representative
+          || sellerUser?.name
+          || undefined;
+        const resolvedShopAddress = sellerProfile?.pickupAddress
+          ? [
+              sellerProfile.pickupAddress.streetAddress,
+              sellerProfile.pickupAddress.locality,
+              sellerProfile.pickupAddress.city,
+              sellerProfile.pickupAddress.state,
+              sellerProfile.pickupAddress.pincode,
+            ].filter(Boolean).join(', ')
+          : fallbackApp?.registeredAddress || `${settings.city} Local Shop, ${settings.city}, ${settings.state}`;
         sellerPickup = {
           sellerId: new mongoose.Types.ObjectId(primarySellerId),
-          sellerName: fallbackApp?.shgName || sellerUser?.name || fallbackApp?.representative || 'SHG Seller',
+          sellerName:
+            sellerProfile?.supplierDetails?.storeDisplayName
+            || sellerProfile?.supplierDetails?.shgName
+            || fallbackApp?.shgName
+            || sellerUser?.name
+            || fallbackApp?.representative
+            || 'Quicky Local Shop',
+          ...(resolvedOwnerName ? { ownerName: resolvedOwnerName } : {}),
           ...(resolvedPhone ? { phoneE164: resolvedPhone } : {}),
-          address: fallbackApp?.registeredAddress || `${settings.city} SHG Workshop, ${settings.city}, ${settings.state}`,
-          city: fallbackApp?.city || sellerUser?.assignedCity || settings.city,
-          latitude: fallbackApp?.latitude ?? sellerUser?.currentLocation?.latitude ?? 23.8388,
-          longitude: fallbackApp?.longitude ?? sellerUser?.currentLocation?.longitude ?? 79.4422,
+          address: resolvedShopAddress,
+          ...(sellerProfile?.pickupAddress?.locality ? { locality: sellerProfile.pickupAddress.locality } : {}),
+          city: sellerProfile?.pickupAddress?.city || fallbackApp?.city || sellerUser?.assignedCity || settings.city,
+          ...(sellerProfile?.pickupAddress?.pincode ? { pincode: sellerProfile.pickupAddress.pincode } : {}),
+          latitude: sellerProfile?.pickupAddress?.latitude ?? fallbackApp?.latitude ?? sellerUser?.currentLocation?.latitude ?? 23.8388,
+          longitude: sellerProfile?.pickupAddress?.longitude ?? fallbackApp?.longitude ?? sellerUser?.currentLocation?.longitude ?? 79.4422,
           hasGst: isSellerGst,
           taxType: isSellerGst ? 'GSTIN' : 'ENROLMENT_ID',
           ...(isSellerGst ? { gstin: sellerProfile?.taxDetails?.gstin || '23AAAAA0000A1Z5' } : {}),
@@ -330,26 +493,47 @@ export async function createOrder(actorId: string, input: Checkout): Promise<{ o
         )
       );
 
+      const confirmationDeadlineAt = new Date(orderCreatedAt.getTime() + 10 * 60 * 1000);
+
       const pickupStops: Array<{
         stopIndex: number;
         sellerId: mongoose.Types.ObjectId;
         sellerName: string;
+        ownerName?: string;
         phoneE164?: string;
         address: string;
+        locality?: string;
         city: string;
+        pincode?: string;
         latitude?: number;
         longitude?: number;
-        items: Array<{ productName: string; quantity: number }>;
+        items: Array<{
+          productId?: mongoose.Types.ObjectId;
+          variantId?: mongoose.Types.ObjectId;
+          sku?: string;
+          imageUrl?: string;
+          variantAttributes?: Record<string, string>;
+          productName: string;
+          quantity: number;
+        }>;
         pickedUp: boolean;
       }> = [];
 
       const subOrders: Array<{
         sellerId: mongoose.Types.ObjectId;
         sellerName: string;
+        ownerName?: string;
+        phoneE164?: string;
         shopAddress: string;
+        locality?: string;
+        city?: string;
+        pincode?: string;
+        latitude?: number;
+        longitude?: number;
         subtotalPaise: number;
         itemCount: number;
         prepStatus: 'placed';
+        confirmationDeadlineAt: Date;
       }> = [];
 
       for (let i = 0; i < uniqueSellerIds.length; i++) {
@@ -386,8 +570,21 @@ export async function createOrder(actorId: string, input: Checkout): Promise<{ o
             .lean()
           : sApp;
         const sPhone = sFallbackApp?.phoneE164 || sUser?.phoneE164;
+        const sOwnerName =
+          sSeller?.supplierDetails?.shgLeaderName
+          || sFallbackApp?.representative
+          || sUser?.name
+          || undefined;
         const sellerLineSnapshots = itemSnapshots.filter((item) => item.sellerId?.toString() === sId);
-        const sellerItems = sellerLineSnapshots.map((item) => ({ productName: item.productName, quantity: item.quantity }));
+        const sellerItems = sellerLineSnapshots.map((item) => ({
+          productId: new mongoose.Types.ObjectId(item.productId),
+          ...(item.variantId ? { variantId: new mongoose.Types.ObjectId(item.variantId) } : {}),
+          ...(item.sku ? { sku: item.sku } : {}),
+          ...(item.imageUrl ? { imageUrl: item.imageUrl } : {}),
+          ...(item.variantAttributes ? { variantAttributes: Object.fromEntries(item.variantAttributes) } : {}),
+          productName: item.productName,
+          quantity: item.quantity,
+        }));
         const sellerName = sSeller?.supplierDetails?.storeDisplayName
           || sSeller?.supplierDetails?.shgName
           || sFallbackApp?.shgName
@@ -395,28 +592,41 @@ export async function createOrder(actorId: string, input: Checkout): Promise<{ o
           || sFallbackApp?.representative
           || `Seller Hub ${i + 1}`;
         const shopAddress = sSeller?.pickupAddress
-          ? [sSeller.pickupAddress.streetAddress, sSeller.pickupAddress.locality, sSeller.pickupAddress.city, sSeller.pickupAddress.pincode].filter(Boolean).join(', ')
+          ? [sSeller.pickupAddress.streetAddress, sSeller.pickupAddress.locality, sSeller.pickupAddress.city, sSeller.pickupAddress.state, sSeller.pickupAddress.pincode].filter(Boolean).join(', ')
           : (sFallbackApp?.registeredAddress || `${settings.city} Local Shop, ${settings.city}, ${settings.state}`);
+        const shopCity = sSeller?.pickupAddress?.city || sFallbackApp?.city || sUser?.assignedCity || settings.city;
+        const shopLocality = sSeller?.pickupAddress?.locality || undefined;
+        const shopPincode = sSeller?.pickupAddress?.pincode || undefined;
+        const resolvedLat = sSeller?.pickupAddress?.latitude ?? sFallbackApp?.latitude ?? sUser?.currentLocation?.latitude;
+        const resolvedLng = sSeller?.pickupAddress?.longitude ?? sFallbackApp?.longitude ?? sUser?.currentLocation?.longitude;
 
         subOrders.push({
           sellerId: sObjId,
           sellerName,
+          ...(sOwnerName ? { ownerName: sOwnerName } : {}),
+          ...(sPhone ? { phoneE164: sPhone } : {}),
           shopAddress,
+          ...(shopLocality ? { locality: shopLocality } : {}),
+          city: shopCity,
+          ...(shopPincode ? { pincode: shopPincode } : {}),
+          ...(typeof resolvedLat === 'number' ? { latitude: resolvedLat } : {}),
+          ...(typeof resolvedLng === 'number' ? { longitude: resolvedLng } : {}),
           subtotalPaise: sellerLineSnapshots.reduce((sum, line) => sum + line.lineTotalPaise, 0),
           itemCount: sellerLineSnapshots.reduce((sum, line) => sum + line.quantity, 0),
           prepStatus: 'placed',
+          confirmationDeadlineAt,
         });
-
-        const resolvedLat = sSeller?.pickupAddress?.latitude ?? sFallbackApp?.latitude ?? sUser?.currentLocation?.latitude;
-        const resolvedLng = sSeller?.pickupAddress?.longitude ?? sFallbackApp?.longitude ?? sUser?.currentLocation?.longitude;
 
         pickupStops.push({
           stopIndex: i + 1,
           sellerId: sObjId,
           sellerName,
+          ...(sOwnerName ? { ownerName: sOwnerName } : {}),
           ...(sPhone ? { phoneE164: sPhone } : {}),
           address: shopAddress,
-          city: sSeller?.pickupAddress?.city || sFallbackApp?.city || sUser?.assignedCity || settings.city,
+          ...(shopLocality ? { locality: shopLocality } : {}),
+          city: shopCity,
+          ...(shopPincode ? { pincode: shopPincode } : {}),
           ...(typeof resolvedLat === 'number' ? { latitude: resolvedLat } : {}),
           ...(typeof resolvedLng === 'number' ? { longitude: resolvedLng } : {}),
           items: sellerItems,
@@ -536,6 +746,8 @@ export async function createOrder(actorId: string, input: Checkout): Promise<{ o
         fulfilmentMethod: input.fulfilmentMethod,
         items: itemSnapshots,
         subtotalPaise,
+        originalSubtotalPaise: subtotalPaise,
+        rejectedItemsSubtotalPaise: 0,
         deliveryFeePaise,
         deliveryDistanceKm,
         deliveryPartnerPayoutPaise,
@@ -557,6 +769,8 @@ export async function createOrder(actorId: string, input: Checkout): Promise<{ o
           },
         } : {}),
         totalPaise: subtotalPaise + deliveryFeePaise,
+        originalTotalPaise: subtotalPaise + deliveryFeePaise,
+        confirmationDeadlineAt,
         ...(settings.stockReservationHours
           ? { reservationExpiresAt: new Date(Date.now() + settings.stockReservationHours * 60 * 60 * 1000) }
           : {}),

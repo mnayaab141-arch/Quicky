@@ -28,6 +28,7 @@ interface QuickyCartPageProps {
   onSetQuantity: (key: string, quantity: number) => void;
   onRemove: (key: string) => void;
   onClear: () => void;
+  onSyncServerCart?: (cart: HydratedCart) => void;
 }
 
 export function QuickyCartPage({
@@ -35,6 +36,7 @@ export function QuickyCartPage({
   onSetQuantity,
   onRemove,
   onClear,
+  onSyncServerCart,
 }: QuickyCartPageProps) {
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -51,6 +53,7 @@ export function QuickyCartPage({
     try {
       const data = await api.getCart();
       setServerCart(data);
+      onSyncServerCart?.(data);
     } catch (err) {
       setError(displayQuickyError(err));
     } finally {
@@ -68,21 +71,18 @@ export function QuickyCartPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id]);
 
-  // Build unified display lines (server-hydrated when signed in and non-empty, else local cart)
-  const useServerLines = Boolean(user && serverCart && (serverCart.items.length > 0 || lines.length === 0));
+  // Signed-in users always use their own server cart (never fall back to another user's local cart)
+  const useServerLines = Boolean(user && serverCart);
 
   const displayLines: HydratedCartLine[] = useMemo(() => {
     if (useServerLines && serverCart) return serverCart.items;
     return lines.map((line) => {
-      const unit = line.product.pricePaise;
+      const variant = line.product.variants?.find((item) => item._id === line.variantId);
+      const unit = variant?.pricePaise ?? line.product.pricePaise;
       const total = unit * line.quantity;
-      const minQty = Math.max(
-        1,
-        line.product.minOrderQuantity ?? 1,
-        unit > 0 && unit < 3000 ? Math.ceil(3000 / unit) : 1,
-      );
+      const minQty = unit > 0 && unit < 3000 ? Math.ceil(3000 / unit) : 1;
       const isShopOpen = line.product.isShopOpen !== false;
-      const stock = line.product.stock ?? 0;
+      const stock = variant?.stock ?? line.product.stock ?? 0;
       const isOutOfStock = stock <= 0 || stock < line.quantity;
       let blockerReason: string | null = null;
       if (!isShopOpen) blockerReason = `${line.product.shopName || 'Shop'} is currently closed.`;
@@ -92,11 +92,13 @@ export function QuickyCartPage({
       return {
         productId: getProductId(line.product),
         variantId: line.variantId ?? null,
+        variantSku: variant?.sku ?? null,
+        variantAttributes: variant?.attributes ?? {},
         sellerId: line.product.sellerId ?? null,
         shopName: line.product.shopName || line.product.sellerName || 'Local Quicky Shop',
         productName: line.product.name,
         slug: line.product.slug,
-        imageUrl: line.product.imageUrls?.[0] ?? null,
+        imageUrl: variant?.imageUrls?.[0] ?? line.product.imageUrls?.[0] ?? null,
         quantity: line.quantity,
         addedUnitPricePaise: unit,
         currentUnitPricePaise: unit,
@@ -163,9 +165,8 @@ export function QuickyCartPage({
           quantity: safeQty,
         });
         setServerCart(updated);
-      }
-      // Also mirror in local cart state if present
-      if (lines.some((l) => cartLineKey(l) === key)) {
+        onSyncServerCart?.(updated);
+      } else if (lines.some((l) => cartLineKey(l) === key)) {
         onSetQuantity(key, safeQty);
       }
     } catch (err) {
@@ -183,8 +184,10 @@ export function QuickyCartPage({
       if (user) {
         const updated = await api.removeCartItem(line.productId, line.variantId ?? undefined);
         setServerCart(updated);
+        onSyncServerCart?.(updated);
+      } else {
+        onRemove(key);
       }
-      onRemove(key);
     } catch (err) {
       setError(displayQuickyError(err));
     } finally {
@@ -198,6 +201,7 @@ export function QuickyCartPage({
     try {
       const updated = await api.acknowledgeCartPrices();
       setServerCart(updated);
+      onSyncServerCart?.(updated);
     } catch (err) {
       setError(displayQuickyError(err));
     } finally {
@@ -212,8 +216,10 @@ export function QuickyCartPage({
       if (user) {
         const updated = await api.clearCart();
         setServerCart(updated);
+        onSyncServerCart?.(updated);
+      } else {
+        onClear();
       }
-      onClear();
     } catch (err) {
       setError(displayQuickyError(err));
     } finally {
@@ -393,6 +399,14 @@ export function QuickyCartPage({
                           </div>
 
                           <div style={{ fontSize: '0.8rem', color: 'var(--q-text-muted)', display: 'flex', flexWrap: 'wrap', gap: '0.6rem' }}>
+                            {Object.entries(item.variantAttributes || {}).length > 0 && (
+                              <span>
+                                {Object.entries(item.variantAttributes || {})
+                                  .filter(([key]) => !['SellingPrice', 'MRP'].includes(key))
+                                  .map(([key, value]) => `${key}: ${value}`)
+                                  .join(' · ')}
+                              </span>
+                            )}
                             <span>Unit: {formatINR(item.currentUnitPricePaise)}</span>
                             {item.priceIncreased && (
                               <span style={{ color: 'var(--q-pending)', fontWeight: 700 }}>

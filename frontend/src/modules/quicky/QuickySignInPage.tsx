@@ -1,13 +1,14 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { AlertCircle, CheckCircle2, Mail, Phone, RefreshCw } from 'lucide-react';
-import { api } from '../../api';
+import { api, setAccessToken } from '../../api';
 import { useAuth } from '../../AuthContext';
 import type { Product, User } from '../../types';
 import { QuickyLogo } from './QuickyLogo';
 import {
   displayQuickyError,
   getProductId,
+  hasActiveDeliveryPortalAccess,
   isCustomerProfileComplete,
   normalizePhoneE164,
   workspacePathForRole,
@@ -34,7 +35,7 @@ interface QuickySignInPageProps {
   onAddToCart?: (product: Product, quantity: number, variantId?: string) => void;
 }
 
-export function QuickySignInPage({ theme, cartLines, onAddToCart }: QuickySignInPageProps) {
+export function QuickySignInPage({ theme }: QuickySignInPageProps) {
   const { user, setSession, reloadUser } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
@@ -71,35 +72,27 @@ export function QuickySignInPage({ theme, cartLines, onAddToCart }: QuickySignIn
   };
 
   const finishSignIn = async (signedInUser: User, token: string, isNewUser = false) => {
-    setSession(signedInUser, token);
+    setAccessToken(token);
 
-    // Preserve guest cart items and any pending Add to Cart item selected before sign-in
-    if (signedInUser.role === 'customer') {
-      const mergedItems: Array<{ productId: string; variantId?: string; quantity: number }> = cartLines
-        .map((line) => ({
-          productId: getProductId(line.product),
-          ...(line.variantId ? { variantId: line.variantId } : {}),
-          quantity: line.quantity,
-        }))
-        .filter((item) => Boolean(item.productId));
-
-      if (state?.pendingCartItem) {
-        const { product, quantity, variantId } = state.pendingCartItem;
-        onAddToCart?.(product, quantity, variantId);
-        const pendingId = getProductId(product);
-        if (pendingId) {
-          mergedItems.push({
+    // Persist any pending Add-to-Cart item once before setSession triggers App's server-cart sync
+    const signedInAsCustomer =
+      signedInUser.role === 'customer' ||
+      (signedInUser.role === 'delivery_partner' && !hasActiveDeliveryPortalAccess(signedInUser));
+    if (signedInAsCustomer && state?.pendingCartItem) {
+      const { product, quantity, variantId } = state.pendingCartItem;
+      const pendingId = getProductId(product);
+      if (pendingId) {
+        await api
+          .addCartItem({
             productId: pendingId,
             ...(variantId ? { variantId } : {}),
             quantity,
-          });
-        }
-      }
-
-      if (mergedItems.length > 0) {
-        void api.mergeCart(mergedItems).catch(() => {});
+          })
+          .catch(() => {});
       }
     }
+
+    setSession(signedInUser, token);
 
     let freshUser = signedInUser;
     try {
@@ -110,17 +103,21 @@ export function QuickySignInPage({ theme, cartLines, onAddToCart }: QuickySignIn
       // Keep verified session payload if /me is transiently slow
     }
 
-    const roleWorkspace = workspacePathForRole(freshUser.role);
+    const treatAsCustomer =
+      freshUser.role === 'customer' ||
+      (freshUser.role === 'delivery_partner' && !hasActiveDeliveryPortalAccess(freshUser));
+    const roleWorkspace = workspacePathForRole(freshUser.role, freshUser);
     const fromPath = state?.from;
+    const safeFromPath = treatAsCustomer && fromPath?.startsWith('/delivery-partner') ? '/' : fromPath;
     const destination =
-      freshUser.role === 'customer'
-        ? (fromPath || '/')
+      treatAsCustomer
+        ? (safeFromPath || '/')
         : (fromPath && fromPath.startsWith(roleWorkspace) ? fromPath : roleWorkspace);
     const profileIncomplete = !isCustomerProfileComplete(freshUser);
     const needsCheckoutProfile = (destination === '/checkout' || state?.intent === 'buy_now') && profileIncomplete;
 
     // Show Profile Details form ONLY when mandatory profile details are empty/incomplete
-    if (freshUser.role === 'customer' && profileIncomplete && (isNewUser || needsCheckoutProfile)) {
+    if (treatAsCustomer && profileIncomplete && (isNewUser || needsCheckoutProfile)) {
       navigate('/complete-profile', {
         replace: true,
         state: {
@@ -216,7 +213,7 @@ export function QuickySignInPage({ theme, cartLines, onAddToCart }: QuickySignIn
             Signed in as <strong>{user.name || user.phone || user.phoneE164 || user.email}</strong>.
           </p>
           <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', justifyContent: 'center' }}>
-            <Link to={workspacePathForRole(user.role)} className="q-btn q-btn-primary">
+            <Link to={workspacePathForRole(user.role, user)} className="q-btn q-btn-primary">
               Continue to Account
             </Link>
             <Link to="/shop" className="q-btn q-btn-secondary">

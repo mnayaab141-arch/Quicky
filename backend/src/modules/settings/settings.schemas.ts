@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { validateSlabsStructure } from '../orders/deliveryPricing.service.js';
+import { CONFIRMED_CATEGORY_COMMISSIONS } from '../catalog/commissionRates.js';
 
 const policyKeySchema = z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,79}$/, 'Use letters, numbers, underscores, or hyphens for policy keys.');
 
@@ -55,6 +56,26 @@ export const deliveryPricingConfigSchema = z.object({
     }
   }
 });
+
+const commissionRatesSchema = z.record(z.string(), z.number().min(0).max(50))
+  .superRefine((rates, context) => {
+    const expectedKeys = new Set(CONFIRMED_CATEGORY_COMMISSIONS.map((category) => category.key));
+    for (const key of expectedKeys) {
+      if (!(key in rates)) {
+        context.addIssue({ code: 'custom', path: [key], message: 'A rate is required for every commission category.' });
+      }
+    }
+    for (const key of Object.keys(rates)) {
+      if (!expectedKeys.has(key)) {
+        context.addIssue({ code: 'custom', path: [key], message: 'Unknown commission category.' });
+      }
+    }
+  });
+
+export const commissionRatesUpdateSchema = z.object({
+  rates: commissionRatesSchema,
+  effectiveFrom: z.iso.datetime({ offset: true }),
+}).strict();
 
 export const settingsUpdateSchema = z.object({
   businessName: z.string().trim().min(1).max(120),

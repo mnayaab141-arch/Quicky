@@ -1,7 +1,7 @@
 /**
- * Standardized SKU & EAN-13 Barcode Generator for eSakhi Marketplace
+ * Standardized SKU & EAN-13 Barcode Generator for Quicky Marketplace
  * Format:
- * - Master SKU: ESK-<CAT_CODE>-<SHG_CODE>-<ITEM_CODE>-<HASH>
+ * - Master SKU: QKY-<CAT_CODE>-<BRAND_CODE>-<ITEM_CODE>-<HASH>
  * - Variant SKU: <MASTER_SKU>-<VARIANT_CODE>
  * - Barcode: GS1 India 890 prefix + 9 digits + Luhn/EAN-13 check digit
  */
@@ -17,6 +17,11 @@ const CATEGORY_SKU_PREFIX: Record<string, string> = {
   'personal-care': 'PRC',
   'personal_care_cosmetics': 'PCC',
   'electronics_mobile_accessories': 'ELC',
+  'electronics-mobile-accessories': 'ELC',
+  'footwear': 'FTW',
+  'books-stationery': 'BKS',
+  'sports-fitness': 'SPT',
+  'hardware-tools': 'HWT',
   'kids-toys-accessories': 'KID',
   'art-crafts': 'ART',
 };
@@ -50,7 +55,7 @@ export function generateMasterSku(params: {
     CATEGORY_SKU_PREFIX[catKey] ||
     cleanAlphaNum(catKey, 3, 'GEN');
 
-  const brandCode = cleanAlphaNum(params.brandOrShg || 'SHG', 3, 'SHG');
+  const brandCode = cleanAlphaNum(params.brandOrShg || 'QKY', 3, 'QKY');
 
   // Extract meaningful consonant/word prefix from product name
   const words = (params.productName || 'ITEM')
@@ -65,13 +70,13 @@ export function generateMasterSku(params: {
   } else if (words.length === 1) {
     itemCode = words[0]!.slice(0, 6);
   } else {
-    itemCode = 'CRAFT';
+    itemCode = 'ITEM';
   }
 
   const hashSeed = `${catCode}-${brandCode}-${params.productName}-${params.sellerId || ''}`;
   const numSuffix = deterministicShortHash(hashSeed);
 
-  return `ESK-${catCode}-${brandCode}-${itemCode}-${numSuffix}`;
+  return `QKY-${catCode}-${brandCode}-${itemCode}-${numSuffix}`;
 }
 
 export function generateVariantSku(
@@ -79,41 +84,43 @@ export function generateVariantSku(
   variantLabel: string | Record<string, string> | Map<string, string> | undefined,
   index = 0,
 ): string {
-  const base = (masterSku || 'ESK-ITEM').trim().toUpperCase();
-  let labelStr = '';
+  const base = (masterSku || 'QKY-ITEM').trim().toUpperCase();
+  let values: string[] = [];
 
   if (typeof variantLabel === 'string') {
-    labelStr = variantLabel;
+    values = [variantLabel];
   } else if (variantLabel instanceof Map) {
-    const firstVal = Array.from(variantLabel.entries()).find(
-      ([k]) => !['sellingprice', 'mrp'].includes(k.toLowerCase()),
-    )?.[1];
-    labelStr = firstVal || `V${index + 1}`;
+    values = Array.from(variantLabel.entries())
+      .filter(([k, v]) => !['sellingprice', 'mrp'].includes(k.toLowerCase()) && Boolean(v?.trim()))
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([, v]) => v);
   } else if (variantLabel && typeof variantLabel === 'object') {
-    const firstVal = Object.entries(variantLabel).find(
-      ([k]) => !['sellingprice', 'mrp'].includes(k.toLowerCase()),
-    )?.[1];
-    labelStr = firstVal || `V${index + 1}`;
+    values = Object.entries(variantLabel)
+      .filter(([k, v]) => !['sellingprice', 'mrp'].includes(k.toLowerCase()) && Boolean(v?.trim()))
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([, v]) => v);
   }
 
-  // Convert e.g. "2.4 (Medium)" -> "24M", "250g" -> "250G", "Pack of 6" -> "PK6", "Free Size" -> "FREE"
-  const upper = labelStr.trim().toUpperCase();
-  let code = '';
-  if (upper.includes('FREE')) {
-    code = 'FREE';
-  } else if (/^PACK OF (\d+)/i.test(upper)) {
-    const m = upper.match(/^PACK OF (\d+)/i);
-    code = `PK${m?.[1] || index + 1}`;
-  } else if (/^SINGLE/i.test(upper)) {
-    code = '1PC';
-  } else if (/^(\d+)\.(\d+)/.test(upper)) {
-    const m = upper.match(/^(\d+)\.(\d+)/);
-    code = `B${m?.[1]}${m?.[2]}`;
-  } else {
-    code = cleanAlphaNum(upper, 6, `V${index + 1}`);
+  if (!values.length) {
+    return `${base}-V${index + 1}`;
   }
 
-  return `${base}-${code}`;
+  const parts = values.slice(0, 4).map((raw, idx) => {
+    const upper = raw.trim().toUpperCase();
+    if (upper.includes('FREE')) return 'FREE';
+    if (/^PACK OF (\d+)/i.test(upper)) {
+      const m = upper.match(/^PACK OF (\d+)/i);
+      return `PK${m?.[1] || idx + 1}`;
+    }
+    if (/^SINGLE/i.test(upper)) return '1PC';
+    if (/^(\d+)\.(\d+)/.test(upper)) {
+      const m = upper.match(/^(\d+)\.(\d+)/);
+      return `B${m?.[1]}${m?.[2]}`;
+    }
+    return cleanAlphaNum(upper, 6, `V${index + 1}`);
+  });
+
+  return `${base}-${parts.join('-')}`.slice(0, 80);
 }
 
 export function generateIndianBarcode(seed: string): string {

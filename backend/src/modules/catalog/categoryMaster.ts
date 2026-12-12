@@ -71,6 +71,56 @@ export const categoryMaster = [
       { subcategoryId: 'kids-accessories', subcategoryName: 'Kids Accessories' },
     ],
   },
+  {
+    categoryId: 'electronics-mobile-accessories',
+    categoryName: 'Electronics & Mobile Accessories',
+    icon: 'electronics',
+    subcategories: [
+      { subcategoryId: 'smartphones-tablets', subcategoryName: 'Smartphones & Tablets' },
+      { subcategoryId: 'mobile-accessories', subcategoryName: 'Chargers, Cables & Cases' },
+      { subcategoryId: 'audio-wearables', subcategoryName: 'Headphones, Speakers & Wearables' },
+      { subcategoryId: 'computers-peripherals', subcategoryName: 'Computers & Peripherals' },
+      { subcategoryId: 'home-appliances', subcategoryName: 'Small Home Appliances' },
+    ],
+  },
+  {
+    categoryId: 'footwear',
+    categoryName: 'Footwear',
+    icon: 'footwear',
+    subcategories: [
+      { subcategoryId: 'mens-footwear', subcategoryName: "Men's Footwear" },
+      { subcategoryId: 'womens-footwear', subcategoryName: "Women's Footwear" },
+      { subcategoryId: 'kids-footwear', subcategoryName: "Kids' Footwear" },
+    ],
+  },
+  {
+    categoryId: 'books-stationery',
+    categoryName: 'Books & Stationery',
+    icon: 'books',
+    subcategories: [
+      { subcategoryId: 'notebooks-stationery', subcategoryName: 'Notebooks, Pens & Art Supplies' },
+      { subcategoryId: 'books-education', subcategoryName: 'Books & Educational Material' },
+      { subcategoryId: 'office-supplies', subcategoryName: 'Office & School Supplies' },
+    ],
+  },
+  {
+    categoryId: 'sports-fitness',
+    categoryName: 'Sports & Fitness',
+    icon: 'sports',
+    subcategories: [
+      { subcategoryId: 'fitness-equipment', subcategoryName: 'Fitness & Gym Equipment' },
+      { subcategoryId: 'sports-gear', subcategoryName: 'Cricket, Badminton & Sports Gear' },
+    ],
+  },
+  {
+    categoryId: 'hardware-tools',
+    categoryName: 'Hardware & Tools',
+    icon: 'tools',
+    subcategories: [
+      { subcategoryId: 'hand-power-tools', subcategoryName: 'Hand & Power Tools' },
+      { subcategoryId: 'electrical-plumbing', subcategoryName: 'Electrical, Bulbs & Plumbing' },
+    ],
+  },
 ] as const;
 
 export type CategoryId = (typeof categoryMaster)[number]['categoryId'];
@@ -130,6 +180,98 @@ export function getCategorySelection(categoryId: string, subcategoryId: string, 
     subcategoryId: subcategory.subcategoryId,
     subcategoryName: subcategory.subcategoryName,
     productType: productType.trim(),
+    isFoodProduct: category.categoryId === 'food-items',
+  };
+}
+
+const CATEGORY_FRIENDLY_ALIASES: Record<string, string> = {
+  clothing: 'womens-apparel-accessories',
+  apparel: 'womens-apparel-accessories',
+  fashion: 'womens-apparel-accessories',
+  'womens clothing': 'womens-apparel-accessories',
+  'women clothing': 'womens-apparel-accessories',
+  'womens apparel': 'womens-apparel-accessories',
+  'women apparel': 'womens-apparel-accessories',
+  'ladies clothing': 'womens-apparel-accessories',
+  'mens clothing': 'mens-apparel-accessories',
+  'men clothing': 'mens-apparel-accessories',
+  'mens apparel': 'mens-apparel-accessories',
+  'men apparel': 'mens-apparel-accessories',
+  'mens wear': 'mens-apparel-accessories',
+  'womens wear': 'womens-apparel-accessories',
+  shoes: 'footwear',
+  sandals: 'footwear',
+  boots: 'footwear',
+  grocery: 'food-items',
+  groceries: 'food-items',
+  food: 'food-items',
+  electronics: 'electronics-mobile-accessories',
+  mobiles: 'electronics-mobile-accessories',
+  beauty: 'personal-care',
+  cosmetics: 'personal-care',
+  home: 'home-and-living',
+  kitchen: 'home-and-living',
+  toys: 'kids-toys-accessories',
+  kids: 'kids-toys-accessories',
+  books: 'books-stationery',
+  stationery: 'books-stationery',
+  sports: 'sports-fitness',
+  fitness: 'sports-fitness',
+  hardware: 'hardware-tools',
+  tools: 'hardware-tools',
+};
+
+export function resolveCategoryByInput(
+  categoryInput: string,
+  subcategoryInput?: string,
+  productType?: string,
+): CategorySelection | null {
+  const normCat = normalize(categoryInput);
+  if (!normCat) return null;
+  const normSub = normalize(subcategoryInput ?? '');
+
+  // Disambiguate generic "Clothing" / "Apparel" using subcategory hint if men's
+  let aliasedCatId = CATEGORY_FRIENDLY_ALIASES[normCat];
+  if (aliasedCatId === 'womens-apparel-accessories' && /\b(men|mens|boys|gents)\b/.test(normSub)) {
+    aliasedCatId = 'mens-apparel-accessories';
+  }
+
+  const category = categoryMaster.find(
+    (entry) =>
+      entry.categoryId.toLowerCase() === categoryInput.trim().toLowerCase() ||
+      normalize(entry.categoryId) === normCat ||
+      normalize(entry.categoryName) === normCat ||
+      (aliasedCatId && entry.categoryId === aliasedCatId),
+  );
+  if (!category) return null;
+
+  const trimmedSub = (subcategoryInput ?? '').trim();
+  const matchedSub = trimmedSub
+    ? category.subcategories.find(
+        (sub) =>
+          sub.subcategoryId.toLowerCase() === trimmedSub.toLowerCase() ||
+          normalize(sub.subcategoryId) === normSub ||
+          normalize(sub.subcategoryName) === normSub ||
+          normalize(sub.subcategoryName).includes(normSub) ||
+          normSub.includes(normalize(sub.subcategoryId)),
+      )
+    : category.subcategories[0];
+
+  // If seller provided a friendly subcategory name like "T-Shirts", "Kurtis", or "Jeans" under a valid category,
+  // fall back to the primary matching subcategory (e.g. Sarees & Clothing or Men's Clothing) instead of failing the row.
+  const subcategory =
+    matchedSub ??
+    (category.categoryId === 'womens-apparel-accessories'
+      ? category.subcategories.find((s) => s.subcategoryId === 'sarees-clothing') ?? category.subcategories[0]
+      : category.subcategories[0]);
+  if (!subcategory) return null;
+
+  return {
+    categoryId: category.categoryId,
+    categoryName: category.categoryName,
+    subcategoryId: subcategory.subcategoryId,
+    subcategoryName: subcategory.subcategoryName,
+    productType: (productType || subcategory.subcategoryName).trim(),
     isFoodProduct: category.categoryId === 'food-items',
   };
 }

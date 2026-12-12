@@ -1,10 +1,27 @@
 import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  AlertCircle,
+  Camera,
+  CheckCircle2,
+  Clock,
+  Info,
+  Landmark,
+  MapPin,
+  Package,
+  RotateCcw,
+  Store,
+  Truck,
+  Upload,
+  X,
+} from 'lucide-react';
 import { api, resolveProductImageUrl } from './api';
 import type {
   CityAdminDeliveryPartner,
   CityAdminOrder,
   CustomerBankAccount,
   Order,
+  OrderReturnRequest,
   PartnerSettlementsResponse,
   ReturnFaultAttribution,
   ReturnReasonCode,
@@ -39,18 +56,86 @@ const DEFAULT_SELLER_5_ANGLES = [
 
 const REVERSE_TIMELINE_STEPS = [
   { key: 'return_requested', label: 'Return Requested' },
-  { key: 'return_accepted', label: 'Return Accepted' },
-  { key: 'return_partner_assigned', label: 'Agent Assigned' },
-  { key: 'return_picked_up', label: 'Item Picked Up from your location' },
-  { key: 'return_delivered_to_seller', label: 'Returned to Seller' },
-  { key: 'ready_for_refund', label: 'Ready for Refund' },
-  { key: 'refund_completed', label: 'Refund Completed' },
+  { key: 'under_city_admin_review', label: 'Under City Admin Review' },
+  { key: 'return_accepted', label: 'Approved' },
+  { key: 'return_partner_assigned', label: 'Return Pickup Assigned' },
+  { key: 'return_picked_up', label: 'Return Picked Up' },
+  { key: 'return_delivered_to_seller', label: 'Delivered to Seller' },
+  { key: 'seller_received', label: 'Seller Received' },
+  { key: 'city_admin_final_verification', label: 'City Admin Final Verification' },
+  { key: 'ready_for_refund', label: 'Refund Approved' },
+  { key: 'refund_completed', label: 'Refund Processed by Super Admin' },
 ] as const;
 
-function getReverseStepIndex(status: string): number {
-  const idx = REVERSE_TIMELINE_STEPS.findIndex((s) => s.key === status);
-  return idx;
+function getReturnRequestStepIndex(rr: OrderReturnRequest): number {
+  const st = rr.status;
+  if (st === 'requested') return 1; // Return Requested done, currently Under City Admin Review
+  if (st === 'accepted') return 2;
+  if (st === 'partner_assigned') return 3;
+  if (st === 'picked_up') return 4;
+  if (st === 'seller_refused') return 5;
+  if (st === 'delivered_to_seller') {
+    return rr.sellerReceiptConfirmed ? 7 : 5;
+  }
+  if (st === 'ready_for_refund') return 8;
+  if (st === 'refund_completed') return 9;
+  return -1;
 }
+
+const INTERNAL_VARIANT_ATTR_KEYS = new Set(['sellingprice', 'mrp', 'baseprice']);
+
+function getReturnRequestsList(order: { returnRequests?: OrderReturnRequest[]; returnRequest?: OrderReturnRequest }): OrderReturnRequest[] {
+  if (Array.isArray(order.returnRequests) && order.returnRequests.length > 0) {
+    return order.returnRequests;
+  }
+  if (order.returnRequest?.status) {
+    return [order.returnRequest];
+  }
+  return [];
+}
+
+function formatVariantSummary(attrs?: Record<string, string>): string {
+  if (!attrs) return '';
+  return Object.entries(attrs)
+    .filter(([k, v]) => Boolean(v) && !INTERNAL_VARIANT_ATTR_KEYS.has(k.toLowerCase()))
+    .map(([k, v]) => `${k}: ${v}`)
+    .join(' · ');
+}
+
+const RETURN_UI_COPY = {
+  en: {
+    returnProduct: 'Return Product',
+    selectProductHeading: 'Select a Product from This Order',
+    selectProductSub: 'Each product has its own return eligibility and creates a separate Return Request. Full purchased quantity must be returned together.',
+    returnAvailable: 'Return Available',
+    returnNotAvailable: 'Return Not Available',
+    selectProductToReturn: 'Select Product to Return',
+    reportProblem: 'Report a Problem',
+    alreadyRequested: 'Already Requested',
+    returnSubmitted: 'Return Request Submitted',
+    returnOffNote: 'Ordinary returns are not available for this product. You can still report a wrong, damaged, defective, expired, missing-quantity, or materially different item.',
+    fullQtyNote: 'Full purchased quantity required',
+    backToProducts: 'Choose Another Product',
+    returnHistoryHeading: 'Return Requests & Refund History',
+    windowClosed: 'Return Window Closed',
+  },
+  hi: {
+    returnProduct: 'उत्पाद वापस करें',
+    selectProductHeading: 'इस ऑर्डर से उत्पाद चुनें',
+    selectProductSub: 'प्रत्येक उत्पाद की अपनी रिटर्न पात्रता है और अलग रिटर्न अनुरोध बनता है। खरीदी गई पूरी मात्रा एक साथ वापस करनी होगी।',
+    returnAvailable: 'रिटर्न उपलब्ध',
+    returnNotAvailable: 'रिटर्न उपलब्ध नहीं',
+    selectProductToReturn: 'रिटर्न के लिए उत्पाद चुनें',
+    reportProblem: 'समस्या रिपोर्ट करें',
+    alreadyRequested: 'पहले से अनुरोधित',
+    returnSubmitted: 'रिटर्न अनुरोध सबमिट किया गया',
+    returnOffNote: 'इस उत्पाद के लिए सामान्य रिटर्न उपलब्ध नहीं है। यदि उत्पाद गलत, क्षतिग्रस्त, खराब, एक्सपायर्ड, कम मात्रा या विवरण से अलग है तो आप समस्या रिपोर्ट कर सकते हैं।',
+    fullQtyNote: 'खरीदी गई पूरी मात्रा आवश्यक है',
+    backToProducts: 'दूसरा उत्पाद चुनें',
+    returnHistoryHeading: 'रिटर्न अनुरोध और रिफंड इतिहास',
+    windowClosed: 'रिटर्न समय समाप्त',
+  },
+} as const;
 
 /* ============================================================================
  * 1. CUSTOMER RETURN, BANK ACCOUNT LINKER & PRE-DISPATCH DIRECT CANCEL PANEL
@@ -58,8 +143,11 @@ function getReverseStepIndex(status: string): number {
 
 export const CustomerReturnAndCancelPanel: React.FC<{
   order: Order;
+  lang?: 'en' | 'hi';
+  openPickerSignal?: number;
   onOrderUpdated: (updated: Order) => void;
-}> = ({ order, onOrderUpdated }) => {
+}> = ({ order, lang = 'en', openPickerSignal = 0, onOrderUpdated }) => {
+  const copy = RETURN_UI_COPY[lang] || RETURN_UI_COPY.en;
   const [bankAccount, setBankAccount] = useState<CustomerBankAccount | null>(null);
   const [customerPhone, setCustomerPhone] = useState(order.customerPhoneE164 || '');
   const [refundDetailsComplete, setRefundDetailsComplete] = useState(false);
@@ -77,17 +165,23 @@ export const CustomerReturnAndCancelPanel: React.FC<{
   });
   const [savingBank, setSavingBank] = useState(false);
 
-
-  const [showReturnModal, setShowReturnModal] = useState(false);
+  const [showProductPicker, setShowProductPicker] = useState(false);
+  const [selectedItemIdx, setSelectedItemIdx] = useState<number | null>(null);
+  const [selectedRequestMode, setSelectedRequestMode] = useState<'return' | 'complaint'>('return');
   const [reasonCode, setReasonCode] = useState<ReturnReasonCode>('damaged');
   const [reasonText, setReasonText] = useState('');
-  const [boxImages, setBoxImages] = useState<string[]>(SAMPLE_BOX_IMAGES);
-  const [faultImages, setFaultImages] = useState<string[]>(SAMPLE_FAULT_IMAGES);
+  const [boxImages, setBoxImages] = useState<string[]>([]);
+  const [faultImages, setFaultImages] = useState<string[]>([]);
   const [submittingReturn, setSubmittingReturn] = useState(false);
+  const [cancellingReturnId, setCancellingReturnId] = useState<string | null>(null);
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
   const [cancellingOrder, setCancellingOrder] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const selectedOrderItem = selectedItemIdx !== null ? order.items[selectedItemIdx] : undefined;
+  const selectedItemReturnAllowed = Boolean(selectedOrderItem?.policySnapshot?.returnAllowed);
+  const allReturnRequests = getReturnRequestsList(order);
 
   const anySellerReady = (order.subOrders || []).some(
     (sub) => sub.prepStatus === 'ready_for_pickup' || sub.prepStatus === 'picked_up',
@@ -105,17 +199,35 @@ export const CustomerReturnAndCancelPanel: React.FC<{
       'picked_up',
       'out_for_delivery',
     ].includes(order.fulfilmentStatus);
-  const isDelivered = order.fulfilmentStatus === 'delivered' || order.fulfilmentStatus === 'completed';
-  const isReturnLifecycle = [
-    'return_requested',
-    'return_rejected',
-    'return_accepted',
-    'return_partner_assigned',
-    'return_picked_up',
-    'return_delivered_to_seller',
-    'ready_for_refund',
-    'refund_completed',
-  ].includes(order.fulfilmentStatus);
+
+  const deliveredEntry = [...(order.statusHistory ?? [])]
+    .reverse()
+    .find((e) => e.status === 'delivered' || e.status === 'completed');
+  const isReturnLifecycle =
+    allReturnRequests.length > 0 ||
+    [
+      'return_requested',
+      'return_rejected',
+      'return_accepted',
+      'return_partner_assigned',
+      'return_picked_up',
+      'return_delivered_to_seller',
+      'return_seller_refused',
+      'ready_for_refund',
+      'refund_completed',
+    ].includes(order.fulfilmentStatus);
+  const isDelivered =
+    order.fulfilmentStatus === 'delivered' ||
+    order.fulfilmentStatus === 'completed' ||
+    Boolean(deliveredEntry) ||
+    isReturnLifecycle;
+
+  useEffect(() => {
+    if (openPickerSignal > 0 && isDelivered) {
+      setShowProductPicker(true);
+      setSelectedItemIdx(null);
+    }
+  }, [openPickerSignal, isDelivered]);
 
   useEffect(() => {
     if (!isDelivered && !isReturnLifecycle) return;
@@ -151,16 +263,93 @@ export const CustomerReturnAndCancelPanel: React.FC<{
     };
   }, [isDelivered, isReturnLifecycle, order.customerPhoneE164]);
 
-  // Calculate return window (Valid up to 2 days post-status DELIVERED)
-  const deliveredEntry = [...(order.statusHistory ?? [])]
-    .reverse()
-    .find((e) => e.status === 'delivered' || e.status === 'completed');
+  // Calculate return window (Fixed 48 hours from actual delivery — PRD §2.1)
   const deliveredDate = deliveredEntry?.changedAt
     ? new Date(deliveredEntry.changedAt)
     : new Date(order.updatedAt || order.createdAt || Date.now());
-  const daysSinceDelivery = (Date.now() - deliveredDate.getTime()) / (1000 * 60 * 60 * 24);
-  const isReturnWindowExpired = daysSinceDelivery > 2;
-  const remainingDays = Math.max(0, Math.ceil(2 - daysSinceDelivery));
+  const hoursSinceDelivery = (Date.now() - deliveredDate.getTime()) / (1000 * 60 * 60);
+  const isReturnWindowExpired = hoursSinceDelivery > 48;
+  const remainingHours = Math.max(0, Math.ceil(48 - hoursSinceDelivery));
+
+  const getSellerNameForItem = (item: Order['items'][number]): string => {
+    const matchedSub = (order.subOrders ?? []).find(
+      (s) => item.sellerId && String(s.sellerId) === String(item.sellerId),
+    );
+    const matchedStop = (order.pickupStops ?? []).find(
+      (s) => item.sellerId && String(s.sellerId) === String(item.sellerId),
+    );
+    return (
+      matchedSub?.sellerName ||
+      matchedStop?.sellerName ||
+      order.sellerPickup?.sellerName ||
+      'Quicky Local Shop'
+    ).replace(/Damoh SHG Seller|SHG Seller/gi, 'Quicky Local Shop');
+  };
+
+  const getSellerShopInfoForItem = (item?: Order['items'][number] | null) => {
+    const matchedSub = item
+      ? (order.subOrders ?? []).find((s) => item.sellerId && String(s.sellerId) === String(item.sellerId))
+      : order.subOrders?.[0];
+    const matchedStop = item
+      ? (order.pickupStops ?? []).find((st) => item.sellerId && String(st.sellerId) === String(item.sellerId))
+      : order.pickupStops?.[0];
+    const sellerName = (
+      matchedSub?.sellerName ||
+      matchedStop?.sellerName ||
+      order.sellerPickup?.sellerName ||
+      'Seller Physical Shop'
+    ).replace(/Damoh SHG Seller|SHG Seller/gi, 'Quicky Local Shop');
+    const addressParts = [
+      matchedSub?.shopAddress || matchedStop?.address || order.sellerPickup?.address,
+      matchedSub?.locality || matchedStop?.locality,
+      matchedSub?.city || order.sellerPickup?.city,
+      matchedSub?.pincode || matchedStop?.pincode,
+    ].filter(Boolean);
+    const shopAddress = Array.from(new Set(addressParts)).join(', ');
+    const lat = matchedSub?.latitude ?? matchedStop?.latitude ?? order.sellerPickup?.latitude;
+    const lng = matchedSub?.longitude ?? matchedStop?.longitude ?? order.sellerPickup?.longitude;
+    const mapsQuery =
+      typeof lat === 'number' && typeof lng === 'number'
+        ? `${lat},${lng}`
+        : shopAddress || sellerName;
+    const mapsUrl = mapsQuery
+      ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(mapsQuery)}`
+      : '';
+    return {
+      sellerName,
+      shopAddress,
+      phoneE164: matchedSub?.phoneE164 || matchedStop?.phoneE164 || order.sellerPickup?.phoneE164 || '',
+      mapsUrl,
+    };
+  };
+
+  const getReturnsForOrderItem = (item: Order['items'][number]): OrderReturnRequest[] =>
+    allReturnRequests.filter(
+      (rr) =>
+        (rr.orderItemId && item._id && String(rr.orderItemId) === String(item._id)) ||
+        (rr.productId &&
+          item.productId &&
+          String(rr.productId) === String(item.productId) &&
+          (!item.variantId || !rr.variantId || String(rr.variantId) === String(item.variantId))),
+    );
+
+  const openItemReturnForm = (itemIdx: number, mode: 'return' | 'complaint') => {
+    setFeedback(null);
+    if (!refundDetailsComplete) {
+      setShowBankForm(true);
+      setFeedback({
+        type: 'error',
+        text: `Please save your mandatory refund details first${missingRefundFields.length ? `: ${missingRefundFields.join(', ')}` : ''}.`,
+      });
+      return;
+    }
+    setSelectedItemIdx(itemIdx);
+    setSelectedRequestMode(mode);
+    setReasonCode(mode === 'return' ? 'changed_mind' : 'damaged');
+    setReasonText('');
+    setBoxImages([]);
+    setFaultImages([]);
+  };
 
   const handleSaveBankAccount = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -211,24 +400,32 @@ export const CustomerReturnAndCancelPanel: React.FC<{
     }
   };
 
-  const handleFileToDataUrl = (file: File, target: 'box' | 'fault') => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
-      if (!result) return;
-      if (target === 'box') {
-        setBoxImages((prev) => [...prev.slice(0, 5), result]);
-      } else {
-        setFaultImages((prev) => [...prev.slice(0, 5), result]);
-      }
-    };
-    reader.readAsDataURL(file);
+  const handleFilesToDataUrls = (files: FileList | null, target: 'box' | 'fault') => {
+    if (!files || files.length === 0) return;
+    Array.from(files).slice(0, 6).forEach((file) => {
+      if (!file.type.startsWith('image/')) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        if (!result) return;
+        if (target === 'box') {
+          setBoxImages((prev) => (prev.length >= 6 ? prev : [...prev, result]));
+        } else {
+          setFaultImages((prev) => (prev.length >= 6 ? prev : [...prev, result]));
+        }
+      };
+      reader.readAsDataURL(file);
+    });
   };
 
   const handleSubmitReturnRequest = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!selectedOrderItem) {
+      setFeedback({ type: 'error', text: 'Please select a specific product from this order.' });
+      return;
+    }
     if (!reasonText.trim() || reasonText.trim().length < 3) {
-      setFeedback({ type: 'error', text: 'Please describe the product discrepancy or damage.' });
+      setFeedback({ type: 'error', text: 'Please describe the product issue or return reason.' });
       return;
     }
     if (boxImages.length === 0 || faultImages.length === 0) {
@@ -238,20 +435,44 @@ export const CustomerReturnAndCancelPanel: React.FC<{
       });
       return;
     }
+    const isOrdinaryReason = reasonCode === 'changed_mind' || reasonCode === 'size_fit';
+    if (isOrdinaryReason && !selectedItemReturnAllowed) {
+      setFeedback({
+        type: 'error',
+        text: 'Ordinary returns are OFF for this product. Please select a complaint reason under Report a Problem.',
+      });
+      return;
+    }
     setSubmittingReturn(true);
     setFeedback(null);
     try {
+      const requestType: 'return' | 'complaint' =
+        selectedRequestMode === 'complaint' || !selectedItemReturnAllowed
+          ? 'complaint'
+          : isOrdinaryReason
+            ? 'return'
+            : 'complaint';
       const updated = await api.submitReturnRequest(order._id, {
+        ...(selectedOrderItem._id ? { orderItemId: selectedOrderItem._id } : {}),
+        ...(selectedOrderItem.productId ? { productId: selectedOrderItem.productId } : {}),
+        ...(selectedOrderItem.variantId ? { variantId: selectedOrderItem.variantId } : {}),
+        quantity: selectedOrderItem.quantity,
+        requestType,
         reasonCode,
         reasonText: reasonText.trim(),
         boxConditionImages: boxImages,
         productFaultImages: faultImages,
       });
+      const updatedReturns = getReturnRequestsList(updated);
+      const createdRr = updatedReturns[updatedReturns.length - 1];
       onOrderUpdated(updated);
-      setShowReturnModal(false);
+      setSelectedItemIdx(null);
+      setReasonText('');
+      setBoxImages([]);
+      setFaultImages([]);
       setFeedback({
         type: 'success',
-        text: 'Return Request submitted (RETURN_REQUESTED). City Admin has been alerted for visual dispute arbitration.',
+        text: `${copy.returnSubmitted}${createdRr?.returnRequestId ? ` (${createdRr.returnRequestId})` : ''} for ${selectedOrderItem.productName} (Full Qty: ${selectedOrderItem.quantity}). City Admin has been alerted for review — other products in this order remain unaffected.`,
       });
     } catch (err) {
       setFeedback({
@@ -263,7 +484,32 @@ export const CustomerReturnAndCancelPanel: React.FC<{
     }
   };
 
-  const reverseStepIdx = getReverseStepIndex(order.fulfilmentStatus);
+  const handleCancelReturnRequest = async (rr: OrderReturnRequest) => {
+    const returnId = rr._id || rr.returnRequestId;
+    if (!window.confirm(`Cancel Return Request ${rr.returnRequestId || ''} for ${rr.productName || 'this item'}? No pickup or refund will be triggered.`)) {
+      return;
+    }
+    setCancellingReturnId(returnId || 'active');
+    setFeedback(null);
+    try {
+      const updated = await api.cancelReturnRequest(order._id, {
+        ...(returnId ? { returnId } : {}),
+        reason: 'Customer cancelled return request before pickup assignment.',
+      });
+      onOrderUpdated(updated);
+      setFeedback({
+        type: 'success',
+        text: `Return Request ${rr.returnRequestId || ''} was cancelled before Delivery Partner assignment.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Could not cancel return request.',
+      });
+    } finally {
+      setCancellingReturnId(null);
+    }
+  };
 
   const handleDirectCancel = async () => {
     setFeedback(null);
@@ -291,17 +537,16 @@ export const CustomerReturnAndCancelPanel: React.FC<{
     <div style={{ marginTop: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>
       {feedback && (
         <div
-          style={{
-            padding: '10px 14px',
-            borderRadius: 10,
-            background: feedback.type === 'success' ? '#ECFDF5' : '#FEF2F2',
-            border: `1px solid ${feedback.type === 'success' ? '#10B981' : '#EF4444'}`,
-            color: feedback.type === 'success' ? '#065F46' : '#991B1B',
-            fontSize: 13,
-            fontWeight: 600,
-          }}
+          className={`q-alert ${feedback.type === 'success' ? 'q-alert-success' : 'q-alert-error'}`}
+          role={feedback.type === 'error' ? 'alert' : 'status'}
+          style={{ alignItems: 'center' }}
         >
-          {feedback.text}
+          {feedback.type === 'success' ? (
+            <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
+          ) : (
+            <AlertCircle size={16} style={{ flexShrink: 0 }} />
+          )}
+          <span>{feedback.text}</span>
         </div>
       )}
 
@@ -417,49 +662,86 @@ export const CustomerReturnAndCancelPanel: React.FC<{
         <div
           className="q-card"
           style={{
-            padding: '16px',
-            borderRadius: 14,
+            padding: '1.15rem 1.25rem',
+            borderRadius: 16,
           }}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12 }}>
-            <div>
-              <div style={{ fontSize: 14, fontWeight: 800, color: 'var(--q-text-heading, #1E293B)' }}>
-                🔄 Post-Delivery Return &amp; Refund Protection
-              </div>
-              <div style={{ fontSize: 12, color: 'var(--q-text-body, #475569)', marginTop: 3 }}>
-                Eligible within 2 days post-delivery ({isReturnWindowExpired ? 'Expired' : `${remainingDays} day(s) remaining in window`}).
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.75rem', minWidth: 0, flex: '1 1 260px' }}>
+              <span className="q-return-icon-badge" aria-hidden="true">
+                <RotateCcw size={18} />
+              </span>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: '0.96rem', fontWeight: 800, color: 'var(--q-text-heading)' }}>
+                    Post-Delivery Return &amp; Refund Protection
+                  </span>
+                  <span
+                    style={{
+                      fontSize: '0.7rem',
+                      fontWeight: 700,
+                      padding: '0.16rem 0.55rem',
+                      borderRadius: 9999,
+                      background: 'var(--q-surface-muted)',
+                      border: '1px solid var(--q-border)',
+                      color: 'var(--q-text-muted)',
+                    }}
+                  >
+                    No Replacement
+                  </span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap', fontSize: '0.8rem', color: 'var(--q-text-body)', marginTop: 4 }}>
+                  <Clock size={13} style={{ color: isReturnWindowExpired ? 'var(--q-error)' : 'var(--q-purple)', flexShrink: 0 }} />
+                  <span>
+                    48-hour window ({isReturnWindowExpired ? 'Window Closed' : `${remainingHours} hr${remainingHours === 1 ? '' : 's'} remaining`}) · Full purchased quantity per product.
+                  </span>
+                </div>
               </div>
             </div>
 
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="q-btn q-btn-secondary q-btn-sm"
-                onClick={() => setShowBankForm((v) => !v)}
-              >
-                {refundDetailsComplete
-                  ? `Refund Details Saved (${bankAccount?.upiId && !bankAccount?.accountNumber ? bankAccount.upiId : bankAccount?.bankName || 'Bank Linked'})`
-                  : 'Add Refund Details'}
-              </button>
+              {isReturnWindowExpired ? (
+                <span
+                  style={{
+                    padding: '5px 12px',
+                    borderRadius: 999,
+                    fontSize: 12,
+                    fontWeight: 700,
+                    background: 'var(--q-error-bg)',
+                    color: 'var(--q-error)',
+                    border: '1px solid var(--q-error-border)',
+                  }}
+                >
+                  Return Window Closed
+                </span>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="q-btn q-btn-secondary q-btn-sm"
+                    onClick={() => setShowBankForm((v) => !v)}
+                  >
+                    <Landmark size={14} aria-hidden="true" />
+                    <span>
+                      {refundDetailsComplete
+                        ? `Refund Details Saved (${bankAccount?.upiId && !bankAccount?.accountNumber ? bankAccount.upiId : bankAccount?.bankName || 'Bank Linked'})`
+                        : 'Add Refund Details'}
+                    </span>
+                  </button>
 
-              <button
-                type="button"
-                className="q-btn q-btn-primary q-btn-sm"
-                disabled={isReturnWindowExpired}
-                onClick={() => {
-                  if (!refundDetailsComplete) {
-                    setShowBankForm(true);
-                    setFeedback({
-                      type: 'error',
-                      text: `Please complete all mandatory refund details first${missingRefundFields.length ? `: ${missingRefundFields.join(', ')}` : ''}.`,
-                    });
-                    return;
-                  }
-                  setShowReturnModal(true);
-                }}
-              >
-                Request Return &amp; Refund
-              </button>
+                  <button
+                    type="button"
+                    className="q-btn q-btn-primary q-btn-sm"
+                    onClick={() => {
+                      setShowProductPicker((open) => !open);
+                      setSelectedItemIdx(null);
+                    }}
+                  >
+                    <RotateCcw size={14} aria-hidden="true" />
+                    <span>{showProductPicker ? 'Hide Product Selection' : copy.returnProduct}</span>
+                  </button>
+                </>
+              )}
             </div>
           </div>
 
@@ -639,126 +921,528 @@ export const CustomerReturnAndCancelPanel: React.FC<{
             </form>
           )}
 
-          {/* Return Request Modal / Drawer */}
-          {showReturnModal && (
-            <form
-              onSubmit={handleSubmitReturnRequest}
+          {/* STEP 1: PRODUCT-WISE RETURN SELECTION PANEL (Sections 2, 3, 4) */}
+          {showProductPicker && selectedItemIdx === null && !isReturnWindowExpired && (
+            <div
               style={{
                 marginTop: 14,
-                padding: 16,
-                borderRadius: 12,
-                background: '#FFFFFF',
-                border: '2px solid #7C2D12',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 12,
+                padding: '1rem 1.1rem',
+                borderRadius: 14,
+                background: 'var(--q-surface-muted)',
+                border: '1.5px solid var(--q-border-strong)',
+                display: 'grid',
+                gap: '0.85rem',
               }}
             >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <strong style={{ fontSize: 15, color: '#7C2D12' }}>
-                  📦 Submit Return & Dispute Evidence — Order #{order.orderReference}
-                </strong>
-                <button type="button" className="secondary" onClick={() => setShowReturnModal(false)}>
-                  Close
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+                <div>
+                  <h4 style={{ margin: 0, fontSize: '0.96rem', fontWeight: 800, color: 'var(--q-text-heading)' }}>
+                    {copy.selectProductHeading} — Order #{order.orderReference}
+                  </h4>
+                  <p style={{ margin: '0.2rem 0 0', fontSize: '0.79rem', color: 'var(--q-text-muted)' }}>
+                    {copy.selectProductSub}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="q-addr-icon-btn"
+                  aria-label="Close product selection"
+                  onClick={() => setShowProductPicker(false)}
+                >
+                  <X size={16} />
                 </button>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
-                <label style={{ fontSize: 13, fontWeight: 600 }}>
-                  Reason for Return *
+              <div style={{ display: 'grid', gap: '0.65rem' }}>
+                {order.items.map((item, idx) => {
+                  const isCancelledItem = ['rejected', 'confirmation_timeout', 'cancelled'].includes(item.itemStatus || '');
+                  if (isCancelledItem) return null;
+                  const isReturnOn = Boolean(item.policySnapshot?.returnAllowed);
+                  const sellerName = getSellerNameForItem(item);
+                  const variantText = formatVariantSummary(item.variantAttributes);
+                  const itemReturns = getReturnsForOrderItem(item);
+                  const activeReturn = itemReturns.find((rr) => !['cancelled', 'rejected'].includes(rr.status));
+                  const latestReturn = activeReturn ?? itemReturns[itemReturns.length - 1];
+
+                  return (
+                    <div
+                      key={item._id || `${item.productId}-${idx}`}
+                      style={{
+                        padding: '0.85rem 0.95rem',
+                        borderRadius: 12,
+                        background: 'var(--q-surface)',
+                        border: `1.5px solid ${activeReturn ? 'var(--q-purple)' : isReturnOn ? 'var(--q-success-border)' : 'var(--q-border)'}`,
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: '0.85rem',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.75rem', flex: '1 1 250px', minWidth: 0 }}>
+                        <div
+                          style={{
+                            width: 56,
+                            height: 56,
+                            borderRadius: 10,
+                            overflow: 'hidden',
+                            background: 'var(--q-surface-muted)',
+                            border: '1px solid var(--q-border)',
+                            flexShrink: 0,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          {item.imageUrl ? (
+                            <img
+                              src={resolveProductImageUrl(item.imageUrl)}
+                              alt={item.productName}
+                              style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                            />
+                          ) : (
+                            <Package size={18} style={{ color: 'var(--q-text-muted)' }} />
+                          )}
+                        </div>
+                        <div style={{ minWidth: 0, display: 'grid', gap: '0.2rem' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                            <strong style={{ fontSize: '0.9rem', color: 'var(--q-text-heading)' }}>{item.productName}</strong>
+                            <span
+                              style={{
+                                fontSize: '0.7rem',
+                                fontWeight: 800,
+                                padding: '0.16rem 0.55rem',
+                                borderRadius: 9999,
+                                background: isReturnOn ? 'var(--q-success-bg)' : 'var(--q-pending-bg)',
+                                color: isReturnOn ? 'var(--q-success)' : 'var(--q-pending)',
+                                border: `1px solid ${isReturnOn ? 'var(--q-success-border)' : 'var(--q-pending-border)'}`,
+                              }}
+                            >
+                              {isReturnOn ? copy.returnAvailable : copy.returnNotAvailable}
+                            </span>
+                            {activeReturn && (
+                              <span
+                                style={{
+                                  fontSize: '0.7rem',
+                                  fontWeight: 800,
+                                  padding: '0.16rem 0.55rem',
+                                  borderRadius: 9999,
+                                  background: 'var(--q-purple-soft)',
+                                  color: 'var(--q-purple)',
+                                }}
+                              >
+                                {copy.alreadyRequested} ({activeReturn.returnRequestId || activeReturn.status.replaceAll('_', ' ')})
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ fontSize: '0.78rem', color: 'var(--q-text-muted)', display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+                            <span>🏪 {sellerName}</span>
+                            {variantText && <span>• {variantText}</span>}
+                            <span>• Qty: <strong>{item.quantity}</strong> ({copy.fullQtyNote})</span>
+                            <span>• <strong>{formatRupees(item.lineTotalPaise)}</strong></span>
+                          </div>
+                          {!isReturnOn && !activeReturn && (
+                            <div style={{ fontSize: '0.74rem', color: 'var(--q-text-muted)', marginTop: 2 }}>
+                              {copy.returnOffNote}
+                            </div>
+                          )}
+                          {!activeReturn && latestReturn?.status === 'rejected' && (
+                            <div style={{ fontSize: '0.74rem', color: 'var(--q-error)', marginTop: 2 }}>
+                              Previous request ({latestReturn.returnRequestId || 'Closed'}) was rejected by City Admin.
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', alignItems: 'flex-end', flexShrink: 0 }}>
+                        {activeReturn ? (
+                          <span style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--q-purple)' }}>
+                            {activeReturn.returnRequestId || 'Active'} · {activeReturn.status.replaceAll('_', ' ')}
+                          </span>
+                        ) : isReturnOn ? (
+                          <button
+                            type="button"
+                            className="q-btn q-btn-primary q-btn-sm"
+                            onClick={() => openItemReturnForm(idx, 'return')}
+                          >
+                            {copy.selectProductToReturn}
+                          </button>
+                        ) : (
+                          <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                            <button
+                              type="button"
+                              className="q-btn q-btn-secondary q-btn-sm"
+                              disabled
+                              title="Ordinary return is OFF for this product"
+                              style={{ opacity: 0.55, cursor: 'not-allowed' }}
+                            >
+                              {copy.returnNotAvailable}
+                            </button>
+                            <button
+                              type="button"
+                              className="q-btn q-btn-secondary q-btn-sm"
+                              onClick={() => openItemReturnForm(idx, 'complaint')}
+                            >
+                              {copy.reportProblem}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Direct Physical Shop Return Info Card (Outside Quicky) */}
+              <div
+                style={{
+                  padding: '0.9rem 1rem',
+                  borderRadius: 12,
+                  background: 'var(--q-surface)',
+                  border: '1px solid var(--q-border-strong)',
+                  display: 'grid',
+                  gap: '0.5rem',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <Store size={16} style={{ color: 'var(--q-purple)', flexShrink: 0 }} />
+                    <strong style={{ fontSize: '0.88rem', color: 'var(--q-text-heading)' }}>
+                      {lang === 'hi'
+                        ? 'सीधे दुकान पर जाकर वापस करें (Direct Physical Shop Return)'
+                        : 'Or Return Directly at Seller’s Physical Shop (Direct Physical Shop Return)'}
+                    </strong>
+                  </div>
+                  <Link
+                    to="/returns-policy#direct-shop-return"
+                    style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--q-purple)', textDecoration: 'none' }}
+                  >
+                    {lang === 'hi' ? 'पूरी रिटर्न नीति पढ़ें →' : 'View Return Policy →'}
+                  </Link>
+                </div>
+                <p style={{ margin: 0, fontSize: '0.79rem', color: 'var(--q-text-body)', lineHeight: 1.55 }}>
+                  {lang === 'hi'
+                    ? 'Direct Physical Shop Return पूरी तरह से ग्राहक और विक्रेता के बीच Quicky प्लेटफ़ॉर्म के बाहर होता है। यदि विक्रेता रिटर्न स्वीकार करता है, तो उसे Quicky के माध्यम से ग्राहक द्वारा चुकाई गई पूरी वास्तविक राशि (Quicky कमीशन सहित) वापस करनी होगी।'
+                    : 'Direct Physical Shop Return is handled entirely between the Customer and Seller outside the Quicky platform. If the Seller accepts the return, the Seller must refund the full actual amount paid by the Customer for that product through Quicky — including the Quicky commission charged on that product.'}
+                </p>
+                <ul style={{ margin: 0, paddingLeft: '1.15rem', display: 'grid', gap: '0.22rem', fontSize: '0.77rem', color: 'var(--q-text-muted)', lineHeight: 1.5 }}>
+                  <li>Present the product and your Quicky order bill/details at the Seller&apos;s physical shop.</li>
+                  <li>Seller physically verifies the product, selected variant, full purchased quantity, and condition.</li>
+                  <li><strong>Full Paid Refund Rule:</strong> If accepted, Seller must refund the <strong>full actual amount paid by you (including Quicky commission)</strong> — e.g., Product before commission ₹100 + Quicky commission ₹12 = Customer paid ₹112 → <strong>Seller must refund ₹112</strong> (not only net settlement).</li>
+                  <li><strong>Zero Quicky Involvement:</strong> No Quicky app entry, return request, status update, City Admin intervention, Delivery Partner pickup, Quicky refund execution, or commission reimbursement to Seller.</li>
+                </ul>
+              </div>
+            </div>
+          )}
+
+          {/* STEP 2: SELECTED PRODUCT RETURN / PROBLEM SUBMISSION FORM (Sections 6 & 7) */}
+          {selectedOrderItem && !isReturnWindowExpired && (
+            <form onSubmit={handleSubmitReturnRequest} className="q-return-form">
+              <div className="q-return-form-header">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', minWidth: 0 }}>
+                  <span className="q-return-icon-badge" aria-hidden="true">
+                    <Package size={18} />
+                  </span>
+                  <div style={{ minWidth: 0 }}>
+                    <h4 style={{ margin: 0, fontSize: '1rem', fontWeight: 800, color: 'var(--q-text-heading)' }}>
+                      {selectedRequestMode === 'return' && selectedItemReturnAllowed
+                        ? 'Return Product Request'
+                        : copy.reportProblem}
+                    </h4>
+                    <div style={{ fontSize: '0.78rem', color: 'var(--q-text-muted)', marginTop: 2 }}>
+                      Parent Order #{order.orderReference} · Separate Return Request for this product only
+                    </div>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    className="q-btn q-btn-secondary q-btn-sm"
+                    onClick={() => setSelectedItemIdx(null)}
+                  >
+                    ← {copy.backToProducts}
+                  </button>
+                  <button
+                    type="button"
+                    className="q-addr-icon-btn"
+                    aria-label="Close return form"
+                    title="Close"
+                    onClick={() => {
+                      setSelectedItemIdx(null);
+                      setShowProductPicker(false);
+                    }}
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Selected Product Snapshot & Locked Full Quantity */}
+              <div className="q-return-product-box">
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem', minWidth: 0 }}>
+                    {selectedOrderItem.imageUrl && (
+                      <img
+                        src={resolveProductImageUrl(selectedOrderItem.imageUrl)}
+                        alt={selectedOrderItem.productName}
+                        style={{ width: 52, height: 52, borderRadius: 10, objectFit: 'cover', border: '1px solid var(--q-border)' }}
+                      />
+                    )}
+                    <div>
+                      <div style={{ fontWeight: 800, fontSize: '0.94rem', color: 'var(--q-text-heading)' }}>
+                        {selectedOrderItem.productName}
+                      </div>
+                      <div style={{ fontSize: '0.78rem', color: 'var(--q-text-muted)', marginTop: 2 }}>
+                        Seller: <strong>{getSellerNameForItem(selectedOrderItem)}</strong>
+                        {formatVariantSummary(selectedOrderItem.variantAttributes)
+                          ? ` · ${formatVariantSummary(selectedOrderItem.variantAttributes)}`
+                          : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{ textAlign: 'right' }}>
+                    <div style={{ fontSize: '0.95rem', fontWeight: 800, color: 'var(--q-price-accent)' }}>
+                      {formatRupees(selectedOrderItem.lineTotalPaise)}
+                    </div>
+                    <div style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--q-text-body)' }}>
+                      Full Quantity: {selectedOrderItem.quantity} unit{selectedOrderItem.quantity === 1 ? '' : 's'} (Locked)
+                    </div>
+                  </div>
+                </div>
+
+                <div className="q-return-policy-note">
+                  <Info size={15} style={{ color: 'var(--q-pending)', flexShrink: 0, marginTop: 1 }} />
+                  <span>
+                    <strong>Full Quantity Rule:</strong> All <strong>{selectedOrderItem.quantity}</strong> purchased unit(s) of this product must be returned together (partial quantity return is not allowed). Other products in Order #{order.orderReference} are not affected.
+                    <br />
+                    <strong>Approval &amp; Charges:</strong> City Admin reviews and approves every request before pickup (no auto-refund).{' '}
+                    <strong>Seller fault</strong> = Seller pays return charge &amp; eligible full refund.{' '}
+                    <strong>Customer fault</strong> = ₹10 up to 3 km + ₹5 per started additional km + ₹5 Quicky commission deducted from refund. Quicky pays the refund processing fee. Refund is released by Super Admin (target T+2 days) after Seller confirms <strong>Received</strong> and City Admin completes final verification.
+                  </span>
+                </div>
+
+                {/* Direct-to-Shop Physical Return Alternative */}
+                {(() => {
+                  const shopInfo = getSellerShopInfoForItem(selectedOrderItem);
+                  return (
+                    <div
+                      style={{
+                        marginTop: 8,
+                        padding: '0.7rem 0.85rem',
+                        borderRadius: 10,
+                        background: 'var(--q-surface)',
+                        border: '1px solid var(--q-border-strong)',
+                        fontSize: '0.76rem',
+                        color: 'var(--q-text-body)',
+                        lineHeight: 1.5,
+                        display: 'grid',
+                        gap: 4,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                        <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--q-text-heading)' }}>
+                          <Store size={14} style={{ color: 'var(--q-purple)' }} />
+                          Prefer visiting the shop? Return directly at {shopInfo.sellerName}
+                        </strong>
+                        {shopInfo.mapsUrl && (
+                          <a
+                            href={shopInfo.mapsUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: '0.74rem', fontWeight: 700, color: 'var(--q-purple)', textDecoration: 'none' }}
+                          >
+                            <MapPin size={12} /> Shop Directions ↗
+                          </a>
+                        )}
+                      </div>
+                      <div>
+                        You can physically visit <strong>{shopInfo.sellerName}</strong>
+                        {shopInfo.shopAddress ? ` (${shopInfo.shopAddress})` : ''} with the product and your Quicky Order #{order.orderReference} bill. The Seller physically verifies the product, selected variant, full purchased quantity, and condition, and handles the return directly outside Quicky. <strong>If accepted, the Seller must refund the full actual amount you paid for this product ({formatRupees(selectedOrderItem.lineTotalPaise)}, including Quicky commission)</strong> — not only the Seller&apos;s net payout after commission. Quicky does not participate in, record, reimburse Seller commission, or execute any part of this direct refund.{' '}
+                        <Link to="/returns-policy#direct-shop-return" style={{ color: 'var(--q-purple)', fontWeight: 700 }}>
+                          Read Direct Physical Shop Return Policy →
+                        </Link>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+
+              <div className="q-return-grid-2">
+                <label className="q-field">
+                  <span className="q-field-label">
+                    {selectedRequestMode === 'return' && selectedItemReturnAllowed
+                      ? 'Reason for Return *'
+                      : 'Problem Type (Complaint Reason) *'}
+                  </span>
                   <select
+                    className="q-select"
                     value={reasonCode}
                     onChange={(e) => setReasonCode(e.target.value as ReturnReasonCode)}
-                    style={{ marginTop: 4 }}
                   >
+                    {selectedRequestMode === 'return' && selectedItemReturnAllowed && (
+                      <>
+                        <option value="changed_mind">Changed My Mind (Ordinary Return · Customer Fault Fee Applies)</option>
+                        <option value="size_fit">Size / Fit Issue (Ordinary Return · Customer Fault Fee Applies)</option>
+                      </>
+                    )}
                     <option value="damaged">Damaged Product Received</option>
-                    <option value="defective">Defective / Craftsmanship Fault</option>
-                    <option value="wrong_item">Wrong Item Delivered</option>
+                    <option value="defective">Defective / Non-Working Product</option>
+                    <option value="wrong_item">Wrong Product Received</option>
+                    <option value="expired">Expired Product</option>
+                    <option value="missing_quantity">Missing Quantity</option>
+                    <option value="materially_different">Materially Different from Approved Description</option>
                     <option value="box_mutilated">Outer Box Mutilated / Tampered in Transit</option>
-                    <option value="other">Other Quality Discrepancy</option>
                   </select>
                 </label>
 
-                <label style={{ fontSize: 13, fontWeight: 600 }}>
-                  Detailed Description of Fault / Discrepancy *
+                <label className="q-field">
+                  <span className="q-field-label">Detailed Description *</span>
                   <input
+                    className="q-input"
                     required
+                    minLength={3}
+                    maxLength={500}
                     value={reasonText}
                     onChange={(e) => setReasonText(e.target.value)}
                     placeholder="Describe outer box condition and product issue..."
-                    style={{ marginTop: 4 }}
                   />
                 </label>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 14 }}>
-                {/* Outer Box Condition Images */}
-                <div style={{ padding: 12, borderRadius: 10, background: '#F8FAFC', border: '1px solid #CBD5E1' }}>
-                  <div style={{ fontSize: 12, fontWeight: 800, color: '#1E293B', marginBottom: 6 }}>
-                    1. Outer Box Condition Photos (Mandatory: {boxImages.length} attached)
+              <div className="q-return-grid-2">
+                {/* 1. Outer Box Condition Images */}
+                <div className="q-return-upload-card">
+                  <div className="q-return-upload-head">
+                    <span className="q-return-upload-title">1. Outer Box Condition Photos *</span>
+                    <span className={`q-return-count-pill${boxImages.length > 0 ? ' ready' : ''}`}>
+                      {boxImages.length > 0 ? `${boxImages.length} attached` : 'Required'}
+                    </span>
                   </div>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={(e) => e.target.files?.[0] && handleFileToDataUrl(e.target.files[0], 'box')}
-                    style={{ fontSize: 12, marginBottom: 8 }}
-                  />
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    {boxImages.map((img, idx) => (
-                      <div key={idx} style={{ position: 'relative' }}>
-                        <img
-                          src={resolveProductImageUrl(img)}
-                          alt={`Box ${idx + 1}`}
-                          style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 8, border: '1px solid #94A3B8' }}
-                        />
-                      </div>
-                    ))}
-                  </div>
+                  <label className="q-return-dropzone">
+                    <Upload size={15} aria-hidden="true" />
+                    <span>{boxImages.length > 0 ? 'Add More Box Photos' : 'Upload Outer Box Photos'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      style={{ display: 'none' }}
+                      onChange={(e) => {
+                        handleFilesToDataUrls(e.target.files, 'box');
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  {boxImages.length > 0 ? (
+                    <div className="q-return-thumb-row">
+                      {boxImages.map((img, idx) => (
+                        <div key={idx} className="q-return-thumb">
+                          <img src={resolveProductImageUrl(img)} alt={`Outer box photo ${idx + 1}`} />
+                          <button
+                            type="button"
+                            className="q-return-thumb-remove"
+                            aria-label={`Remove box photo ${idx + 1}`}
+                            onClick={() => setBoxImages((prev) => prev.filter((_, i) => i !== idx))}
+                          >
+                            <X size={12} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: '0.75rem', color: 'var(--q-text-muted)' }}>
+                      Attach at least 1 clear photo of the outer parcel / packaging (up to 6 photos).
+                    </div>
+                  )}
                 </div>
 
-                {/* Product Fault / Discrepancy Images */}
-                <div style={{ padding: 12, borderRadius: 10, background: '#F8FAFC', border: '1px solid #CBD5E1' }}>
-                  <div style={{ fontSize: 12, fontWeight: 800, color: '#1E293B', marginBottom: 6 }}>
-                    2. Product Defect Close-Up Photos (Mandatory: {faultImages.length} attached)
+                {/* 2. Product Fault / Discrepancy Images */}
+                <div className="q-return-upload-card">
+                  <div className="q-return-upload-head">
+                    <span className="q-return-upload-title">2. Product Defect Close-Up Photos *</span>
+                    <span className={`q-return-count-pill${faultImages.length > 0 ? ' ready' : ''}`}>
+                      {faultImages.length > 0 ? `${faultImages.length} attached` : 'Required'}
+                    </span>
                   </div>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={(e) => e.target.files?.[0] && handleFileToDataUrl(e.target.files[0], 'fault')}
-                    style={{ fontSize: 12, marginBottom: 8 }}
-                  />
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    {faultImages.map((img, idx) => (
-                      <div key={idx} style={{ position: 'relative' }}>
-                        <img
-                          src={resolveProductImageUrl(img)}
-                          alt={`Fault ${idx + 1}`}
-                          style={{ width: 64, height: 64, objectFit: 'cover', borderRadius: 8, border: '1px solid #94A3B8' }}
-                        />
-                      </div>
-                    ))}
-                  </div>
+                  <label className="q-return-dropzone">
+                    <Camera size={15} aria-hidden="true" />
+                    <span>{faultImages.length > 0 ? 'Add More Product Photos' : 'Upload Product Close-Up Photos'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      style={{ display: 'none' }}
+                      onChange={(e) => {
+                        handleFilesToDataUrls(e.target.files, 'fault');
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  {faultImages.length > 0 ? (
+                    <div className="q-return-thumb-row">
+                      {faultImages.map((img, idx) => (
+                        <div key={idx} className="q-return-thumb">
+                          <img src={resolveProductImageUrl(img)} alt={`Product defect photo ${idx + 1}`} />
+                          <button
+                            type="button"
+                            className="q-return-thumb-remove"
+                            aria-label={`Remove product defect photo ${idx + 1}`}
+                            onClick={() => setFaultImages((prev) => prev.filter((_, i) => i !== idx))}
+                          >
+                            <X size={12} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: '0.75rem', color: 'var(--q-text-muted)' }}>
+                      Attach at least 1 close-up photo showing the damage, defect, or discrepancy (up to 6 photos).
+                    </div>
+                  )}
                 </div>
               </div>
 
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-                <button type="button" className="secondary" onClick={() => setShowReturnModal(false)}>
+              {/* Return Summary before Submit (Section 7) */}
+              <div
+                style={{
+                  padding: '0.8rem 0.95rem',
+                  borderRadius: 12,
+                  background: 'var(--q-surface-muted)',
+                  border: '1px solid var(--q-border)',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '0.6rem',
+                  fontSize: '0.8rem',
+                }}
+              >
+                <div>
+                  <strong style={{ color: 'var(--q-text-heading)' }}>Return Summary:</strong>{' '}
+                  {selectedOrderItem.productName} × {selectedOrderItem.quantity} ({getSellerNameForItem(selectedOrderItem)})
+                </div>
+                <strong style={{ color: 'var(--q-price-accent)' }}>
+                  Eligible Item Amount: {formatRupees(selectedOrderItem.lineTotalPaise)}
+                </strong>
+              </div>
+
+              <div className="q-return-actions">
+                <button
+                  type="button"
+                  className="q-btn q-btn-secondary q-btn-sm"
+                  disabled={submittingReturn}
+                  onClick={() => setSelectedItemIdx(null)}
+                >
                   Cancel
                 </button>
                 <button
                   type="submit"
+                  className="q-btn q-btn-primary"
                   disabled={submittingReturn}
-                  style={{
-                    background: '#7C2D12',
-                    color: '#FFFFFF',
-                    border: 'none',
-                    borderRadius: 8,
-                    padding: '10px 18px',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                  }}
                 >
-                  {submittingReturn ? 'Submitting Return Request…' : 'Submit Return Request (RETURN_REQUESTED)'}
+                  {submittingReturn
+                    ? 'Submitting…'
+                    : selectedRequestMode === 'return' && selectedItemReturnAllowed
+                      ? 'Submit Return Request'
+                      : 'Submit Problem Report'}
                 </button>
               </div>
             </form>
@@ -766,105 +1450,195 @@ export const CustomerReturnAndCancelPanel: React.FC<{
         </div>
       )}
 
-      {/* REVERSE LOGISTICS LIVE TIMELINE FOR CUSTOMER */}
-      {isReturnLifecycle && (
-        <div
-          style={{
-            padding: 16,
-            borderRadius: 12,
-            background: order.fulfilmentStatus === 'return_rejected' ? '#FEF2F2' : '#F0FDF4',
-            border: `1.5px solid ${order.fulfilmentStatus === 'return_rejected' ? '#EF4444' : '#16A34A'}`,
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-            <div>
-              <span
-                style={{
-                  fontSize: 11,
-                  fontWeight: 800,
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.06em',
-                  padding: '3px 8px',
-                  borderRadius: 999,
-                  background: order.fulfilmentStatus === 'return_rejected' ? '#FEE2E2' : '#DCFCE7',
-                  color: order.fulfilmentStatus === 'return_rejected' ? '#991B1B' : '#166534',
-                }}
-              >
-                {order.fulfilmentStatus.toUpperCase()}
-              </span>
-              <h4 style={{ margin: '6px 0 2px', fontSize: 15, color: '#0F172A' }}>
-                Reverse Logistics & Refund Status Tracker
-              </h4>
-            </div>
-            {order.returnRequest?.refund?.transactionReference && (
+      {/* INDEPENDENT PRODUCT-WISE CUSTOMER RETURN HISTORY (Section 12) */}
+      {allReturnRequests.length > 0 && (
+        <div style={{ display: 'grid', gap: '0.9rem' }}>
+          <h4 style={{ margin: '0.2rem 0 0', fontSize: '0.96rem', fontWeight: 800, color: 'var(--q-text-heading)' }}>
+            {copy.returnHistoryHeading} ({allReturnRequests.length})
+          </h4>
+          {allReturnRequests.map((rr, idx) => {
+            const rrKey = rr._id || rr.returnRequestId || `${rr.productId}-${idx}`;
+            const rrStepIdx = getReturnRequestStepIndex(rr);
+            const variantText = formatVariantSummary(rr.variantAttributes);
+            const isRejected = rr.status === 'rejected';
+            const isCancelledRr = rr.status === 'cancelled';
+
+            return (
               <div
-                style={{
-                  padding: '6px 12px',
-                  borderRadius: 8,
-                  background: '#DCFCE7',
-                  border: '1px solid #22C55E',
-                  fontSize: 12,
-                  fontWeight: 700,
-                  color: '#14532D',
-                }}
+                key={rrKey}
+                className={`q-return-tracker${isRejected ? ' is-rejected' : ''}`}
               >
-                ✓ Refund Disbursed ({formatRupees(order.returnRequest.refund.refundAmountPaise || order.totalPaise)}) · Ref:{' '}
-                {order.returnRequest.refund.transactionReference}
-              </div>
-            )}
-          </div>
-
-          {order.fulfilmentStatus === 'return_rejected' ? (
-            <div style={{ marginTop: 10, fontSize: 13, color: '#991B1B', fontWeight: 600 }}>
-              Return Rejected by City Admin Arbitration:{' '}
-              {order.returnRequest?.arbitration?.reviewNote || 'Pre-dispatch inspection evidence matched delivered condition.'}
-            </div>
-          ) : (
-            <div
-              style={{
-                marginTop: 14,
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(125px, 1fr))',
-                gap: 8,
-              }}
-            >
-              {REVERSE_TIMELINE_STEPS.map((step, index) => {
-                const done = reverseStepIdx >= index;
-                const current = reverseStepIdx === index;
-                return (
-                  <div
-                    key={step.key}
-                    style={{
-                      padding: '8px 10px',
-                      borderRadius: 8,
-                      background: current ? '#15803D' : done ? '#DCFCE7' : '#FFFFFF',
-                      color: current ? '#FFFFFF' : done ? '#166534' : '#64748B',
-                      border: `1px solid ${done ? '#22C55E' : '#E2E8F0'}`,
-                      fontSize: 11,
-                      fontWeight: current || done ? 700 : 500,
-                    }}
-                  >
-                    <div>{done ? '✓' : index + 1}. {step.label}</div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 10 }}>
+                  <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'flex-start', minWidth: 0 }}>
+                    {rr.imageUrl && (
+                      <img
+                        src={resolveProductImageUrl(rr.imageUrl)}
+                        alt={rr.productName || 'Returned product'}
+                        style={{ width: 48, height: 48, borderRadius: 9, objectFit: 'cover', border: '1px solid var(--q-border)', flexShrink: 0 }}
+                      />
+                    )}
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                        <strong style={{ fontFamily: 'monospace', fontSize: '0.84rem', color: 'var(--q-purple)' }}>
+                          {rr.returnRequestId || `Return #${idx + 1}`}
+                        </strong>
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            fontSize: '0.68rem',
+                            fontWeight: 800,
+                            textTransform: 'uppercase',
+                            letterSpacing: '0.05em',
+                            padding: '0.18rem 0.6rem',
+                            borderRadius: 9999,
+                            background: isRejected ? 'var(--q-error-bg)' : isCancelledRr ? 'var(--q-surface-muted)' : 'var(--q-success-bg)',
+                            border: `1px solid ${isRejected ? 'var(--q-error-border)' : isCancelledRr ? 'var(--q-border)' : 'var(--q-success-border)'}`,
+                            color: isRejected ? 'var(--q-error)' : isCancelledRr ? 'var(--q-text-muted)' : 'var(--q-success)',
+                          }}
+                        >
+                          {rr.status.replaceAll('_', ' ')}
+                        </span>
+                        <span style={{ fontSize: '0.72rem', color: 'var(--q-text-muted)' }}>
+                          Parent Order #{order.orderReference}
+                        </span>
+                      </div>
+                      <h4 style={{ margin: '0.3rem 0 0', fontSize: '0.94rem', fontWeight: 800, color: 'var(--q-text-heading)' }}>
+                        {rr.productName || 'Order Product'} × {rr.quantity ?? 1}
+                        {rr.eligibleAmountPaise ? ` · ${formatRupees(rr.eligibleAmountPaise)}` : ''}
+                      </h4>
+                      <div style={{ fontSize: '0.76rem', color: 'var(--q-text-muted)', marginTop: 2 }}>
+                        {rr.sellerName ? `🏪 ${rr.sellerName}` : ''}
+                        {variantText ? ` · ${variantText}` : ''}
+                        {rr.requestedAt ? ` · Requested ${new Date(rr.requestedAt).toLocaleString('en-IN')}` : ''}
+                      </div>
+                    </div>
                   </div>
-                );
-              })}
-            </div>
-          )}
 
-          {order.fulfilmentStatus === 'return_partner_assigned' && (
-            <div style={{ marginTop: 10, fontSize: 12, fontWeight: 700, color: '#15803D', display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span>🛵</span>
-              <span>
-                Agent Assigned: <strong>{order.returnRequest?.reverseDeliveryPartner?.name || order.deliveryPartner?.name || 'Delivery Partner'}</strong>
-                {order.deliveryPartner?.phoneE164 ? ` (${order.deliveryPartner.phoneE164})` : ''} has been assigned for pickup from your location.
-              </span>
-            </div>
-          )}
-          {order.fulfilmentStatus === 'return_picked_up' && (
-            <div style={{ marginTop: 10, fontSize: 12, fontWeight: 700, color: '#1E40AF' }}>
-              🚚 Item Picked Up from your location — Delivery Partner ({order.deliveryPartner?.name || 'Assigned Agent'}) is in transit to Seller.
-            </div>
-          )}
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                    {rr.refund?.transactionReference && (
+                      <div
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          padding: '0.4rem 0.75rem',
+                          borderRadius: 10,
+                          background: 'var(--q-success-bg)',
+                          border: '1px solid var(--q-success-border)',
+                          fontSize: '0.76rem',
+                          fontWeight: 700,
+                          color: 'var(--q-success)',
+                        }}
+                      >
+                        <CheckCircle2 size={14} />
+                        <span>
+                          Refund Paid: {formatRupees(rr.refund.refundAmountPaise ?? rr.eligibleAmountPaise ?? 0)} · Ref: {rr.refund.transactionReference}
+                        </span>
+                      </div>
+                    )}
+                    {['requested', 'accepted'].includes(rr.status) && !rr.reverseDeliveryPartner?.userId && (
+                      <button
+                        type="button"
+                        className="q-btn q-btn-secondary q-btn-sm"
+                        disabled={cancellingReturnId === (rr._id || rr.returnRequestId || 'active')}
+                        onClick={() => void handleCancelReturnRequest(rr)}
+                      >
+                        {cancellingReturnId === (rr._id || rr.returnRequestId || 'active') ? 'Cancelling…' : 'Cancel Return Request'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {rr.pickupTimingMessage && !['refund_completed', 'rejected', 'cancelled'].includes(rr.status) && (
+                  <div style={{ marginTop: 8, fontSize: '0.78rem', color: 'var(--q-purple)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Clock size={13} />
+                    <span>{rr.pickupTimingMessage}</span>
+                  </div>
+                )}
+                {rr.refund?.deductionNote && (
+                  <div style={{ marginTop: 6, fontSize: '0.78rem', color: 'var(--q-text-body)' }}>
+                    {rr.refund.deductionNote}
+                  </div>
+                )}
+
+                {isRejected ? (
+                  <div className="q-alert q-alert-error" style={{ marginTop: 10 }}>
+                    <AlertCircle size={16} style={{ flexShrink: 0 }} />
+                    <span>
+                      <strong>Rejected by City Admin:</strong>{' '}
+                      {rr.arbitration?.reviewNote || 'Pre-dispatch inspection evidence matched delivered condition.'}
+                    </span>
+                  </div>
+                ) : isCancelledRr ? (
+                  <div style={{ marginTop: 10, fontSize: '0.8rem', color: 'var(--q-text-muted)' }}>
+                    This return request was cancelled by you before Delivery Partner assignment.
+                  </div>
+                ) : (
+                  <div className="q-return-tracker-steps">
+                    {REVERSE_TIMELINE_STEPS.map((step, index) => {
+                      const done = rrStepIdx >= index;
+                      const current = rrStepIdx === index;
+                      return (
+                        <div
+                          key={step.key}
+                          className={`q-return-step${current ? ' current' : done ? ' done' : ''}`}
+                        >
+                          {done ? '✓' : `${index + 1}.`} {step.label}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {rr.status === 'requested' && (
+                  <div style={{ marginTop: 10, fontSize: '0.8rem', fontWeight: 600, color: 'var(--q-text-body)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Clock size={14} style={{ color: 'var(--q-pending)', flexShrink: 0 }} />
+                    <span>Under City Admin Review — City Admin checks original order, Seller dispatch photos, and your evidence before approving pickup.</span>
+                  </div>
+                )}
+                {rr.status === 'partner_assigned' && (
+                  <div style={{ marginTop: 10, fontSize: '0.8rem', fontWeight: 700, color: 'var(--q-success)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Truck size={14} />
+                    <span>
+                      Return Pickup Assigned: <strong>{rr.reverseDeliveryPartner?.name || 'Delivery Partner'}</strong>
+                      {rr.reverseDeliveryPartner?.phoneE164 ? ` (${rr.reverseDeliveryPartner.phoneE164})` : ''} will collect all {rr.quantity ?? 1} unit(s).
+                    </span>
+                  </div>
+                )}
+                {rr.status === 'picked_up' && (
+                  <div style={{ marginTop: 10, fontSize: '0.8rem', fontWeight: 700, color: 'var(--q-purple)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Truck size={14} />
+                    <span>Return Picked Up — Delivery Partner ({rr.reverseDeliveryPartner?.name || 'Agent'}) is returning this product to {rr.sellerName || 'Seller'}.</span>
+                  </div>
+                )}
+                {rr.status === 'delivered_to_seller' && !rr.sellerReceiptConfirmed && (
+                  <div style={{ marginTop: 10, fontSize: '0.8rem', fontWeight: 600, color: 'var(--q-pending)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Clock size={14} style={{ flexShrink: 0 }} />
+                    <span>Delivered to Seller — awaiting Seller to press <strong>Received</strong>. Refund stays on hold until Seller receipt and City Admin final verification.</span>
+                  </div>
+                )}
+                {rr.status === 'delivered_to_seller' && rr.sellerReceiptConfirmed && (
+                  <div style={{ marginTop: 10, fontSize: '0.8rem', fontWeight: 700, color: 'var(--q-success)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <CheckCircle2 size={14} style={{ flexShrink: 0 }} />
+                    <span>Seller confirmed <strong>Received</strong> — under <strong>City Admin Final Verification</strong> before refund approval.</span>
+                  </div>
+                )}
+                {rr.status === 'seller_refused' && (
+                  <div className="q-alert q-alert-error" style={{ marginTop: 10 }}>
+                    <AlertCircle size={15} style={{ flexShrink: 0 }} />
+                    <span><strong>Refund On Hold:</strong> Seller raised a concern at handover; City Admin is verifying this return before finalizing refund.</span>
+                  </div>
+                )}
+                {rr.status === 'ready_for_refund' && (
+                  <div style={{ marginTop: 10, fontSize: '0.8rem', fontWeight: 700, color: 'var(--q-success)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <CheckCircle2 size={14} style={{ flexShrink: 0 }} />
+                    <span><strong>Refund Approved by City Admin</strong> — queued for Super Admin execution (target <strong>T+2 days</strong>, subject to bank/gateway processing).</span>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
     </div>
@@ -880,25 +1654,88 @@ export const CityAdminDisputeArbitrationPanel: React.FC<{
   partners: CityAdminDeliveryPartner[];
   onRefresh: () => void;
 }> = ({ orders, partners, onRefresh }) => {
-  const disputeOrders = orders.filter((o) =>
-    [
-      'return_requested',
-      'return_accepted',
-      'return_partner_assigned',
-      'return_picked_up',
-      'return_delivered_to_seller',
-      'ready_for_refund',
-      'refund_completed',
-      'return_rejected',
-    ].includes(o.fulfilmentStatus),
-  );
+  const [parentOrderFilter, setParentOrderFilter] = useState('');
 
-  const [selectedOrder, setSelectedOrder] = useState<CityAdminOrder | Order | null>(null);
+  // Flatten every Parent Order's product-wise Return Requests into individual reviewable entries (Section 9)
+  const allReturnRows = orders.flatMap((order) => {
+    const returns = getReturnRequestsList(order);
+    if (returns.length > 0) {
+      return returns.map((rr, idx) => ({
+        rowKey: `${order._id}:${rr._id || rr.returnRequestId || idx}`,
+        returnId: rr._id || rr.returnRequestId || undefined,
+        order,
+        rr,
+      }));
+    }
+    if (
+      [
+        'return_requested',
+        'return_accepted',
+        'return_partner_assigned',
+        'return_picked_up',
+        'return_delivered_to_seller',
+        'return_seller_refused',
+        'ready_for_refund',
+        'refund_completed',
+        'return_rejected',
+      ].includes(order.fulfilmentStatus)
+    ) {
+      const syntheticRr: OrderReturnRequest = {
+        status:
+          order.fulfilmentStatus === 'return_requested'
+            ? 'requested'
+            : order.fulfilmentStatus === 'return_accepted'
+              ? 'accepted'
+              : order.fulfilmentStatus === 'return_partner_assigned'
+                ? 'partner_assigned'
+                : order.fulfilmentStatus === 'return_picked_up'
+                  ? 'picked_up'
+                  : order.fulfilmentStatus === 'return_delivered_to_seller'
+                    ? 'delivered_to_seller'
+                    : order.fulfilmentStatus === 'return_seller_refused'
+                      ? 'seller_refused'
+                      : order.fulfilmentStatus === 'ready_for_refund'
+                        ? 'ready_for_refund'
+                        : order.fulfilmentStatus === 'refund_completed'
+                          ? 'refund_completed'
+                          : 'rejected',
+        reasonCode: 'damaged',
+        reasonText: 'Return request submitted',
+        boxConditionImages: [],
+        productFaultImages: [],
+        requestedAt: order.createdAt || new Date().toISOString(),
+      };
+      return [{ rowKey: `${order._id}:legacy`, returnId: undefined, order, rr: syntheticRr }];
+    }
+    return [];
+  });
+
+  const normalizedFilter = parentOrderFilter.trim().toLowerCase();
+  const filteredReturnRows = normalizedFilter
+    ? allReturnRows.filter(({ order, rr }) =>
+        [
+          order.orderReference,
+          rr.returnRequestId,
+          rr.productName,
+          rr.sellerName,
+          order.customerName,
+          rr.status,
+        ]
+          .filter(Boolean)
+          .some((val) => String(val).toLowerCase().includes(normalizedFilter)),
+      )
+    : allReturnRows;
+
+  const [selectedDispute, setSelectedDispute] = useState<{
+    order: CityAdminOrder | Order;
+    rr: OrderReturnRequest;
+    returnId?: string;
+  } | null>(null);
   const [decision, setDecision] = useState<'approved' | 'rejected'>('approved');
   const [faultAttribution, setFaultAttribution] = useState<ReturnFaultAttribution>('seller_fault');
-  const [penaltyRupees, setPenaltyRupees] = useState<string>('150');
+  const [penaltyRupees, setPenaltyRupees] = useState<string>('0');
   const [reviewNote, setReviewNote] = useState<string>(
-    'Verified Seller 5 pre-dispatch inspection images against Customer outer-box & product defect photos.',
+    'Reviewed original order, Seller dispatch photos, and Customer return evidence.',
   );
   const [submitting, setSubmitting] = useState(false);
   const [selectedReversePartnerId, setSelectedReversePartnerId] = useState<string>('');
@@ -910,26 +1747,27 @@ export const CityAdminDisputeArbitrationPanel: React.FC<{
 
   const handleArbitrate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedOrder) return;
+    if (!selectedDispute) return;
     setSubmitting(true);
     setFeedback(null);
     try {
-      await api.arbitrateCityAdminReturnDispute(selectedOrder._id, {
+      await api.arbitrateCityAdminReturnDispute(selectedDispute.order._id, {
+        ...(selectedDispute.returnId ? { returnId: selectedDispute.returnId } : {}),
         decision,
         ...(decision === 'approved' ? { faultAttribution } : {}),
-        ...(decision === 'approved' && faultAttribution !== 'no_fault'
-          ? { penaltyAmountRupees: Number(penaltyRupees) || 0 }
+        ...(decision === 'approved' && faultAttribution === 'seller_fault' && Number(penaltyRupees) > 0
+          ? { penaltyAmountRupees: Number(penaltyRupees) }
           : {}),
-        reviewNote: reviewNote.trim() || 'Arbitrated by City Admin.',
+        reviewNote: reviewNote.trim() || 'Reviewed and decided by City Admin.',
       });
       setFeedback({
         type: 'success',
         text:
           decision === 'approved'
-            ? `Return Approved (RETURN_ACCEPTED) with ${faultAttribution.replaceAll('_', ' ').toUpperCase()} attribution.`
-            : `Return Rejected (RETURN_REJECTED). Customer notified.`,
+            ? `${selectedDispute.rr.returnRequestId || 'Return Request'} Approved (${faultAttribution.replaceAll('_', ' ').toUpperCase()}) for ${selectedDispute.rr.productName || 'product'}.`
+            : `${selectedDispute.rr.returnRequestId || 'Return Request'} Rejected for ${selectedDispute.rr.productName || 'product'}. Customer notified; other products remain unaffected.`,
       });
-      setSelectedOrder(null);
+      setSelectedDispute(null);
       onRefresh();
     } catch (err) {
       setFeedback({
@@ -941,7 +1779,7 @@ export const CityAdminDisputeArbitrationPanel: React.FC<{
     }
   };
 
-  const handleAssignReversePartner = async (orderId: string) => {
+  const handleAssignReversePartner = async (orderId: string, returnId?: string, rrCode?: string) => {
     const partnerId = selectedReversePartnerId || onlineAvailablePartners[0]?._id || onlineAvailablePartners[0]?.id;
     if (!partnerId) {
       setFeedback({ type: 'error', text: 'Select an ONLINE & AVAILABLE Delivery Partner for reverse pickup.' });
@@ -952,10 +1790,11 @@ export const CityAdminDisputeArbitrationPanel: React.FC<{
     try {
       await api.assignCityAdminReversePartner(String(orderId), {
         partnerId: String(partnerId),
+        ...(returnId ? { returnId } : {}),
       });
       setFeedback({
         type: 'success',
-        text: 'Reverse Pickup Partner assigned (RETURN_PARTNER_ASSIGNED). Live GPS reverse tracking is now active!',
+        text: `Separate Return Pickup Partner assigned for ${rrCode || 'this Return Request'}!`,
       });
       onRefresh();
     } catch (err) {
@@ -968,90 +1807,110 @@ export const CityAdminDisputeArbitrationPanel: React.FC<{
     }
   };
 
-  const handleEscalateRefund = async (orderId: string) => {
+  const handleEscalateRefund = async (orderId: string, exceptional = false, returnId?: string, rrCode?: string) => {
+    let resolutionNote =
+      'Completed City Admin final verification after Seller confirmed Received. Refund approved and forwarded to Super Admin (target T+2 days).';
+    if (exceptional) {
+      const entered = window.prompt(
+        `Enter City Admin exceptional resolution note (min 10 characters) for ${rrCode || 'this return'} explaining why refund is approved without Seller pressing Received:`,
+        '',
+      );
+      if (entered === null) return;
+      if (entered.trim().length < 10) {
+        setFeedback({
+          type: 'error',
+          text: 'Please provide a documented City Admin resolution note of at least 10 characters.',
+        });
+        return;
+      }
+      resolutionNote = entered.trim();
+    }
     setSubmitting(true);
     setFeedback(null);
     try {
-      await api.escalateCityAdminOrderRefund(
-        orderId,
-        'Verified Seller return handover (RETURN_DELIVERED_TO_SELLER). Escalated to Super Admin as READY_FOR_REFUND.',
-      );
+      await api.escalateCityAdminOrderRefund(orderId, resolutionNote, exceptional, returnId);
       setFeedback({
         type: 'success',
-        text: 'Order transitioned to READY_FOR_REFUND and escalated to Super Admin Dashboard!',
+        text: exceptional
+          ? `${rrCode || 'Return'}: Exceptional resolution recorded — Refund Approved and Delivery Partner duty released.`
+          : `${rrCode || 'Return'}: Final verification complete — Refund Approved (READY_FOR_REFUND) and forwarded to Super Admin (target T+2 days).`,
       });
       onRefresh();
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Could not escalate order for refund.',
+        text: err instanceof Error ? err.message : 'Could not approve refund.',
       });
     } finally {
       setSubmitting(false);
     }
   };
 
-  const pendingArbitrationCount = disputeOrders.filter((o) => o.fulfilmentStatus === 'return_requested').length;
+  const pendingArbitrationCount = allReturnRows.filter(({ rr }) => rr.status === 'requested').length;
+
+  const formatRrLabel = (rr: OrderReturnRequest, orderRef: string, idx: number) =>
+    rr.returnRequestId || `RR-${(orderRef || 'ORD').replace(/[^A-Za-z0-9]/g, '').slice(-5).toUpperCase()}-${String(idx + 1).padStart(2, '0')}`;
 
   return (
-    <div
-      style={{
-        marginBottom: 20,
-        padding: 18,
-        borderRadius: 16,
-        background: 'linear-gradient(135deg, #FFF7ED 0%, #FEF2F2 100%)',
-        border: '2px solid #F97316',
-        boxShadow: '0 8px 24px rgba(249, 115, 22, 0.12)',
-      }}
-    >
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-        <div>
+    <div className="ca-return-panel">
+      <div className="ca-return-header">
+        <div style={{ flex: '1 1 380px', minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <span
               style={{
-                background: '#EA580C',
-                color: '#FFFFFF',
-                padding: '4px 10px',
+                background: 'var(--ca-amber-soft, #FFFBEB)',
+                color: 'var(--ca-amber-text, #B45309)',
+                border: '1px solid var(--ca-amber-border, #FDE68A)',
+                padding: '4px 11px',
                 borderRadius: 999,
                 fontSize: 11,
                 fontWeight: 800,
-                letterSpacing: '0.06em',
+                letterSpacing: '0.05em',
               }}
             >
-              🚨 REVERSE LOGISTICS & DISPUTE ARBITRATION CENTER ({pendingArbitrationCount} PENDING REVIEW)
+              PRODUCT-WISE RETURN &amp; DISPUTE ARBITRATION · {pendingArbitrationCount} PENDING · {allReturnRows.length} TOTAL
             </span>
             <span
               style={{
-                background: '#DCFCE7',
-                color: '#166534',
-                border: '1px solid #86EFAC',
-                padding: '4px 10px',
+                background: 'var(--ca-blue-soft, #EFF6FF)',
+                color: 'var(--ca-blue-text, #1D4ED8)',
+                border: '1px solid var(--ca-blue-border, #BFDBFE)',
+                padding: '4px 11px',
                 borderRadius: 999,
                 fontSize: 11,
-                fontWeight: 800,
+                fontWeight: 700,
               }}
             >
-              Auto-Approved (≤ ₹300 Policy) Active
+              Independent Per-Product Review · No Auto-Approval
             </span>
           </div>
-          <h3 style={{ margin: '8px 0 4px', fontSize: 18, color: '#7C2D12' }}>
-            Return Discrepancy Comparison, Penalty Fixation & Reverse Dispatch
+          <h3 style={{ margin: '10px 0 4px', fontSize: 18, fontWeight: 800, color: 'var(--ca-text, #0F172A)' }}>
+            Return Review, Fault Determination, Separate Pickup Dispatch &amp; Final Refund Verification
           </h3>
-          <p style={{ margin: 0, fontSize: 13, color: '#9A3412' }}>
-            Compare Seller&apos;s 5 Pre-Dispatch Ground Truth Photos vs. Customer&apos;s Box/Product Evidence, fix Seller or Partner penalties, and dispatch reverse pickup.
+          <p style={{ margin: 0, fontSize: 13, color: 'var(--ca-muted, #64748B)', lineHeight: 1.5 }}>
+            Every product Return Request is reviewed independently with its own Return Request ID, Return ON/OFF snapshot, pickup, Seller <strong style={{ color: 'var(--ca-text-soft, #334155)' }}>Received</strong> confirmation, and refund calculation.
           </p>
         </div>
+        {allReturnRows.length > 0 && (
+          <input
+            type="search"
+            className="ca-return-search"
+            value={parentOrderFilter}
+            onChange={(e) => setParentOrderFilter(e.target.value)}
+            placeholder="Filter by Parent Order ID, RR ID, Seller, Product…"
+          />
+        )}
       </div>
 
       {feedback && (
         <div
           style={{
-            marginTop: 12,
-            padding: '10px 14px',
+            marginTop: 14,
+            padding: '11px 14px',
             borderRadius: 10,
-            background: feedback.type === 'success' ? '#ECFDF5' : '#FEF2F2',
-            border: `1px solid ${feedback.type === 'success' ? '#10B981' : '#EF4444'}`,
-            color: feedback.type === 'success' ? '#065F46' : '#991B1B',
+            background: feedback.type === 'success' ? 'var(--ca-green-soft, #ECFDF5)' : 'var(--ca-red-soft, #FEF2F2)',
+            border: `1px solid ${feedback.type === 'success' ? 'var(--ca-green-border, #A7F3D0)' : 'var(--ca-red-border, #FECACA)'}`,
+            color: feedback.type === 'success' ? 'var(--ca-green-text, #15803D)' : 'var(--ca-red-text, #B91C1C)',
             fontSize: 13,
             fontWeight: 700,
           }}
@@ -1060,15 +1919,15 @@ export const CityAdminDisputeArbitrationPanel: React.FC<{
         </div>
       )}
 
-      {/* ZERO OPEN RETURN DISPUTES CARD (INVESTOR SPECIFICATION PAGE 4) */}
-      {disputeOrders.length === 0 && (
+      {/* ZERO OPEN RETURN DISPUTES CARD */}
+      {allReturnRows.length === 0 && (
         <div
           style={{
             marginTop: 14,
-            padding: '18px 20px',
+            padding: '16px 18px',
             borderRadius: 12,
-            background: '#F0FDF4',
-            border: '2px solid #86EFAC',
+            background: 'var(--ca-green-soft, #ECFDF5)',
+            border: '1px solid var(--ca-green-border, #A7F3D0)',
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
@@ -1078,401 +1937,623 @@ export const CityAdminDisputeArbitrationPanel: React.FC<{
         >
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <strong style={{ fontSize: 16, color: '#14532D' }}>✓ Zero Open Return Disputes</strong>
+              <strong style={{ fontSize: 15, color: 'var(--ca-green-text, #15803D)' }}>✓ No Pending Return Requests</strong>
               <span
                 style={{
-                  background: '#DCFCE7',
-                  color: '#166534',
-                  border: '1px solid #86EFAC',
+                  background: 'var(--ca-blue-soft, #EFF6FF)',
+                  color: 'var(--ca-blue-text, #1D4ED8)',
+                  border: '1px solid var(--ca-blue-border, #BFDBFE)',
                   padding: '3px 10px',
                   borderRadius: 999,
                   fontSize: 11,
-                  fontWeight: 800,
+                  fontWeight: 700,
                 }}
               >
-                Auto-Approved (≤ ₹300 Policy)
-              </span>
-              <span
-                style={{
-                  background: '#EFF6FF',
-                  color: '#1D4ED8',
-                  border: '1px solid #BFDBFE',
-                  padding: '3px 10px',
-                  borderRadius: 999,
-                  fontSize: 11,
-                  fontWeight: 800,
-                }}
-              >
-                100% Autonomous
+                City Admin Review Required
               </span>
             </div>
-            <p style={{ margin: '8px 0 0', fontSize: 12, color: '#166534', lineHeight: 1.5, maxWidth: 720 }}>
-              The autonomous policy engine checks <code>totalPaise &le; 30000</code>. Micro-claims on items under ₹300 (e.g. ₹20 clay items, ₹100 bamboo crafts) bypass manual arbitration completely and are refunded immediately with zero human clicks, saving 15–20 minutes per investigation.
+            <p style={{ margin: '6px 0 0', fontSize: 12.5, color: 'var(--ca-muted, #64748B)', lineHeight: 1.5, maxWidth: 740 }}>
+              Every product-level Customer return request enters this queue individually (grouped/filterable by Parent Order ID) for City Admin review and fault determination before any pickup is assigned.
             </p>
           </div>
           <div style={{ textAlign: 'right' }}>
-            <span style={{ fontSize: '32px' }}>🛡️</span>
-            <div style={{ fontSize: '11px', color: '#15803d', fontWeight: 700 }}>Management-by-Exception</div>
+            <div style={{ fontSize: 11, color: 'var(--ca-green-text, #15803D)', fontWeight: 800, letterSpacing: '0.04em' }}>
+              PRD RETURN GOVERNANCE
+            </div>
           </div>
         </div>
       )}
 
-      {/* List of Return / Reverse Logistics Orders */}
+      {/* List of Individual Product-Wise Return Requests */}
       <div style={{ marginTop: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
-        {disputeOrders.map((order) => (
-          <div
-            key={order._id}
-            style={{
-              padding: 14,
-              borderRadius: 12,
-              background: '#FFFFFF',
-              border: '1px solid #FDBA74',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              flexWrap: 'wrap',
-              gap: 12,
-            }}
-          >
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <strong style={{ fontFamily: 'monospace', fontSize: 14 }}>#{order.orderReference}</strong>
-                <span
-                  style={{
-                    padding: '3px 9px',
-                    borderRadius: 999,
-                    fontSize: 11,
-                    fontWeight: 800,
-                    background: '#FFEDD5',
-                    color: '#9A3412',
-                  }}
-                >
-                  {order.fulfilmentStatus.toUpperCase()}
-                </span>
-                <span style={{ fontSize: 13, fontWeight: 700, color: '#0F172A' }}>
-                  {formatRupees(order.totalPaise)}
-                </span>
-                {order.totalPaise <= 30000 && (
-                  <span
+        {filteredReturnRows.map(({ rowKey, returnId, order, rr }, rowIdx) => {
+          const variantText = formatVariantSummary(rr.variantAttributes);
+          const returnPolicyOn = Boolean(rr.returnAllowedSnapshot);
+          const sellerLabel = rr.sellerName || order.sellerPickup?.sellerName || 'Quicky Seller';
+          const rrCode = formatRrLabel(rr, order.orderReference, rowIdx);
+
+          return (
+            <div key={rowKey} className="ca-return-row">
+              <div style={{ flex: '1 1 420px', minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <strong
                     style={{
-                      background: '#DCFCE7',
-                      color: '#166534',
-                      border: '1px solid #86EFAC',
-                      padding: '2px 8px',
-                      borderRadius: 999,
-                      fontSize: 10,
-                      fontWeight: 800,
+                      fontFamily: 'monospace',
+                      fontSize: 13.5,
+                      color: 'var(--ca-plum, #5B3FD9)',
+                      background: 'var(--ca-plum-soft, rgba(91, 63, 217, 0.1))',
+                      padding: '3px 8px',
+                      borderRadius: 6,
                     }}
                   >
-                    Auto-Approved (≤ ₹300 Policy)
-                  </span>
-                )}
-                {order.fulfilmentStatus === 'return_partner_assigned' && (
+                    {rrCode}
+                  </strong>
                   <span
                     style={{
-                      background: '#EFF6FF',
-                      color: '#1D4ED8',
-                      border: '1px solid #93C5FD',
+                      fontFamily: 'monospace',
+                      fontSize: 12,
+                      color: 'var(--ca-muted, #64748B)',
+                      background: 'var(--ca-surface, #FFFFFF)',
+                      border: '1px solid var(--ca-border, #E2E8F0)',
                       padding: '2px 8px',
-                      borderRadius: 999,
-                      fontSize: 10,
-                      fontWeight: 800,
+                      borderRadius: 6,
                     }}
                   >
-                    Reverse Courier Auto-Dispatched
+                    Parent #{order.orderReference}
                   </span>
-                )}
-                {order.fulfilmentStatus === 'return_delivered_to_seller' && (
                   <span
                     style={{
-                      background: '#E0E7FF',
-                      color: '#3730A3',
-                      border: '1px solid #A5B4FC',
-                      padding: '2px 8px',
+                      padding: '3px 9px',
                       borderRadius: 999,
-                      fontSize: 10,
+                      fontSize: 11,
                       fontWeight: 800,
+                      background:
+                        rr.status === 'rejected'
+                          ? 'var(--ca-red-soft, #FEF2F2)'
+                          : rr.status === 'refund_completed'
+                            ? 'var(--ca-green-soft, #ECFDF5)'
+                            : 'var(--ca-amber-soft, #FFFBEB)',
+                      color:
+                        rr.status === 'rejected'
+                          ? 'var(--ca-red-text, #B91C1C)'
+                          : rr.status === 'refund_completed'
+                            ? 'var(--ca-green-text, #15803D)'
+                            : 'var(--ca-amber-text, #B45309)',
+                      border: `1px solid ${
+                        rr.status === 'rejected'
+                          ? 'var(--ca-red-border, #FECACA)'
+                          : rr.status === 'refund_completed'
+                            ? 'var(--ca-green-border, #A7F3D0)'
+                            : 'var(--ca-amber-border, #FDE68A)'
+                      }`,
                     }}
                   >
-                    Awaiting Super Admin Refund
+                    {rr.status.replaceAll('_', ' ').toUpperCase()}
                   </span>
-                )}
-              </div>
-              <div style={{ fontSize: 12, color: '#475569', marginTop: 4 }}>
-                Customer: <strong>{order.customerName}</strong> · Reason:{' '}
-                <strong>{order.returnRequest?.reasonCode?.replaceAll('_', ' ').toUpperCase() || 'DAMAGED'}</strong> — &ldquo;
-                {order.returnRequest?.reasonText || 'Product discrepancy reported'}&rdquo;
-              </div>
-              {order.returnRequest?.arbitration?.decision && (
-                <div style={{ fontSize: 12, color: '#1E40AF', marginTop: 3, fontWeight: 600 }}>
-                  Arbitration: {order.returnRequest.arbitration.decision.toUpperCase()} · Fault:{' '}
-                  {order.returnRequest.arbitration.faultAttribution?.replaceAll('_', ' ').toUpperCase() || 'NONE'}
-                  {order.returnRequest.arbitration.penaltyAmountPaise
-                    ? ` · Penalty Fixed: ${formatRupees(order.returnRequest.arbitration.penaltyAmountPaise)}`
-                    : ''}
+                  <span
+                    style={{
+                      padding: '3px 9px',
+                      borderRadius: 999,
+                      fontSize: 10.5,
+                      fontWeight: 700,
+                      background: returnPolicyOn ? 'var(--ca-green-soft, #ECFDF5)' : 'var(--ca-amber-soft, #FFFBEB)',
+                      color: returnPolicyOn ? 'var(--ca-green-text, #15803D)' : 'var(--ca-amber-text, #B45309)',
+                      border: `1px solid ${returnPolicyOn ? 'var(--ca-green-border, #A7F3D0)' : 'var(--ca-amber-border, #FDE68A)'}`,
+                    }}
+                  >
+                    {returnPolicyOn ? 'Snapshot: Return ON' : 'Snapshot: Return OFF (Complaint)'}
+                  </span>
+                  <span style={{ fontSize: 13.5, fontWeight: 800, color: 'var(--ca-text, #0F172A)' }}>
+                    {formatRupees(rr.eligibleAmountPaise ?? order.totalPaise)}
+                  </span>
+                  {rr.status === 'partner_assigned' && (
+                    <span
+                      style={{
+                        background: 'var(--ca-blue-soft, #EFF6FF)',
+                        color: 'var(--ca-blue-text, #1D4ED8)',
+                        border: '1px solid var(--ca-blue-border, #BFDBFE)',
+                        padding: '2px 8px',
+                        borderRadius: 999,
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                      }}
+                    >
+                      Pickup Assigned ({rr.reverseDeliveryPartner?.name || 'Partner'})
+                    </span>
+                  )}
+                  {rr.status === 'delivered_to_seller' && !rr.sellerReceiptConfirmed && (
+                    <span
+                      style={{
+                        background: 'var(--ca-amber-soft, #FFFBEB)',
+                        color: 'var(--ca-amber-text, #B45309)',
+                        border: '1px solid var(--ca-amber-border, #FDE68A)',
+                        padding: '2px 8px',
+                        borderRadius: 999,
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                      }}
+                    >
+                      Awaiting Seller &ldquo;Received&rdquo; · Refund On Hold · Partner Duty Active
+                    </span>
+                  )}
+                  {rr.status === 'delivered_to_seller' && rr.sellerReceiptConfirmed && (
+                    <span
+                      style={{
+                        background: 'var(--ca-green-soft, #ECFDF5)',
+                        color: 'var(--ca-green-text, #15803D)',
+                        border: '1px solid var(--ca-green-border, #A7F3D0)',
+                        padding: '2px 8px',
+                        borderRadius: 999,
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                      }}
+                    >
+                      ✓ Seller Pressed Received — Ready for Final Verification
+                    </span>
+                  )}
+                  {rr.status === 'seller_refused' && (
+                    <span
+                      style={{
+                        background: 'var(--ca-red-soft, #FEF2F2)',
+                        color: 'var(--ca-red-text, #B91C1C)',
+                        border: '1px solid var(--ca-red-border, #FECACA)',
+                        padding: '2px 8px',
+                        borderRadius: 999,
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                      }}
+                    >
+                      Seller Refused Return Parcel · Refund On Hold · Partner Duty Active
+                    </span>
+                  )}
+                  {rr.status === 'ready_for_refund' && (
+                    <span
+                      style={{
+                        background: 'var(--ca-plum-soft, rgba(91, 63, 217, 0.1))',
+                        color: 'var(--ca-plum, #5B3FD9)',
+                        border: '1px solid var(--ca-border-strong, #CBD5E1)',
+                        padding: '2px 8px',
+                        borderRadius: 999,
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                      }}
+                    >
+                      Refund Approved — Awaiting Super Admin (T+2 days)
+                    </span>
+                  )}
                 </div>
-              )}
-            </div>
 
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-              {order.fulfilmentStatus === 'return_requested' && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedOrder(order)}
-                  style={{
-                    background: '#EA580C',
-                    color: '#FFFFFF',
-                    border: 'none',
-                    borderRadius: 8,
-                    padding: '9px 14px',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                  }}
-                >
-                  🔍 Inspect 5-Angle Photos & Arbitrate
-                </button>
-              )}
+                <div style={{ fontSize: 13, color: 'var(--ca-text, #0F172A)', marginTop: 8 }}>
+                  Product: <strong>{rr.productName || order.items[0]?.productName || 'Order Item'}</strong>
+                  {variantText ? ` (${variantText})` : ''} · Full Qty: <strong>{rr.quantity ?? 1}</strong> · Seller: <strong>{sellerLabel}</strong>
+                </div>
+                <div style={{ fontSize: 12.5, color: 'var(--ca-muted, #64748B)', marginTop: 4 }}>
+                  Customer: <strong style={{ color: 'var(--ca-text-soft, #334155)' }}>{order.customerName}</strong> · Reason:{' '}
+                  <strong style={{ color: 'var(--ca-text-soft, #334155)' }}>{rr.reasonCode?.replaceAll('_', ' ').toUpperCase() || 'DAMAGED'}</strong> — &ldquo;
+                  {rr.reasonText || 'Product discrepancy reported'}&rdquo;
+                  {rr.requestedAt ? ` · ${new Date(rr.requestedAt).toLocaleString('en-IN')}` : ''}
+                </div>
+                {rr.arbitration?.decision && (
+                  <div style={{ fontSize: 12, color: 'var(--ca-blue-text, #1D4ED8)', marginTop: 4, fontWeight: 600 }}>
+                    Decision: {rr.arbitration.decision.toUpperCase()} · Fault:{' '}
+                    {rr.arbitration.faultAttribution?.replaceAll('_', ' ').toUpperCase() || 'PENDING'}
+                    {rr.arbitration.faultAttribution === 'customer_fault'
+                      ? ' (Customer pays ₹10/3km + ₹5/km + ₹5 Quicky commission)'
+                      : rr.arbitration.faultAttribution === 'seller_fault'
+                        ? ' (Seller pays return charge · Customer eligible full refund)'
+                        : ''}
+                    {rr.arbitration.penaltyAmountPaise
+                      ? ` · Extra Penalty: ${formatRupees(rr.arbitration.penaltyAmountPaise)}`
+                      : ''}
+                  </div>
+                )}
+                {rr.status === 'seller_refused' && (
+                  <div style={{ fontSize: 12, color: 'var(--ca-red-text, #B91C1C)', marginTop: 4, fontWeight: 700 }}>
+                    Seller Refusal Reason: {rr.sellerRefusalReason || 'Seller refused returned parcel at handover.'}
+                  </div>
+                )}
+              </div>
 
-              {order.fulfilmentStatus === 'return_accepted' && (
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                  <select
-                    value={selectedReversePartnerId}
-                    onChange={(e) => setSelectedReversePartnerId(e.target.value)}
-                    style={{ padding: '7px 10px', borderRadius: 8, fontSize: 12 }}
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', flexShrink: 0 }}>
+                {rr.status === 'requested' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedDispute({ order, rr: { ...rr, returnRequestId: rrCode }, returnId });
+                      setDecision('approved');
+                      setFaultAttribution(
+                        rr.reasonCode === 'changed_mind' || rr.reasonCode === 'size_fit'
+                          ? 'customer_fault'
+                          : 'seller_fault',
+                      );
+                      setPenaltyRupees('0');
+                      setFeedback(null);
+                    }}
+                    style={{
+                      background: 'var(--ca-active-nav, linear-gradient(135deg, #5B3FD9 0%, #7C5CE6 100%))',
+                      color: '#FFFFFF',
+                      border: 'none',
+                      borderRadius: 10,
+                      padding: '10px 16px',
+                      fontSize: 13,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      boxShadow: '0 4px 12px rgba(91, 63, 217, 0.28)',
+                    }}
                   >
-                    <option value="">Select Nearest ONLINE Partner ({onlineAvailablePartners.length} available)</option>
-                    {onlineAvailablePartners.map((p) => (
-                      <option key={p._id || p.id} value={p._id || p.id}>
-                        {p.name || p.phoneE164} · ONLINE & AVAILABLE {p.distanceKm != null ? `(${p.distanceKm} km)` : ''}
-                      </option>
-                    ))}
-                  </select>
+                    Inspect &amp; Decide ({rrCode})
+                  </button>
+                )}
+
+                {rr.status === 'accepted' && (
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <select
+                      className="ca-return-control"
+                      value={selectedReversePartnerId}
+                      onChange={(e) => setSelectedReversePartnerId(e.target.value)}
+                      style={{ width: 'auto', minWidth: 230 }}
+                    >
+                      <option value="">Select Nearest ONLINE Partner ({onlineAvailablePartners.length} available)</option>
+                      {onlineAvailablePartners.map((p) => (
+                        <option key={p._id || p.id} value={p._id || p.id}>
+                          {p.name || p.phoneE164} · ONLINE &amp; AVAILABLE {p.distanceKm != null ? `(${p.distanceKm} km)` : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => handleAssignReversePartner(order._id, returnId, rrCode)}
+                      style={{
+                        background: 'var(--ca-active-nav, #5B3FD9)',
+                        color: '#FFFFFF',
+                        border: 'none',
+                        borderRadius: 10,
+                        padding: '10px 15px',
+                        fontSize: 13,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Assign Separate Return Pickup
+                    </button>
+                  </div>
+                )}
+
+                {rr.status === 'delivered_to_seller' && rr.sellerReceiptConfirmed && (
                   <button
                     type="button"
                     disabled={submitting}
-                    onClick={() => handleAssignReversePartner(order._id)}
+                    onClick={() => handleEscalateRefund(order._id, false, returnId, rrCode)}
                     style={{
-                      background: '#2563EB',
+                      background: 'var(--ca-green, #16A34A)',
                       color: '#FFFFFF',
                       border: 'none',
-                      borderRadius: 8,
-                      padding: '8px 14px',
+                      borderRadius: 10,
+                      padding: '10px 16px',
+                      fontSize: 13,
                       fontWeight: 700,
                       cursor: 'pointer',
                     }}
                   >
-                    🚚 Dispatch Reverse Pickup Partner
+                    ✓ Final Verification &amp; Approve Refund
                   </button>
-                </div>
-              )}
+                )}
 
-              {order.fulfilmentStatus === 'return_delivered_to_seller' && (
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => handleEscalateRefund(order._id)}
-                  style={{
-                    background: '#16A34A',
-                    color: '#FFFFFF',
-                    border: 'none',
-                    borderRadius: 8,
-                    padding: '9px 14px',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                  }}
-                >
-                  ✓ Verify Seller Receipt & Move to READY_FOR_REFUND
-                </button>
-              )}
-            </div>
-          </div>
-        ))}
-      </div>
+                {rr.status === 'delivered_to_seller' && !rr.sellerReceiptConfirmed && (
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--ca-amber-text, #B45309)' }}>
+                      Refund held until Seller presses &ldquo;Received&rdquo;
+                    </span>
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => handleEscalateRefund(order._id, true, returnId, rrCode)}
+                      style={{
+                        background: 'var(--ca-amber, #D97706)',
+                        color: '#FFFFFF',
+                        border: 'none',
+                        borderRadius: 10,
+                        padding: '9px 14px',
+                        fontWeight: 700,
+                        fontSize: 12.5,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Resolve Exceptionally
+                    </button>
+                  </div>
+                )}
 
-      {/* Side-by-Side Visual Comparison & Fault Attribution Modal */}
-      {selectedOrder && (
-        <div
-          style={{
-            marginTop: 16,
-            padding: 20,
-            borderRadius: 14,
-            background: '#FFFFFF',
-            border: '2px solid #7C2D12',
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-            <div>
-              <h4 style={{ margin: 0, fontSize: 16, color: '#7C2D12' }}>
-                ⚖️ Visual Comparison & Penalty Fixation — Order #{selectedOrder.orderReference}
-              </h4>
-              <div style={{ fontSize: 12, color: '#475569', marginTop: 2 }}>
-                Compare Seller&apos;s 5 mandatory pre-dispatch verification images against Customer&apos;s box & fault evidence.
+                {rr.status === 'seller_refused' && (
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => handleEscalateRefund(order._id, true, returnId, rrCode)}
+                    style={{
+                      background: 'var(--ca-red, #DC2626)',
+                      color: '#FFFFFF',
+                      border: 'none',
+                      borderRadius: 10,
+                      padding: '10px 16px',
+                      fontSize: 13,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Resolve Seller Refusal &amp; Approve Refund
+                  </button>
+                )}
               </div>
             </div>
-            <button type="button" className="secondary" onClick={() => setSelectedOrder(null)}>
-              Close
+          );
+        })}
+      </div>
+
+      {/* Side-by-Side Visual Comparison & Fault Attribution Panel (Scoped to Selected Return Request) */}
+      {selectedDispute && (
+        <div className="ca-return-modal">
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'flex-start',
+              gap: 12,
+              flexWrap: 'wrap',
+              paddingBottom: 14,
+              marginBottom: 16,
+              borderBottom: '1px solid var(--ca-border, #E2E8F0)',
+            }}
+          >
+            <div>
+              <h4 style={{ margin: 0, fontSize: 16.5, fontWeight: 800, color: 'var(--ca-text, #0F172A)' }}>
+                Return Review — {selectedDispute.rr.returnRequestId || 'Return Request'} · {selectedDispute.rr.productName || 'Product'} (Qty {selectedDispute.rr.quantity ?? 1})
+              </h4>
+              <div style={{ fontSize: 12.5, color: 'var(--ca-muted, #64748B)', marginTop: 4 }}>
+                Parent Order <strong style={{ color: 'var(--ca-text-soft, #334155)' }}>#{selectedDispute.order.orderReference}</strong> · Seller:{' '}
+                <strong style={{ color: 'var(--ca-text-soft, #334155)' }}>
+                  {selectedDispute.rr.sellerName || selectedDispute.order.sellerPickup?.sellerName || 'Quicky Seller'}
+                </strong>{' '}
+                · Policy Snapshot:{' '}
+                <strong style={{ color: selectedDispute.rr.returnAllowedSnapshot ? 'var(--ca-green-text, #15803D)' : 'var(--ca-amber-text, #B45309)' }}>
+                  {selectedDispute.rr.returnAllowedSnapshot ? 'Return ON' : 'Return OFF (Complaint)'}
+                </strong>
+              </div>
+            </div>
+            <button type="button" className="ca-return-btn-ghost" onClick={() => setSelectedDispute(null)}>
+              ✕ Close Review
             </button>
           </div>
 
           {/* Side-by-Side Gallery */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 16 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 16 }}>
             {/* Seller 5 Pre-Dispatch Inspection Photos */}
-            <div style={{ padding: 14, borderRadius: 12, background: '#F8FAFC', border: '1px solid #CBD5E1' }}>
-              <div style={{ fontSize: 13, fontWeight: 800, color: '#0F172A', marginBottom: 8 }}>
-                🛡️ Seller&apos;s 5 Pre-Dispatch Inspection Photos (Ground Truth)
+            <div
+              style={{
+                padding: 16,
+                borderRadius: 12,
+                background: 'var(--ca-surface, #FFFFFF)',
+                border: '1px solid var(--ca-border, #E2E8F0)',
+              }}
+            >
+              <div style={{ fontSize: 13, fontWeight: 800, color: 'var(--ca-text, #0F172A)', marginBottom: 10 }}>
+                Seller&apos;s Pre-Dispatch Inspection Photos (Ground Truth)
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(105px, 1fr))', gap: 8 }}>
-                {(selectedOrder.preDispatchInspection?.imageUrls?.length === 5
-                  ? selectedOrder.preDispatchInspection.imageUrls.map((url, idx) => ({
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(96px, 1fr))', gap: 10 }}>
+                {(selectedDispute.order.preDispatchInspection?.imageUrls?.length === 5
+                  ? selectedDispute.order.preDispatchInspection.imageUrls.map((url, idx) => ({
                       label: `Angle ${idx + 1}`,
                       url,
                     }))
                   : DEFAULT_SELLER_5_ANGLES
                 ).map((item, idx) => (
-                  <div
+                  <a
                     key={idx}
+                    href={resolveProductImageUrl(item.url)}
+                    target="_blank"
+                    rel="noreferrer"
                     style={{
                       padding: 6,
-                      borderRadius: 8,
-                      background: '#FFFFFF',
-                      border: '1px solid #E2E8F0',
+                      borderRadius: 10,
+                      background: 'var(--ca-surface-subtle, #F8FAFC)',
+                      border: '1px solid var(--ca-border, #E2E8F0)',
                       textAlign: 'center',
+                      textDecoration: 'none',
+                      display: 'block',
                     }}
                   >
                     <img
                       src={resolveProductImageUrl(item.url)}
                       alt={item.label}
-                      style={{ width: '100%', height: 74, objectFit: 'cover', borderRadius: 6 }}
+                      style={{ width: '100%', height: 74, objectFit: 'cover', borderRadius: 6, display: 'block' }}
                     />
-                    <div style={{ fontSize: 10, fontWeight: 700, color: '#334155', marginTop: 4 }}>{item.label}</div>
-                  </div>
+                    <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--ca-muted, #64748B)', marginTop: 5 }}>
+                      {item.label}
+                    </div>
+                  </a>
                 ))}
               </div>
             </div>
 
             {/* Customer Box Condition + Product Fault Photos */}
-            <div style={{ padding: 14, borderRadius: 12, background: '#FEF2F2', border: '1px solid #FECACA' }}>
-              <div style={{ fontSize: 13, fontWeight: 800, color: '#991B1B', marginBottom: 8 }}>
-                📸 Customer Return Evidence (Outer Box + Product Fault Close-Ups)
+            <div
+              style={{
+                padding: 16,
+                borderRadius: 12,
+                background: 'var(--ca-red-soft, #FEF2F2)',
+                border: '1px solid var(--ca-red-border, #FECACA)',
+              }}
+            >
+              <div style={{ fontSize: 13, fontWeight: 800, color: 'var(--ca-red-text, #B91C1C)', marginBottom: 8 }}>
+                Customer Return Evidence ({selectedDispute.rr.returnRequestId || 'Item'})
               </div>
-              <div style={{ fontSize: 12, color: '#7F1D1D', marginBottom: 8 }}>
-                <strong>Reason ({selectedOrder.returnRequest?.reasonCode?.toUpperCase()}):</strong>{' '}
-                {selectedOrder.returnRequest?.reasonText}
+              <div
+                style={{
+                  fontSize: 12.5,
+                  color: 'var(--ca-text, #0F172A)',
+                  background: 'var(--ca-surface, #FFFFFF)',
+                  border: '1px solid var(--ca-red-border, #FECACA)',
+                  borderRadius: 8,
+                  padding: '8px 10px',
+                  marginBottom: 10,
+                }}
+              >
+                <strong style={{ color: 'var(--ca-red-text, #B91C1C)' }}>
+                  Reason ({selectedDispute.rr.reasonCode?.replaceAll('_', ' ').toUpperCase()}):
+                </strong>{' '}
+                {selectedDispute.rr.reasonText}
               </div>
-              <div style={{ fontSize: 11, fontWeight: 700, color: '#991B1B', marginBottom: 4 }}>
+              <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--ca-text-soft, #334155)', marginBottom: 6 }}>
                 Outer Box Condition Images:
               </div>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
-                {(selectedOrder.returnRequest?.boxConditionImages?.length
-                  ? selectedOrder.returnRequest.boxConditionImages
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
+                {(selectedDispute.rr.boxConditionImages?.length
+                  ? selectedDispute.rr.boxConditionImages
                   : SAMPLE_BOX_IMAGES
                 ).map((url, idx) => (
-                  <img
-                    key={idx}
-                    src={resolveProductImageUrl(url)}
-                    alt={`Box ${idx + 1}`}
-                    style={{ width: 82, height: 74, objectFit: 'cover', borderRadius: 6, border: '2px solid #EF4444' }}
-                  />
+                  <a key={idx} href={resolveProductImageUrl(url)} target="_blank" rel="noreferrer">
+                    <img
+                      src={resolveProductImageUrl(url)}
+                      alt={`Box ${idx + 1}`}
+                      style={{
+                        width: 84,
+                        height: 76,
+                        objectFit: 'cover',
+                        borderRadius: 8,
+                        border: '1.5px solid var(--ca-red-border, #FCA5A5)',
+                        display: 'block',
+                      }}
+                    />
+                  </a>
                 ))}
               </div>
-              <div style={{ fontSize: 11, fontWeight: 700, color: '#991B1B', marginBottom: 4 }}>
+              <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--ca-text-soft, #334155)', marginBottom: 6 }}>
                 Product Defect Close-Up Images:
               </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                {(selectedOrder.returnRequest?.productFaultImages?.length
-                  ? selectedOrder.returnRequest.productFaultImages
+                {(selectedDispute.rr.productFaultImages?.length
+                  ? selectedDispute.rr.productFaultImages
                   : SAMPLE_FAULT_IMAGES
                 ).map((url, idx) => (
-                  <img
-                    key={idx}
-                    src={resolveProductImageUrl(url)}
-                    alt={`Defect ${idx + 1}`}
-                    style={{ width: 82, height: 74, objectFit: 'cover', borderRadius: 6, border: '2px solid #DC2626' }}
-                  />
+                  <a key={idx} href={resolveProductImageUrl(url)} target="_blank" rel="noreferrer">
+                    <img
+                      src={resolveProductImageUrl(url)}
+                      alt={`Defect ${idx + 1}`}
+                      style={{
+                        width: 84,
+                        height: 76,
+                        objectFit: 'cover',
+                        borderRadius: 8,
+                        border: '1.5px solid var(--ca-red-border, #FCA5A5)',
+                        display: 'block',
+                      }}
+                    />
+                  </a>
                 ))}
               </div>
             </div>
           </div>
 
           {/* Arbitration & Fault Allocation Form */}
-          <form onSubmit={handleArbitrate} style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
-              <label style={{ fontSize: 13, fontWeight: 700 }}>
-                1. Arbitration Decision *
+          <form
+            onSubmit={handleArbitrate}
+            style={{
+              marginTop: 18,
+              paddingTop: 16,
+              borderTop: '1px solid var(--ca-border, #E2E8F0)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 14,
+            }}
+          >
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 14 }}>
+              <label className="ca-return-field">
+                <span className="ca-return-field-label">1. City Admin Decision *</span>
                 <select
+                  className="ca-return-control"
                   value={decision}
                   onChange={(e) => setDecision(e.target.value as 'approved' | 'rejected')}
-                  style={{ marginTop: 4 }}
                 >
-                  <option value="approved">✓ Approve Return (RETURN_ACCEPTED)</option>
-                  <option value="rejected">✕ Reject Return (RETURN_REJECTED)</option>
+                  <option value="approved">✓ Approve Return (Proceed to Separate Pickup)</option>
+                  <option value="rejected">✕ Reject Return (Notify Customer with Reason)</option>
                 </select>
               </label>
 
               {decision === 'approved' && (
-                <label style={{ fontSize: 13, fontWeight: 700 }}>
-                  2. Mandatory Fault Attribution *
+                <label className="ca-return-field">
+                  <span className="ca-return-field-label">2. Fault Determination * (Return Charges)</span>
                   <select
+                    className="ca-return-control"
                     value={faultAttribution}
-                    onChange={(e) => setFaultAttribution(e.target.value as ReturnFaultAttribution)}
-                    style={{ marginTop: 4 }}
+                    onChange={(e) => {
+                      const next = e.target.value as ReturnFaultAttribution;
+                      setFaultAttribution(next);
+                      if (next !== 'seller_fault') setPenaltyRupees('0');
+                    }}
                   >
-                    <option value="seller_fault">Seller Fault (Pre-dispatch / Packaging Discrepancy → SELLER_PENALTY_PENDING)</option>
-                    <option value="no_fault">Standard Return / No Fault (₹0 Penalty)</option>
+                    <option value="seller_fault">Seller Fault — Seller pays return charge · Full eligible refund</option>
+                    <option value="customer_fault">Customer Fault — ₹10/3 km + ₹5/extra km + ₹5 commission deducted</option>
                   </select>
                 </label>
               )}
 
-              {decision === 'approved' && faultAttribution !== 'no_fault' && (
-                <label style={{ fontSize: 13, fontWeight: 700 }}>
-                  3. Penalty Amount (₹ INR) *
+              {decision === 'approved' && faultAttribution === 'seller_fault' && (
+                <label className="ca-return-field">
+                  <span className="ca-return-field-label">3. Additional Seller Penalty (₹ INR, Optional)</span>
                   <input
+                    className="ca-return-control"
                     type="number"
                     min="0"
                     step="10"
-                    required
                     value={penaltyRupees}
                     onChange={(e) => setPenaltyRupees(e.target.value)}
-                    placeholder="e.g. 150"
-                    style={{ marginTop: 4 }}
+                    placeholder="0"
                   />
                 </label>
               )}
             </div>
 
-            <label style={{ fontSize: 13, fontWeight: 700 }}>
-              Arbitration Rationale & Penalty Ledger Note *
-              <input
+            <label className="ca-return-field">
+              <span className="ca-return-field-label">Decision Rationale &amp; Audit Note *</span>
+              <textarea
+                className="ca-return-control"
                 required
+                rows={2}
                 value={reviewNote}
                 onChange={(e) => setReviewNote(e.target.value)}
-                placeholder="Enter detailed visual inspection finding..."
-                style={{ marginTop: 4 }}
+                placeholder="Enter detailed visual inspection finding comparing Seller pre-dispatch photos and Customer evidence..."
+                style={{ minHeight: 72, resize: 'vertical' }}
               />
             </label>
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-              <button type="button" className="secondary" onClick={() => setSelectedOrder(null)}>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <button type="button" className="ca-return-btn-ghost" onClick={() => setSelectedDispute(null)}>
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={submitting}
                 style={{
-                  background: decision === 'approved' ? '#16A34A' : '#DC2626',
+                  background: decision === 'approved' ? 'var(--ca-green, #16A34A)' : 'var(--ca-red, #DC2626)',
                   color: '#FFFFFF',
                   border: 'none',
-                  borderRadius: 8,
-                  padding: '10px 18px',
+                  borderRadius: 10,
+                  padding: '11px 20px',
+                  fontSize: 13.5,
                   fontWeight: 800,
-                  cursor: 'pointer',
+                  cursor: submitting ? 'not-allowed' : 'pointer',
+                  opacity: submitting ? 0.7 : 1,
+                  boxShadow:
+                    decision === 'approved'
+                      ? '0 4px 14px rgba(22, 163, 74, 0.32)'
+                      : '0 4px 14px rgba(220, 38, 38, 0.32)',
                 }}
               >
                 {submitting
-                  ? 'Saving Arbitration…'
+                  ? 'Saving Decision…'
                   : decision === 'approved'
-                    ? `Confirm RETURN_ACCEPTED${faultAttribution !== 'no_fault' ? ` & Fix ₹${penaltyRupees || 0} Penalty` : ''}`
-                    : 'Confirm RETURN_REJECTED'}
+                    ? `✓ Approve ${selectedDispute.rr.returnRequestId || 'Return'} (${faultAttribution === 'customer_fault' ? 'Customer Fault' : 'Seller Fault'})`
+                    : `✕ Reject ${selectedDispute.rr.returnRequestId || 'Return'} & Notify Customer`}
               </button>
             </div>
           </form>
@@ -1685,16 +2766,67 @@ export const DeliveryPartnerPaySlipPanel: React.FC = () => {
 
         <div style={{ padding: 16, borderRadius: 12, background: 'var(--dp-surface-purple, #FAF5FF)', border: '1.5px solid var(--dp-surface-purple-border, #D8B4FE)' }}>
           <div style={{ fontSize: 12, color: 'var(--dp-surface-purple-text, #6B21A8)', fontWeight: 700 }}>
-            Total Payment to Rider
+            Pending Payable Balance
           </div>
-          <div style={{ fontSize: 24, fontWeight: 900, color: 'var(--dp-surface-purple-text, #4A0E4E)', marginTop: 4 }}>
+          <div style={{ fontSize: 24, fontWeight: 900, color: data.netSettlementPaise === 0 ? 'var(--dp-surface-green-text, #16A34A)' : 'var(--dp-surface-purple-text, #4A0E4E)', marginTop: 4 }}>
             {formatRupees(data.netSettlementPaise)}
           </div>
-          <div style={{ fontSize: 11, color: 'var(--dp-surface-purple-text, #6B21A8)', fontWeight: 600, marginTop: 2, opacity: 0.9 }}>
-            Direct Bank / UPI Disbursement
+          <div style={{ fontSize: 11, color: data.netSettlementPaise === 0 ? 'var(--dp-surface-green-text, #16A34A)' : 'var(--dp-surface-purple-text, #6B21A8)', fontWeight: 700, marginTop: 2 }}>
+            {data.netSettlementPaise === 0 && (data.alreadyDisbursedPaise ?? 0) > 0
+              ? '✓ All Paid by Super Admin'
+              : 'Direct Bank / UPI Disbursement'}
+          </div>
+        </div>
+
+        <div style={{ padding: 16, borderRadius: 12, background: 'var(--dp-surface-green, #ECFDF5)', border: '1px solid var(--dp-surface-green-border, #A7F3D0)' }}>
+          <div style={{ fontSize: 12, color: 'var(--dp-surface-green-text, #15803D)', fontWeight: 700 }}>
+            Already Paid by Quicky
+          </div>
+          <div style={{ fontSize: 24, fontWeight: 900, color: 'var(--dp-surface-green-text, #15803D)', marginTop: 4 }}>
+            {formatRupees(data.alreadyDisbursedPaise ?? 0)}
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--dp-surface-green-text, #166534)', fontWeight: 600, marginTop: 2, opacity: 0.9 }}>
+            Gross Earned: {formatRupees(data.grossDeliveryEarningsPaise)}
           </div>
         </div>
       </div>
+
+      {data.payoutHistory && data.payoutHistory.length > 0 && (
+        <div style={{ marginTop: 14 }}>
+          <div style={{ fontSize: 13, fontWeight: 800, color: 'var(--dp-text, #0F172A)', marginBottom: 8 }}>
+            Payouts Received from Quicky:
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {data.payoutHistory.slice(0, 6).map((p) => (
+              <div
+                key={p._id}
+                style={{
+                  padding: '9px 12px',
+                  borderRadius: 10,
+                  background: 'var(--dp-surface-green, #ECFDF5)',
+                  border: '1px solid var(--dp-surface-green-border, #A7F3D0)',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                  fontSize: 12,
+                }}
+              >
+                <div>
+                  <strong style={{ fontFamily: 'monospace' }}>{p.utrReference || p.payoutReference}</strong>
+                  <span style={{ marginLeft: 8, opacity: 0.8 }}>
+                    {new Date(p.disbursedAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
+                  </span>
+                </div>
+                <strong style={{ color: 'var(--dp-surface-green-text, #15803D)' }}>
+                  ✓ Paid {formatRupees(p.netPaidPaise)}
+                </strong>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Guaranteed Rate Banner */}
       <div
@@ -1777,6 +2909,9 @@ export const SuperAdminRefundsAndSettlementsView: React.FC = () => {
   const [ledger, setLedger] = useState<SuperAdminSettlementsLedgerResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [processingId, setProcessingId] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [utrByOrder, setUtrByOrder] = useState<Record<string, string>>({});
+  const [methodByOrder, setMethodByOrder] = useState<Record<string, 'upi' | 'bank_transfer' | 'payu'>>({});
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const loadLedger = async () => {
@@ -1795,15 +2930,35 @@ export const SuperAdminRefundsAndSettlementsView: React.FC = () => {
     void loadLedger();
   }, []);
 
-  const handleProcessRefund = async (orderId: string, orderReference: string) => {
-    setProcessingId(orderId);
+  const copyValue = (val: string, key: string) => {
+    void navigator.clipboard.writeText(val);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 2000);
+  };
+
+  const handleProcessRefund = async (
+    orderId: string,
+    orderReference: string,
+    fallbackMethod: 'upi' | 'bank_transfer' | 'payu',
+    returnId?: string,
+    returnRequestId?: string,
+  ) => {
+    const rowKey = returnId ? `${orderId}:${returnId}` : orderId;
+    const utr = (utrByOrder[rowKey] || '').trim();
+    const paymentMethod = methodByOrder[rowKey] || fallbackMethod;
+    setProcessingId(rowKey);
     setFeedback(null);
     try {
-      await api.processSuperAdminRefund(orderId);
+      await api.processSuperAdminRefund(orderId, {
+        paymentMethod,
+        ...(returnId ? { returnId } : {}),
+        ...(utr.length >= 6 ? { utrReference: utr } : {}),
+      });
       setFeedback({
         type: 'success',
-        text: `Refund disbursed to Customer's linked bank account for Order #${orderReference} (REFUND_COMPLETED)!`,
+        text: `Refund disbursed to Customer's bank/UPI account for ${returnRequestId ? `${returnRequestId} (` : ''}Order #${orderReference}${returnRequestId ? ')' : ''} (REFUND_COMPLETED)!`,
       });
+      setUtrByOrder((prev) => ({ ...prev, [rowKey]: '' }));
       await loadLedger();
     } catch (err) {
       setFeedback({
@@ -1826,7 +2981,7 @@ export const SuperAdminRefundsAndSettlementsView: React.FC = () => {
   };
 
   if (loading && !ledger) {
-    return <div style={{ padding: 20 }}>Loading Super Admin Settlements & Penalty Ledger…</div>;
+    return <div style={{ padding: 20 }}>Loading Super Admin Refunds, Bank Accounts &amp; Settlement Ledger…</div>;
   }
   if (!ledger) return null;
 
@@ -1848,152 +3003,528 @@ export const SuperAdminRefundsAndSettlementsView: React.FC = () => {
         </div>
       )}
 
-      {/* Priority Refund Alert Banner for READY_FOR_REFUND Orders */}
+      {/* Priority Customer Return Refund Queue with Exact Calculated Refund & Full Bank/UPI Details */}
       <div
         style={{
-          padding: 18,
-          borderRadius: 14,
-          background: ledger.pendingRefundOrders.length > 0 ? '#FEF2F2' : '#F0FDF4',
-          border: `2px solid ${ledger.pendingRefundOrders.length > 0 ? '#EF4444' : '#22C55E'}`,
+          padding: 20,
+          borderRadius: 16,
+          background: 'var(--sa-surface, #FFFFFF)',
+          border: `1px solid ${ledger.pendingRefundOrders.length > 0 ? 'var(--sa-red-border, #FECACA)' : 'var(--sa-green-border, #A7F3D0)'}`,
+          borderTop: `3px solid ${ledger.pendingRefundOrders.length > 0 ? 'var(--sa-red, #DC2626)' : 'var(--sa-green, #16A34A)'}`,
+          color: 'var(--sa-text, #0F172A)',
+          boxShadow: 'var(--sa-shadow, 0 2px 12px rgba(15, 23, 42, 0.05))',
         }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
           <div>
             <span
               style={{
-                padding: '3px 10px',
+                padding: '4px 11px',
                 borderRadius: 999,
                 fontSize: 11,
                 fontWeight: 800,
-                background: ledger.pendingRefundOrders.length > 0 ? '#DC2626' : '#16A34A',
-                color: '#FFFFFF',
+                background: ledger.pendingRefundOrders.length > 0 ? 'var(--sa-red-soft, #FEF2F2)' : 'var(--sa-green-soft, #ECFDF5)',
+                color: ledger.pendingRefundOrders.length > 0 ? 'var(--sa-red-text, #B91C1C)' : 'var(--sa-green-text, #15803D)',
+                border: `1px solid ${ledger.pendingRefundOrders.length > 0 ? 'var(--sa-red-border, #FECACA)' : 'var(--sa-green-border, #A7F3D0)'}`,
               }}
             >
               {ledger.pendingRefundOrders.length > 0
-                ? `🚨 PRIORITY REFUND QUEUE (${ledger.pendingRefundOrders.length} READY_FOR_REFUND)`
-                : '✓ ALL ESCALATED REFUNDS DISBURSED'}
+                ? `CUSTOMER RETURN REFUNDS PENDING (${ledger.pendingRefundOrders.length} · ${formatRupees(ledger.summary.pendingRefundsAmountPaise ?? 0)})`
+                : '✓ ALL APPROVED CUSTOMER REFUNDS DISBURSED'}
             </span>
-            <h3 style={{ margin: '6px 0 2px', fontSize: 17, color: '#0F172A' }}>
-              Super Admin 1-Click Bank Refund Disbursement
+            <h3 style={{ margin: '8px 0 3px', fontSize: 17, fontWeight: 800, color: 'var(--sa-text, #0F172A)' }}>
+              Customer Return Refund Execution &amp; Bank Details
             </h3>
+            <div style={{ fontSize: 12.5, color: 'var(--sa-muted, #64748B)' }}>
+              Seller Fault = 100% eligible product refund · Customer Fault = Product Paid − Return Pickup Fee (₹10/3 km + ₹5/km) − ₹5 Quicky commission · Target: T+2 days.
+            </div>
           </div>
-          <button type="button" className="secondary" onClick={() => void loadLedger()}>
+          <button type="button" className="button-outline" onClick={() => void loadLedger()}>
             ↻ Refresh Ledger
           </button>
         </div>
 
         {ledger.pendingRefundOrders.length > 0 && (
-          <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {ledger.pendingRefundOrders.map((order) => (
-              <div
-                key={order._id}
-                style={{
-                  padding: 14,
-                  borderRadius: 10,
-                  background: '#FFFFFF',
-                  border: '1px solid #FCA5A5',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  flexWrap: 'wrap',
-                  gap: 12,
-                }}
-              >
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <strong style={{ fontFamily: 'monospace', fontSize: 14 }}>#{order.orderReference}</strong>
-                    <span
-                      style={{
-                        padding: '2px 8px',
-                        borderRadius: 999,
-                        fontSize: 11,
-                        fontWeight: 800,
-                        background: '#FEE2E2',
-                        color: '#991B1B',
-                      }}
-                    >
-                      {order.fulfilmentStatus.toUpperCase()}
-                    </span>
-                    <strong style={{ fontSize: 14, color: '#0F172A' }}>{formatRupees(order.totalPaise)}</strong>
-                  </div>
-                  <div style={{ fontSize: 12, color: '#475569', marginTop: 4 }}>
-                    Customer: <strong>{order.customerName}</strong> · Linked Bank:{' '}
-                    <strong>
-                      {order.bankAccount?.bankName || 'State Bank of India'} (A/C: {order.bankAccount?.accountNumber || 'XXXX1234'}, IFSC:{' '}
-                      {order.bankAccount?.ifscCode || 'SBIN0000001'})
-                    </strong>
-                  </div>
-                </div>
+          <div style={{ marginTop: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {ledger.pendingRefundOrders.map((order, idx) => {
+              const rowReturnId = order.returnId || order.returnRequest?._id;
+              const rowRrCode = order.returnRequestId || order.returnRequest?.returnRequestId;
+              const rowKey = rowReturnId ? `${order._id}:${rowReturnId}` : `${order._id}:${idx}`;
+              const calc = order.refundCalculation;
+              const refundAmt = calc?.refundAmountPaise ?? order.returnRequest?.eligibleAmountPaise ?? order.subtotalPaise ?? order.totalPaise;
+              const eligibleAmt = calc?.eligibleAmountPaise ?? order.returnRequest?.eligibleAmountPaise ?? order.subtotalPaise ?? order.totalPaise;
+              const deductionAmt = calc?.deductionAmountPaise ?? 0;
+              const isCustomerFault = calc?.fault === 'customer';
+              const bank = order.bankAccount;
+              const bankMissing = !bank || bank.isPending;
+              const displayAccount = bank?.accountNumber || bank?.accountNumberMasked || 'Not provided';
+              const defaultMethod: 'upi' | 'bank_transfer' | 'payu' = bank?.upiId && !bank?.accountNumber ? 'upi' : 'bank_transfer';
+              const chosenMethod = methodByOrder[rowKey] || defaultMethod;
+              const upiString = bank?.upiId
+                ? `upi://pay?pa=${encodeURIComponent(bank.upiId)}&pn=${encodeURIComponent(bank.accountHolderName || order.customerName)}&am=${(refundAmt / 100).toFixed(2)}&cu=INR&tn=${encodeURIComponent(`Quicky-Refund-${rowRrCode || order.orderReference}`)}`
+                : '';
 
-                <button
-                  type="button"
-                  disabled={processingId === order._id}
-                  onClick={() => handleProcessRefund(order._id, order.orderReference)}
+              return (
+                <div
+                  key={rowKey}
                   style={{
-                    background: '#16A34A',
-                    color: '#FFFFFF',
-                    border: 'none',
-                    borderRadius: 8,
-                    padding: '10px 18px',
-                    fontWeight: 800,
-                    cursor: 'pointer',
+                    padding: 16,
+                    borderRadius: 12,
+                    background: 'var(--sa-surface-subtle, #F8FAFC)',
+                    border: '1px solid var(--sa-border-strong, #CBD5E1)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 12,
                   }}
                 >
-                  {processingId === order._id ? 'Disbursing Refund…' : `💸 Process Refund (${formatRupees(order.totalPaise)})`}
-                </button>
-              </div>
-            ))}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12 }}>
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        {rowRrCode && (
+                          <strong
+                            style={{
+                              fontFamily: 'monospace',
+                              fontSize: 13.5,
+                              color: 'var(--sa-plum, #5B3FD9)',
+                              background: 'var(--sa-plum-soft, rgba(91, 63, 217, 0.1))',
+                              padding: '2px 8px',
+                              borderRadius: 6,
+                            }}
+                          >
+                            {rowRrCode}
+                          </strong>
+                        )}
+                        <strong style={{ fontFamily: 'monospace', fontSize: 13, color: 'var(--sa-text, #0F172A)' }}>
+                          Parent #{order.orderReference}
+                        </strong>
+                        <span
+                          style={{
+                            padding: '2px 8px',
+                            borderRadius: 999,
+                            fontSize: 11,
+                            fontWeight: 800,
+                            background: 'var(--sa-red-soft, #FEF2F2)',
+                            color: 'var(--sa-red-text, #B91C1C)',
+                            border: '1px solid var(--sa-red-border, #FECACA)',
+                          }}
+                        >
+                          {order.fulfilmentStatus.replaceAll('_', ' ').toUpperCase()}
+                        </span>
+                        <span
+                          style={{
+                            padding: '2px 8px',
+                            borderRadius: 999,
+                            fontSize: 11,
+                            fontWeight: 800,
+                            background: isCustomerFault ? 'var(--sa-amber-soft, #FFFBEB)' : 'var(--sa-blue-soft, #EFF6FF)',
+                            color: isCustomerFault ? 'var(--sa-amber-text, #B45309)' : 'var(--sa-blue-text, #1D4ED8)',
+                            border: `1px solid ${isCustomerFault ? 'var(--sa-amber-border, #FDE68A)' : 'var(--sa-blue-border, #BFDBFE)'}`,
+                          }}
+                        >
+                          {isCustomerFault ? 'CUSTOMER FAULT (DEDUCTION APPLIES)' : 'SELLER FAULT (100% REFUND)'}
+                        </span>
+                        <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--sa-muted, #64748B)' }}>
+                          Paid via {order.paymentMethod.toUpperCase()}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 13, color: 'var(--sa-text, #0F172A)', marginTop: 6 }}>
+                        Customer: <strong>{order.customerName}</strong> ({order.customerPhoneE164 || 'No phone'})
+                        {order.returnRequest?.productName && (
+                          <> · Product: <strong>{order.returnRequest.productName}</strong> (Full Qty {order.returnRequest.quantity ?? 1})</>
+                        )}
+                        {order.returnRequest?.sellerName && <> · Seller: <strong>{order.returnRequest.sellerName}</strong></>}
+                      </div>
+                      {order.returnRequest?.reasonText && (
+                        <div style={{ fontSize: 12, color: 'var(--sa-muted, #64748B)', marginTop: 2 }}>
+                          Reason ({order.returnRequest.reasonCode.replaceAll('_', ' ')}): {order.returnRequest.reasonText}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Exact Refund Calculation Box */}
+                    <div
+                      style={{
+                        padding: '10px 14px',
+                        borderRadius: 10,
+                        background: 'var(--sa-green-soft, #ECFDF5)',
+                        border: '1px solid var(--sa-green-border, #A7F3D0)',
+                        textAlign: 'right',
+                        minWidth: 230,
+                      }}
+                    >
+                      <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--sa-green-text, #15803D)', textTransform: 'uppercase' }}>
+                        Exact Payable Refund Amount
+                      </div>
+                      <div style={{ fontSize: 22, fontWeight: 900, color: 'var(--sa-green-text, #15803D)' }}>
+                        {formatRupees(refundAmt)}
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--sa-muted, #64748B)', marginTop: 2 }}>
+                        Product Paid: {formatRupees(eligibleAmt)}
+                        {deductionAmt > 0
+                          ? ` − Pickup ${formatRupees(calc?.pickupFeePaise ?? 0)} − Quicky ₹5.00`
+                          : ' · ₹0 deductions'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Customer Provided Bank / UPI Coordinates */}
+                  {bankMissing ? (
+                    <div
+                      style={{
+                        padding: '10px 14px',
+                        borderRadius: 8,
+                        background: 'var(--sa-red-soft, #FEF2F2)',
+                        border: '1px solid var(--sa-red-border, #FECACA)',
+                        color: 'var(--sa-red-text, #B91C1C)',
+                        fontSize: 12.5,
+                        fontWeight: 700,
+                      }}
+                    >
+                      Customer bank account / UPI details are missing. Refund execution is held until Customer saves valid refund details.
+                    </div>
+                  ) : (
+                    <div
+                      style={{
+                        padding: 14,
+                        borderRadius: 12,
+                        background: 'var(--sa-surface, #FFFFFF)',
+                        border: '1px solid var(--sa-border-strong, #CBD5E1)',
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        gap: 16,
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                      }}
+                    >
+                      <div style={{ display: 'grid', gap: 10, flex: '1 1 360px', minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <span
+                            style={{
+                              fontSize: 10.5,
+                              fontWeight: 800,
+                              letterSpacing: '0.04em',
+                              textTransform: 'uppercase',
+                              padding: '2px 8px',
+                              borderRadius: 999,
+                              background: 'var(--sa-green-soft, #ECFDF5)',
+                              color: 'var(--sa-green-text, #15803D)',
+                              border: '1px solid var(--sa-green-border, #A7F3D0)',
+                            }}
+                          >
+                            🏦 Verified Customer Refund Destination
+                          </span>
+                          <span style={{ fontSize: 11.5, color: 'var(--sa-muted, #64748B)', fontWeight: 600 }}>
+                            {bank.accountNumber && bank.upiId
+                              ? 'Bank Account + UPI Available'
+                              : bank.upiId
+                                ? 'UPI Direct Transfer Ready'
+                                : 'Bank Transfer (IMPS / NEFT) Ready'}
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 18, fontSize: 12.5, color: 'var(--sa-text, #0F172A)' }}>
+                          <div>
+                            <small style={{ display: 'block', color: 'var(--sa-muted, #64748B)', marginBottom: 2 }}>Account Holder</small>
+                            <strong>{bank.accountHolderName}</strong>
+                          </div>
+                          {(bank.accountNumber || (bank.ifscCode && bank.ifscCode !== 'PENDING' && bank.ifscCode !== 'UPI_ONLY')) && (
+                            <>
+                              <div>
+                                <small style={{ display: 'block', color: 'var(--sa-muted, #64748B)', marginBottom: 2 }}>Bank Name</small>
+                                <strong>{bank.bankName}</strong>
+                              </div>
+                              <div>
+                                <small style={{ display: 'block', color: 'var(--sa-muted, #64748B)', marginBottom: 2 }}>Account Number</small>
+                                <code style={{ fontWeight: 800, fontSize: 13 }}>{displayAccount}</code>
+                                {bank.accountNumber && (
+                                  <button type="button" onClick={() => copyValue(bank.accountNumber!, `c-acc-${rowKey}`)} style={{ marginLeft: 6, fontSize: 10.5, padding: '2px 7px', borderRadius: 5, border: '1px solid var(--sa-border-strong, #CBD5E1)', background: 'var(--sa-surface-subtle, #F8FAFC)', color: 'var(--sa-text, #0F172A)', cursor: 'pointer' }}>
+                                    {copiedKey === `c-acc-${rowKey}` ? '✓ Copied' : 'Copy'}
+                                  </button>
+                                )}
+                              </div>
+                              <div>
+                                <small style={{ display: 'block', color: 'var(--sa-muted, #64748B)', marginBottom: 2 }}>IFSC Code</small>
+                                <code style={{ fontWeight: 800, fontSize: 13 }}>{bank.ifscCode}</code>
+                                {bank.ifscCode && bank.ifscCode !== 'PENDING' && bank.ifscCode !== 'UPI_ONLY' && (
+                                  <button type="button" onClick={() => copyValue(bank.ifscCode, `c-ifsc-${rowKey}`)} style={{ marginLeft: 6, fontSize: 10.5, padding: '2px 7px', borderRadius: 5, border: '1px solid var(--sa-border-strong, #CBD5E1)', background: 'var(--sa-surface-subtle, #F8FAFC)', color: 'var(--sa-text, #0F172A)', cursor: 'pointer' }}>
+                                    {copiedKey === `c-ifsc-${rowKey}` ? '✓ Copied' : 'Copy'}
+                                  </button>
+                                )}
+                              </div>
+                            </>
+                          )}
+                          {bank.upiId ? (
+                            <div>
+                              <small style={{ display: 'block', color: 'var(--sa-muted, #64748B)', marginBottom: 2 }}>UPI ID</small>
+                              <code style={{ fontWeight: 800, fontSize: 13.5, color: 'var(--sa-blue-text, #1D4ED8)' }}>{bank.upiId}</code>
+                              <button type="button" onClick={() => copyValue(bank.upiId!, `c-upi-${rowKey}`)} style={{ marginLeft: 6, fontSize: 10.5, padding: '2px 7px', borderRadius: 5, border: '1px solid var(--sa-blue-border, #BFDBFE)', background: 'var(--sa-blue-soft, #EFF6FF)', color: 'var(--sa-blue-text, #1D4ED8)', cursor: 'pointer' }}>
+                                {copiedKey === `c-upi-${rowKey}` ? '✓ Copied' : 'Copy'}
+                              </button>
+                            </div>
+                          ) : (
+                            <div>
+                              <small style={{ display: 'block', color: 'var(--sa-muted, #64748B)', marginBottom: 2 }}>UPI ID</small>
+                              <span style={{ fontSize: 12, color: 'var(--sa-muted, #64748B)' }}>Not provided (use IMPS / NEFT)</span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      {upiString && (
+                        <div style={{ textAlign: 'center', flexShrink: 0 }}>
+                          <img
+                            src={`https://api.qrserver.com/v1/create-qr-code/?size=96x96&data=${encodeURIComponent(upiString)}`}
+                            alt="Scan to pay customer refund via UPI"
+                            style={{ width: 84, height: 84, borderRadius: 8, border: '1px solid var(--sa-border-strong, #CBD5E1)', background: '#FFFFFF', padding: 4, display: 'block' }}
+                          />
+                          <small style={{ display: 'block', marginTop: 4, fontSize: 10, color: 'var(--sa-muted, #64748B)', fontWeight: 700 }}>
+                            Scan UPI · {formatRupees(refundAmt)}
+                          </small>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Super Admin Execution Controls */}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', justifyContent: 'flex-end' }}>
+                    <select
+                      value={chosenMethod}
+                      onChange={(e) => setMethodByOrder((prev) => ({ ...prev, [rowKey]: e.target.value as 'upi' | 'bank_transfer' | 'payu' }))}
+                      style={{
+                        padding: '9px 12px',
+                        borderRadius: 10,
+                        border: '1px solid var(--sa-border-strong, #CBD5E1)',
+                        background: 'var(--sa-input-bg, #FFFFFF)',
+                        color: 'var(--sa-text, #0F172A)',
+                        fontSize: 13,
+                        fontWeight: 600,
+                      }}
+                    >
+                      <option value="bank_transfer">Bank Transfer (IMPS / NEFT)</option>
+                      <option value="upi">UPI Direct Transfer</option>
+                      <option value="payu">PayU Gateway Refund</option>
+                    </select>
+                    <input
+                      type="text"
+                      placeholder="Bank UTR / UPI Ref (optional, min 6 chars)"
+                      value={utrByOrder[rowKey] || ''}
+                      onChange={(e) => setUtrByOrder((prev) => ({ ...prev, [rowKey]: e.target.value.trim() }))}
+                      style={{
+                        padding: '9px 12px',
+                        borderRadius: 10,
+                        border: '1px solid var(--sa-border-strong, #CBD5E1)',
+                        background: 'var(--sa-input-bg, #FFFFFF)',
+                        color: 'var(--sa-text, #0F172A)',
+                        fontSize: 13,
+                        minWidth: 290,
+                        flex: '0 1 320px',
+                        fontFamily: 'monospace',
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={processingId === rowKey || bankMissing}
+                      onClick={() => void handleProcessRefund(order._id, order.orderReference, defaultMethod, rowReturnId, rowRrCode)}
+                      style={{
+                        background: bankMissing ? 'var(--sa-muted, #94A3B8)' : 'var(--sa-green, #16A34A)',
+                        color: '#FFFFFF',
+                        border: 'none',
+                        borderRadius: 10,
+                        padding: '10px 18px',
+                        fontSize: 13,
+                        fontWeight: 800,
+                        cursor: bankMissing ? 'not-allowed' : 'pointer',
+                      }}
+                    >
+                      {processingId === rowKey ? 'Disbursing Refund…' : `✓ Confirm Refund Paid (${formatRupees(refundAmt)})`}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
 
-      {/* Platform Settlement Breakdown Summary */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
-          gap: 12,
-        }}
-      >
-        <div style={{ padding: 14, borderRadius: 12, background: '#FFFFFF', border: '1px solid #E2E8F0' }}>
-          <div style={{ fontSize: 12, color: '#64748B', fontWeight: 600 }}>Gross Merchandise Sales</div>
-          <div style={{ fontSize: 19, fontWeight: 800, color: '#0F172A', marginTop: 4 }}>
-            {formatRupees(ledger.summary.grossSalesPaise)}
+      {/* Completed Customer Refunds History */}
+      {ledger.completedRefundOrders.length > 0 && (
+        <div
+          style={{
+            padding: 16,
+            borderRadius: 12,
+            background: 'var(--sa-surface, #FFFFFF)',
+            border: '1px solid var(--sa-border, #E2E8F0)',
+            color: 'var(--sa-text, #0F172A)',
+          }}
+        >
+          <h4 style={{ margin: '0 0 10px', fontSize: 15, color: 'var(--sa-text, #0F172A)' }}>
+            ✓ Completed Customer Refunds ({ledger.completedRefundOrders.length})
+          </h4>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {ledger.completedRefundOrders.slice(0, 10).map((r, idx) => (
+              <div
+                key={`${r._id}:${r.returnId || idx}`}
+                style={{
+                  padding: '10px 14px',
+                  borderRadius: 8,
+                  background: 'var(--sa-green-soft, #ECFDF5)',
+                  border: '1px solid var(--sa-green-border, #A7F3D0)',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                  fontSize: 12.5,
+                }}
+              >
+                <div>
+                  {r.returnRequestId && <strong style={{ fontFamily: 'monospace', color: 'var(--sa-green-text, #15803D)' }}>{r.returnRequestId} · </strong>}
+                  <strong style={{ fontFamily: 'monospace' }}>#{r.orderReference}</strong> · {r.customerName}
+                  {r.returnRequest?.productName && <> · {r.returnRequest.productName} (×{r.returnRequest.quantity ?? 1})</>}
+                  {r.refund?.bankName && <> · {r.refund.bankName} ({r.refund.upiId || r.refund.bankAccountNumberMasked})</>}
+                  {r.refund?.deductionNote && <div style={{ fontSize: 11.5, color: 'var(--sa-green-text, #15803D)' }}>{r.refund.deductionNote}</div>}
+                </div>
+                <div style={{ textAlign: 'right' }}>
+                  <strong style={{ color: 'var(--sa-green-text, #15803D)' }}>{formatRupees(r.refund?.refundAmountPaise ?? r.refundCalculation?.refundAmountPaise ?? r.totalPaise)}</strong>
+                  {r.refund?.transactionReference && <div style={{ fontSize: 11, fontFamily: 'monospace', color: 'var(--sa-muted, #64748B)' }}>Ref: {r.refund.transactionReference}</div>}
+                </div>
+              </div>
+            ))}
           </div>
         </div>
-        <div style={{ padding: 14, borderRadius: 12, background: '#FFFFFF', border: '1px solid #E2E8F0' }}>
-          <div style={{ fontSize: 12, color: '#64748B', fontWeight: 600 }}>Platform Commissions (10%)</div>
-          <div style={{ fontSize: 19, fontWeight: 800, color: '#4F46E5', marginTop: 4 }}>
-            {formatRupees(ledger.summary.platformCommissionsPaise)}
+      )}
+
+      {/* Platform Financial & Quicky Gross Revenue Summary (PRD Super Admin §10) */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>
+        <div style={{ padding: 14, borderRadius: 12, background: 'var(--sa-surface, #FFFFFF)', border: '1px solid var(--sa-border, #E2E8F0)' }}>
+          <div style={{ fontSize: 12, color: 'var(--sa-muted, #64748B)', fontWeight: 600 }}>Gross Merchandise Sales</div>
+          <div style={{ fontSize: 19, fontWeight: 800, color: 'var(--sa-text, #0F172A)', marginTop: 4 }}>{formatRupees(ledger.summary.grossSalesPaise)}</div>
+        </div>
+        <div style={{ padding: 14, borderRadius: 12, background: 'var(--sa-plum-soft, #EEF2FF)', border: '1px solid var(--sa-border-strong, #C7D2FE)' }}>
+          <div style={{ fontSize: 12, color: 'var(--sa-plum, #3730A3)', fontWeight: 700 }}>Quicky Gross Revenue</div>
+          <div style={{ fontSize: 19, fontWeight: 800, color: 'var(--sa-text, #4338CA)', marginTop: 4 }}>
+            {formatRupees(ledger.summary.quickyGrossRevenuePaise ?? ledger.summary.platformCommissionsPaise)}
+          </div>
+          <div style={{ fontSize: 10.5, color: 'var(--sa-muted, #4338CA)' }}>
+            Comm: {formatRupees(ledger.summary.productCommissionsPaise ?? ledger.summary.platformCommissionsPaise)} · Del Margin: {formatRupees(ledger.summary.deliveryMarginPaise ?? 0)}
           </div>
         </div>
-        <div style={{ padding: 14, borderRadius: 12, background: '#FEF2F2', border: '1px solid #FECACA' }}>
-          <div style={{ fontSize: 12, color: '#991B1B', fontWeight: 600 }}>Active & Settled Penalties</div>
-          <div style={{ fontSize: 19, fontWeight: 800, color: '#DC2626', marginTop: 4 }}>
-            {formatRupees(ledger.summary.totalPenaltiesPaise)}
+        <div style={{ padding: 14, borderRadius: 12, background: 'var(--sa-red-soft, #FEF2F2)', border: '1px solid var(--sa-red-border, #FECACA)' }}>
+          <div style={{ fontSize: 12, color: 'var(--sa-red-text, #991B1B)', fontWeight: 700 }}>Pending Customer Refunds</div>
+          <div style={{ fontSize: 19, fontWeight: 800, color: 'var(--sa-red-text, #DC2626)', marginTop: 4 }}>
+            {formatRupees(ledger.summary.pendingRefundsAmountPaise ?? 0)}
           </div>
+          <div style={{ fontSize: 10.5, color: 'var(--sa-muted, #991B1B)' }}>{ledger.summary.pendingRefundsCount} order(s) awaiting payout</div>
         </div>
-        <div style={{ padding: 14, borderRadius: 12, background: '#FFFBEB', border: '1px solid #FDE68A' }}>
-          <div style={{ fontSize: 12, color: '#92400E', fontWeight: 600 }}>Customer Refunds Disbursed</div>
-          <div style={{ fontSize: 19, fontWeight: 800, color: '#D97706', marginTop: 4 }}>
+        <div style={{ padding: 14, borderRadius: 12, background: 'var(--sa-amber-soft, #FFFBEB)', border: '1px solid var(--sa-amber-border, #FDE68A)' }}>
+          <div style={{ fontSize: 12, color: 'var(--sa-amber-text, #92400E)', fontWeight: 700 }}>Customer Refunds Disbursed</div>
+          <div style={{ fontSize: 19, fontWeight: 800, color: 'var(--sa-amber-text, #D97706)', marginTop: 4 }}>
             {formatRupees(ledger.summary.totalRefundsDisbursedPaise)}
           </div>
         </div>
-        <div style={{ padding: 14, borderRadius: 12, background: '#ECFDF5', border: '1px solid #A7F3D0' }}>
-          <div style={{ fontSize: 12, color: '#065F46', fontWeight: 600 }}>Final Net Partner/Seller Payouts</div>
-          <div style={{ fontSize: 19, fontWeight: 800, color: '#059669', marginTop: 4 }}>
+        <div style={{ padding: 14, borderRadius: 12, background: 'var(--sa-green-soft, #ECFDF5)', border: '1px solid var(--sa-green-border, #A7F3D0)' }}>
+          <div style={{ fontSize: 12, color: 'var(--sa-green-text, #065F46)', fontWeight: 700 }}>Net Pending Role Payouts</div>
+          <div style={{ fontSize: 19, fontWeight: 800, color: 'var(--sa-green-text, #059669)', marginTop: 4 }}>
             {formatRupees(ledger.summary.finalNetPayoutsPaise)}
+          </div>
+          <div style={{ fontSize: 10.5, color: 'var(--sa-muted, #065F46)' }}>Sellers + City Admins + Delivery Partners</div>
+        </div>
+      </div>
+
+      {/* All-Role Bank Details & Payable Amounts Snapshot (Sellers, City Admins, Delivery Partners) */}
+      <div style={{ padding: 16, borderRadius: 12, background: 'var(--sa-surface, #FFFFFF)', border: '1px solid var(--sa-border, #E2E8F0)', color: 'var(--sa-text, #0F172A)', display: 'grid', gap: 14 }}>
+        <h4 style={{ margin: 0, fontSize: 15, color: 'var(--sa-text, #0F172A)' }}>
+          🏦 Beneficiary Bank Details &amp; Reflected Payable Amounts (Sellers, City Admins &amp; Delivery Partners)
+        </h4>
+
+        {/* Sellers */}
+        <div>
+          <div style={{ fontSize: 12, fontWeight: 800, color: 'var(--sa-amber-text, #B45309)', marginBottom: 6 }}>
+            SELLERS ({ledger.sellerSettlements.length})
+          </div>
+          <div style={{ display: 'grid', gap: 8 }}>
+            {ledger.sellerSettlements.map((s) => (
+              <div key={s.sellerId} style={{ padding: '10px 14px', borderRadius: 8, background: 'var(--sa-surface-subtle, #FFFBEB)', border: '1px solid var(--sa-amber-border, #FDE68A)', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, fontSize: 12.5 }}>
+                <div>
+                  <strong>{s.sellerName}</strong> ({s.phoneE164 || s.city})
+                  <div style={{ fontSize: 11.5, color: 'var(--sa-muted, #475569)', marginTop: 2 }}>
+                    Bank: <strong style={{ color: 'var(--sa-text)' }}>{s.bankAccount?.bankName || 'Pending'}</strong> · Holder: <strong style={{ color: 'var(--sa-text)' }}>{s.bankAccount?.accountHolderName || s.sellerName}</strong> · A/C: <code>{s.bankAccount?.accountNumber || s.bankAccount?.accountNumberMasked || 'PENDING'}</code> · IFSC: <code>{s.bankAccount?.ifscCode || 'PENDING'}</code>{s.bankAccount?.upiId ? <> · UPI: <code>{s.bankAccount.upiId}</code></> : null}
+                  </div>
+                </div>
+                <div style={{ textAlign: 'right' }}>
+                  <div style={{ fontSize: 15, fontWeight: 900, color: s.netSettlementPaise > 0 ? 'var(--sa-green-text, #047857)' : 'var(--sa-muted, #64748B)' }}>
+                    Payable: {formatRupees(s.netSettlementPaise)}
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--sa-muted, #64748B)' }}>
+                    Gross {formatRupees(s.grossMonthlyPayoutPaise)} − Comm {formatRupees(s.platformCommissionPaise)}{s.returnAdjustmentsPaise ? ` − Ret Adj ${formatRupees(s.returnAdjustmentsPaise)}` : ''} − Pen {formatRupees(s.penaltyDeductionsPaise)}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* City Admins */}
+        {ledger.cityAdminSettlements && (
+          <div>
+            <div style={{ fontSize: 12, fontWeight: 800, color: 'var(--sa-plum, #4338CA)', marginBottom: 6 }}>
+              CITY ADMINS ({ledger.cityAdminSettlements.length}) — ₹100/day + Rating Incentive
+            </div>
+            <div style={{ display: 'grid', gap: 8 }}>
+              {ledger.cityAdminSettlements.map((c) => (
+                <div key={c.cityAdminId} style={{ padding: '10px 14px', borderRadius: 8, background: 'var(--sa-surface-subtle, #EEF2FF)', border: '1px solid var(--sa-border-strong, #C7D2FE)', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, fontSize: 12.5 }}>
+                  <div>
+                    <strong>{c.cityAdminName}</strong> ({c.city} · {c.phoneE164})
+                    <div style={{ fontSize: 11.5, color: 'var(--sa-muted, #475569)', marginTop: 2 }}>
+                      Bank: <strong style={{ color: 'var(--sa-text)' }}>{c.bankAccount.bankName}</strong> · Holder: <strong style={{ color: 'var(--sa-text)' }}>{c.bankAccount.accountHolderName}</strong> · A/C: <code>{c.bankAccount.accountNumber || c.bankAccount.accountNumberMasked}</code> · IFSC: <code>{c.bankAccount.ifscCode}</code>{c.bankAccount.upiId ? <> · UPI: <code>{c.bankAccount.upiId}</code></> : null}
+                    </div>
+                  </div>
+                  <div style={{ textAlign: 'right' }}>
+                    <div style={{ fontSize: 15, fontWeight: 900, color: c.netSettlementPaise > 0 ? 'var(--sa-green-text, #047857)' : 'var(--sa-muted, #64748B)' }}>
+                      Payable: {formatRupees(c.netSettlementPaise)}
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--sa-muted, #64748B)' }}>
+                      {c.eligibleDays}d × ₹100 = {formatRupees(c.baseRemunerationPaise)} + {c.incentivePercent}% ({c.ratingStars ? `${c.ratingStars}★` : 'Unrated'}) − Paid {formatRupees(c.alreadyDisbursedPaise)}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Delivery Partners */}
+        <div>
+          <div style={{ fontSize: 12, fontWeight: 800, color: 'var(--sa-blue-text, #0369A1)', marginBottom: 6 }}>
+            DELIVERY PARTNERS ({ledger.deliveryPartnerSettlements.length}) — ₹15 up to 3 km + ₹5/started km
+          </div>
+          <div style={{ display: 'grid', gap: 8 }}>
+            {ledger.deliveryPartnerSettlements.map((p) => (
+              <div key={p.partnerId} style={{ padding: '10px 14px', borderRadius: 8, background: 'var(--sa-surface-subtle, #F0F9FF)', border: '1px solid var(--sa-blue-border, #BAE6FD)', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, fontSize: 12.5 }}>
+                <div>
+                  <strong>{p.partnerName}</strong> ({p.phoneE164 || p.city} · {p.tripsCount} trip(s))
+                  <div style={{ fontSize: 11.5, color: 'var(--sa-muted, #475569)', marginTop: 2 }}>
+                    Bank: <strong style={{ color: 'var(--sa-text)' }}>{p.bankAccount?.bankName || 'Pending'}</strong> · Holder: <strong style={{ color: 'var(--sa-text)' }}>{p.bankAccount?.accountHolderName || p.partnerName}</strong> · A/C: <code>{p.bankAccount?.accountNumber || p.bankAccount?.accountNumberMasked || 'PENDING'}</code> · IFSC: <code>{p.bankAccount?.ifscCode || 'PENDING'}</code>{p.bankAccount?.upiId ? <> · UPI: <code>{p.bankAccount.upiId}</code></> : null}
+                  </div>
+                </div>
+                <div style={{ textAlign: 'right' }}>
+                  <div style={{ fontSize: 15, fontWeight: 900, color: p.netSettlementPaise > 0 ? 'var(--sa-green-text, #047857)' : 'var(--sa-muted, #64748B)' }}>
+                    Payable: {formatRupees(p.netSettlementPaise)}
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--sa-muted, #64748B)' }}>
+                    Earned: {formatRupees(p.grossDeliveryEarningsPaise)} · Disbursed: {formatRupees(p.alreadyDisbursedPaise ?? 0)}
+                  </div>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       </div>
 
       {/* Itemized Penalty Deductions Ledger (Sellers & Delivery Partners) */}
-      <div style={{ padding: 16, borderRadius: 12, background: '#FFFFFF', border: '1px solid #E2E8F0' }}>
-        <h4 style={{ margin: '0 0 10px', fontSize: 15, color: '#0F172A' }}>
+      <div style={{ padding: 16, borderRadius: 12, background: 'var(--sa-surface, #FFFFFF)', border: '1px solid var(--sa-border, #E2E8F0)', color: 'var(--sa-text, #0F172A)' }}>
+        <h4 style={{ margin: '0 0 10px', fontSize: 15, color: 'var(--sa-text, #0F172A)' }}>
           ⚖️ Automated Penalty Deductions Ledger ({ledger.penaltyLedger.length} Entries)
         </h4>
         {ledger.penaltyLedger.length === 0 ? (
-          <div style={{ fontSize: 13, color: '#64748B' }}>No active or settled penalties recorded this month.</div>
+          <div style={{ fontSize: 13, color: 'var(--sa-muted, #64748B)' }}>No active or settled penalties recorded this month.</div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {ledger.penaltyLedger.map((p) => (
@@ -2002,8 +3533,8 @@ export const SuperAdminRefundsAndSettlementsView: React.FC = () => {
                 style={{
                   padding: '10px 14px',
                   borderRadius: 8,
-                  background: '#F8FAFC',
-                  border: '1px solid #CBD5E1',
+                  background: 'var(--sa-surface-subtle, #F8FAFC)',
+                  border: '1px solid var(--sa-border-strong, #CBD5E1)',
                   display: 'flex',
                   justifyContent: 'space-between',
                   alignItems: 'center',
@@ -2017,8 +3548,8 @@ export const SuperAdminRefundsAndSettlementsView: React.FC = () => {
                     style={{
                       padding: '2px 8px',
                       borderRadius: 999,
-                      background: p.partyType === 'seller' ? '#FEF3C7' : '#DBEAFE',
-                      color: p.partyType === 'seller' ? '#92400E' : '#1E40AF',
+                      background: p.partyType === 'seller' ? 'var(--sa-amber-soft, #FEF3C7)' : 'var(--sa-blue-soft, #DBEAFE)',
+                      color: p.partyType === 'seller' ? 'var(--sa-amber-text, #92400E)' : 'var(--sa-blue-text, #1E40AF)',
                       fontWeight: 800,
                       fontSize: 10,
                       marginRight: 8,
@@ -2030,13 +3561,13 @@ export const SuperAdminRefundsAndSettlementsView: React.FC = () => {
                   {p.reason}
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <span style={{ fontWeight: 800, color: '#DC2626' }}>− {formatRupees(p.penaltyAmountPaise)}</span>
+                  <span style={{ fontWeight: 800, color: 'var(--sa-red-text, #DC2626)' }}>− {formatRupees(p.penaltyAmountPaise)}</span>
                   <span
                     style={{
                       padding: '2px 8px',
                       borderRadius: 999,
-                      background: p.settlementStatus === 'SETTLED' ? '#DCFCE7' : '#FEE2E2',
-                      color: p.settlementStatus === 'SETTLED' ? '#166534' : '#991B1B',
+                      background: p.settlementStatus === 'SETTLED' ? 'var(--sa-green-soft, #DCFCE7)' : 'var(--sa-red-soft, #FEE2E2)',
+                      color: p.settlementStatus === 'SETTLED' ? 'var(--sa-green-text, #166534)' : 'var(--sa-red-text, #991B1B)',
                       fontWeight: 700,
                       fontSize: 11,
                     }}
@@ -2046,7 +3577,7 @@ export const SuperAdminRefundsAndSettlementsView: React.FC = () => {
                   {p.settlementStatus !== 'SETTLED' && (
                     <button
                       type="button"
-                      className="secondary"
+                      className="sa-btn-outline"
                       style={{ padding: '4px 10px', fontSize: 11 }}
                       disabled={processingId === p._id}
                       onClick={() => handleSettlePenalty(p._id)}

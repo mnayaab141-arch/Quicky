@@ -159,9 +159,23 @@ export const reviewSellerApplication: RequestHandler = async (req, res) => {
       if (application.status !== 'pending' && application.status !== 'needs_info') {
         throw new AppError(409, 'APPLICATION_ALREADY_REVIEWED', 'This seller application has already been decided.');
       }
-      const isFoodSeller = application.primaryCategoryId === 'food-items';
-      if (decision === 'approved' && isFoodSeller && fssaiDecision !== 'verified') {
-        throw new AppError(409, 'FSSAI_VERIFICATION_REQUIRED', 'Verify the seller’s FSSAI details before approving a food seller.');
+      const isFoodSeller =
+        application.primaryCategoryId === 'food-items' ||
+        application.primaryCategoryId === 'food' ||
+        application.primaryCategoryName?.toUpperCase() === 'FOOD' ||
+        application.fssaiStatus === 'pending' ||
+        Boolean(application.fssaiRegistrationNumber);
+      if (decision === 'approved' && isFoodSeller) {
+        if (fssaiDecision !== 'verified') {
+          throw new AppError(409, 'FSSAI_VERIFICATION_REQUIRED', 'Verify the seller’s FSSAI details before approving a food seller.');
+        }
+        const linkedSeller = application.sellerId
+          ? await Seller.findOne({ userId: application.sellerId }).select('supplierDetails.fssaiNumber').session(session).lean()
+          : null;
+        const fssaiNum = (application.fssaiRegistrationNumber || linkedSeller?.supplierDetails?.fssaiNumber || '').trim();
+        if (!/^\d{14}$/.test(fssaiNum)) {
+          throw new AppError(409, 'FSSAI_VERIFICATION_REQUIRED', 'A valid 14-digit FSSAI license number is required before approving a food seller.');
+        }
       }
 
       let sellerId: string | undefined;

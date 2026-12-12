@@ -144,7 +144,7 @@ describe('Pricing, Tax & Legal Metrology Engine', () => {
   });
 
   describe('3. Indian Tax Ledger & Deductions Engine', () => {
-    it('correctly calculates GST Registered seller deductions for FMCG (8% commission)', () => {
+    it('correctly calculates GST Registered seller deductions for packaged food (7% commission)', () => {
       // ₹100 item, 18% GST rate, intra-state
       const result = calculateProductFinancials({
         sellerBasePrice: 100,
@@ -162,11 +162,11 @@ describe('Pricing, Tax & Legal Metrology Engine', () => {
       expect(result.cgst + result.sgst).toBe(15.25);
       expect(result.igst).toBe(0);
 
-      // 8% Category Commission on taxable value: 84.75 * 0.08 = 6.78
-      expect(result.commissionAmount).toBe(6.78);
-      // 18% GST on Commission: 6.78 * 0.18 = 1.22 (0.61 CGST + 0.61 SGST)
-      expect(result.gstOnCommission).toBe(1.22);
-      expect(result.commissionCgst + result.commissionSgst).toBe(1.22);
+      // 7% Category Commission on taxable value: 84.75 * 0.07 = 5.93
+      expect(result.commissionAmount).toBe(5.93);
+      // 18% GST on Commission: 5.93 * 0.18 = 1.07 (split across CGST/SGST)
+      expect(result.gstOnCommission).toBe(1.07);
+      expect(result.commissionCgst + result.commissionSgst).toBe(1.07);
 
       // 0.5% GST TCS on taxable value: 84.75 * 0.005 = 0.42
       expect(result.gstTcsAmount).toBe(0.42);
@@ -174,18 +174,18 @@ describe('Pricing, Tax & Legal Metrology Engine', () => {
       // 0.1% TDS is 0 when sales <= 5 Lakh
       expect(result.incomeTaxTdsAmount).toBe(0);
 
-      // Total Deductions = 6.78 + 1.22 + 0.42 = 8.42
-      expect(result.totalDeductions).toBe(8.42);
+      // Total Deductions = 5.93 + 1.07 + 0.42 = 7.42
+      expect(result.totalDeductions).toBe(7.42);
 
-      // Net Bank Payout = 100 - 8.42 = 91.58
-      expect(result.netBankPayout).toBe(91.58);
+      // Net Bank Payout = 100 - 7.42 = 92.58
+      expect(result.netBankPayout).toBe(92.58);
     });
 
     it('correctly calculates Inter-State IGST routing', () => {
       const result = calculateProductFinancials({
         sellerBasePrice: 100,
         printedUnitMrp: 100,
-        category: 'electronics_mobile_accessories', // 12% commission
+        category: 'electronics_mobile_accessories', // 5% commission
         productGstRate: 18,
         sellerTaxProfile: 'GST_REGISTERED',
         isInterState: true,
@@ -204,7 +204,7 @@ describe('Pricing, Tax & Legal Metrology Engine', () => {
       const result = calculateProductFinancials({
         sellerBasePrice: 100,
         printedUnitMrp: 100,
-        category: 'fashion_apparel', // 15% commission
+        category: 'fashion_apparel', // 12% commission
         productGstRate: 12,
         sellerTaxProfile: 'NON_GST_ENROLMENT',
       });
@@ -215,13 +215,13 @@ describe('Pricing, Tax & Legal Metrology Engine', () => {
       expect(result.sgst).toBe(0);
       expect(result.gstTcsAmount).toBe(0);
 
-      // 15% Commission on 100 = 15.00
-      expect(result.commissionAmount).toBe(15.0);
-      // 18% GST on Commission = 15 * 0.18 = 2.70
-      expect(result.gstOnCommission).toBe(2.7);
+      // 12% Commission on 100 = 12.00
+      expect(result.commissionAmount).toBe(12.0);
+      // 18% GST on Commission = 12 * 0.18 = 2.16
+      expect(result.gstOnCommission).toBe(2.16);
 
-      // Net Bank Payout = 100 - 15 - 2.70 = 82.30
-      expect(result.netBankPayout).toBe(82.3);
+      // Net Bank Payout = 100 - 12 - 2.16 = 85.84
+      expect(result.netBankPayout).toBe(85.84);
     });
 
     it('deducts 0.1% Section 194-O Income Tax TDS when seller annual sales > ₹5,00,000', () => {

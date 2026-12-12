@@ -19,6 +19,7 @@ const sellerApplicationSchema = new Schema(
     primaryClassificationNote: { type: String, trim: true, maxlength: 500 },
     fssaiRegistrationNumber: { type: String, trim: true, maxlength: 14 },
     fssaiStatus: { type: String, enum: ['not_required', 'pending', 'verified', 'needs_info'], default: 'not_required', required: true },
+    commissionPolicyAcceptedAt: { type: Date },
     status: { type: String, enum: ['pending', 'approved', 'rejected', 'needs_info'], default: 'pending', required: true },
     reviewNote: { type: String, trim: true, maxlength: 1000 },
     reviewedBy: { type: Schema.Types.ObjectId, ref: 'User' },

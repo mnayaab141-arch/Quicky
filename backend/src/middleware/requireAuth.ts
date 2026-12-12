@@ -3,12 +3,13 @@ import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
 import { AppError } from '../utils/AppError.js';
 import { User } from '../modules/auth/user.model.js';
-import type { UserRole } from '../modules/auth/roles.js';
+import { canAccountSignIn, isDeliveryPartnerSuspended, type UserRole } from '../modules/auth/roles.js';
 
 export interface AuthUser {
   id: string;
   role: UserRole;
   status: 'active' | 'disabled';
+  deliveryPartnerSuspended?: boolean;
   assignedCity?: string;
 }
 
@@ -63,13 +64,20 @@ export const requireAuth: RequestHandler = async (req, _res, next) => {
     return;
   }
 
-  const user = await User.findById(userId).select('_id role status assignedCity').lean();
-  if (!user || user.status !== 'active') {
+  const user = await User.findById(userId).select('_id role status assignedCity adminStatusLock').lean();
+  if (!user || !canAccountSignIn(user)) {
     next(new AppError(401, 'UNAUTHORIZED', 'The account is unavailable.'));
     return;
   }
   const role = (user.role || 'customer') as UserRole;
-  req.user = { id: user._id.toString(), role, status: user.status, ...(user.assignedCity ? { assignedCity: user.assignedCity } : {}) };
+  const deliveryPartnerSuspended = isDeliveryPartnerSuspended(user);
+  req.user = {
+    id: user._id.toString(),
+    role,
+    status: user.status,
+    ...(deliveryPartnerSuspended ? { deliveryPartnerSuspended: true } : {}),
+    ...(user.assignedCity ? { assignedCity: user.assignedCity } : {}),
+  };
   next();
 };
 
@@ -103,10 +111,17 @@ export const optionalAuth: RequestHandler = async (req, _res, next) => {
   if (!userId) return next();
 
   try {
-    const user = await User.findById(userId).select('_id role status assignedCity').lean();
-    if (user && user.status === 'active') {
+    const user = await User.findById(userId).select('_id role status assignedCity adminStatusLock').lean();
+    if (user && canAccountSignIn(user)) {
       const role = (user.role || 'customer') as UserRole;
-      req.user = { id: user._id.toString(), role, status: user.status, ...(user.assignedCity ? { assignedCity: user.assignedCity } : {}) };
+      const deliveryPartnerSuspended = isDeliveryPartnerSuspended(user);
+      req.user = {
+        id: user._id.toString(),
+        role,
+        status: user.status,
+        ...(deliveryPartnerSuspended ? { deliveryPartnerSuspended: true } : {}),
+        ...(user.assignedCity ? { assignedCity: user.assignedCity } : {}),
+      };
     }
   } catch {
     // Ignore and proceed without req.user

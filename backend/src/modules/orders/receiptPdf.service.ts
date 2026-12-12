@@ -14,6 +14,10 @@ export interface ReceiptSnapshotItem {
   sgstPaise: number;
   igstPaise: number;
   lineTotalPaise: number;
+  amountBeforeCommissionPaise?: number | undefined;
+  commissionRatePercent?: number | undefined;
+  commissionPaise?: number | undefined;
+  sellerNetPayablePaise?: number | undefined;
 }
 
 export interface ReceiptSellerSection {
@@ -31,6 +35,9 @@ export interface ReceiptSellerSection {
   documentType?: string | undefined;
   subtotalPaise: number;
   taxPaise: number;
+  totalBeforeCommissionPaise?: number | undefined;
+  totalCommissionPaise?: number | undefined;
+  totalSellerNetPayablePaise?: number | undefined;
   items: ReceiptSnapshotItem[];
 }
 
@@ -61,6 +68,9 @@ export interface ReceiptSnapshot {
   sellers?: ReceiptSellerSection[] | undefined;
   summary: {
     subtotalPaise: number;
+    totalBeforeCommissionPaise?: number | undefined;
+    totalCommissionPaise?: number | undefined;
+    totalSellerNetPayablePaise?: number | undefined;
     totalDiscountPaise: number;
     totalTaxPaise: number;
     cgstPaise: number;
@@ -261,17 +271,32 @@ class SimpleA4PdfBuilder {
     }
   }
 
-  itemsTable(items: ReceiptSnapshotItem[], showTax: boolean) {
+  itemsTable(items: ReceiptSnapshotItem[], showTax: boolean, mode: 'customer' | 'seller' | 'refund' = 'customer') {
     const drawHeader = () => {
       this.ensureSpace(24);
       this.rect(MARGIN_X, this.y - 4, CONTENT_W, 17, [0.93, 0.95, 0.97]);
-      this.text('Item / Variant', MARGIN_X + 6, this.y + 1, 8, true, [0.15, 0.2, 0.28]);
-      this.text('Qty', MARGIN_X + 258, this.y + 1, 8, true, [0.15, 0.2, 0.28]);
-      this.textRight('Unit Price', MARGIN_X + 360, this.y + 1, 8, true, [0.15, 0.2, 0.28]);
-      if (showTax) {
-        this.textRight('Tax', MARGIN_X + 430, this.y + 1, 8, true, [0.15, 0.2, 0.28]);
+      if (mode === 'seller') {
+        this.text('Item / Variant', MARGIN_X + 6, this.y + 1, 7.8, true, [0.15, 0.2, 0.28]);
+        this.text('Qty', MARGIN_X + 188, this.y + 1, 7.8, true, [0.15, 0.2, 0.28]);
+        this.textRight('Before Comm.', MARGIN_X + 282, this.y + 1, 7.8, true, [0.15, 0.2, 0.28]);
+        this.textRight('Rate', MARGIN_X + 332, this.y + 1, 7.8, true, [0.15, 0.2, 0.28]);
+        this.textRight('Quicky Comm.', MARGIN_X + 418, this.y + 1, 7.8, true, [0.15, 0.2, 0.28]);
+        this.textRight('Net to Seller', PAGE_W - MARGIN_X - 6, this.y + 1, 7.8, true, [0.15, 0.2, 0.28]);
+      } else if (mode === 'customer') {
+        this.text('Item / Variant', MARGIN_X + 6, this.y + 1, 7.8, true, [0.15, 0.2, 0.28]);
+        this.text('Qty', MARGIN_X + 214, this.y + 1, 7.8, true, [0.15, 0.2, 0.28]);
+        this.textRight('Before Comm.', MARGIN_X + 318, this.y + 1, 7.8, true, [0.15, 0.2, 0.28]);
+        this.textRight('Quicky Comm.', MARGIN_X + 422, this.y + 1, 7.8, true, [0.15, 0.2, 0.28]);
+        this.textRight('Final Paid', PAGE_W - MARGIN_X - 6, this.y + 1, 7.8, true, [0.15, 0.2, 0.28]);
+      } else {
+        this.text('Item / Variant', MARGIN_X + 6, this.y + 1, 8, true, [0.15, 0.2, 0.28]);
+        this.text('Qty', MARGIN_X + 258, this.y + 1, 8, true, [0.15, 0.2, 0.28]);
+        this.textRight('Unit Price', MARGIN_X + 360, this.y + 1, 8, true, [0.15, 0.2, 0.28]);
+        if (showTax) {
+          this.textRight('Tax', MARGIN_X + 430, this.y + 1, 8, true, [0.15, 0.2, 0.28]);
+        }
+        this.textRight('Line Total', PAGE_W - MARGIN_X - 6, this.y + 1, 8, true, [0.15, 0.2, 0.28]);
       }
-      this.textRight('Line Total', PAGE_W - MARGIN_X - 6, this.y + 1, 8, true, [0.15, 0.2, 0.28]);
       this.y -= 18;
     };
 
@@ -279,9 +304,23 @@ class SimpleA4PdfBuilder {
 
     for (const item of items) {
       const desc = item.variantLabel ? `${item.productName} (${item.variantLabel})` : item.productName;
-      const metaParts = [item.sku ? `SKU: ${item.sku}` : '', item.hsnCode ? `HSN: ${item.hsnCode}` : ''].filter(Boolean);
-      const nameLines = wrapText(desc, 40);
-      const rowH = nameLines.length * 11.5 + (metaParts.length ? 10 : 0) + 6;
+      const taxPaise = (item.cgstPaise || 0) + (item.sgstPaise || 0) + (item.igstPaise || 0);
+      const commPaise = item.commissionPaise ?? 0;
+      const beforeCommPaise =
+        item.amountBeforeCommissionPaise ?? Math.max(0, item.lineTotalPaise - commPaise);
+      const sellerNetPaise =
+        item.sellerNetPayablePaise ?? Math.max(0, item.lineTotalPaise - commPaise);
+      const commRate = item.commissionRatePercent;
+      const metaParts = [
+        item.sku ? `SKU: ${item.sku}` : '',
+        item.hsnCode ? `HSN: ${item.hsnCode}` : '',
+        mode === 'seller' ? `Customer Paid: ${fmtRs(item.lineTotalPaise)}` : '',
+        showTax && item.gstRate > 0 ? `GST: ${item.gstRate}% (${fmtRs(taxPaise)})` : '',
+      ].filter(Boolean);
+      const wrapCols = mode === 'seller' ? 28 : mode === 'customer' ? 33 : 40;
+      const nameLines = wrapText(desc, wrapCols);
+      const metaLines = metaParts.length > 0 ? wrapText(metaParts.join(' | '), wrapCols + 6) : [];
+      const rowH = nameLines.length * 11 + metaLines.length * 9.5 + 7;
 
       if (this.y - rowH < BOTTOM_Y) {
         this.startNewPage(false);
@@ -290,19 +329,38 @@ class SimpleA4PdfBuilder {
 
       const startY = this.y;
       nameLines.forEach((line, idx) => {
-        this.text(line, MARGIN_X + 6, startY - idx * 11.5, 8.5, idx === 0);
+        this.text(line, MARGIN_X + 6, startY - idx * 11, 8.3, idx === 0);
       });
-      if (metaParts.length > 0) {
-        this.text(metaParts.join('  |  '), MARGIN_X + 6, startY - nameLines.length * 11.5, 7.5, false, [0.42, 0.46, 0.54]);
-      }
+      metaLines.forEach((line, idx) => {
+        this.text(line, MARGIN_X + 6, startY - nameLines.length * 11 - idx * 9.5, 7.2, false, [0.42, 0.46, 0.54]);
+      });
 
-      this.text(String(item.quantity), MARGIN_X + 262, startY, 8.5, false);
-      this.textRight(fmtRs(item.unitPricePaise), MARGIN_X + 360, startY, 8.5, false);
-      if (showTax) {
-        const taxPaise = (item.cgstPaise || 0) + (item.sgstPaise || 0) + (item.igstPaise || 0);
-        this.textRight(item.gstRate > 0 ? `${item.gstRate}% (${fmtRs(taxPaise)})` : '0%', MARGIN_X + 430, startY, 7.8, false);
+      if (mode === 'seller') {
+        this.text(String(item.quantity), MARGIN_X + 192, startY, 8.3, false);
+        this.textRight(fmtRs(beforeCommPaise), MARGIN_X + 282, startY, 8.2, false);
+        this.textRight(commRate != null ? `${commRate}%` : '-', MARGIN_X + 332, startY, 8.2, false);
+        this.textRight(fmtRs(commPaise), MARGIN_X + 418, startY, 8.2, false, [0.68, 0.18, 0.18]);
+        this.textRight(fmtRs(sellerNetPaise), PAGE_W - MARGIN_X - 6, startY, 8.4, true, [0.06, 0.45, 0.27]);
+      } else if (mode === 'customer') {
+        this.text(String(item.quantity), MARGIN_X + 218, startY, 8.3, false);
+        this.textRight(fmtRs(beforeCommPaise), MARGIN_X + 318, startY, 8.2, false);
+        this.textRight(
+          commRate != null ? `${fmtRs(commPaise)} (${commRate}%)` : fmtRs(commPaise),
+          MARGIN_X + 422,
+          startY,
+          8.0,
+          false,
+          [0.357, 0.247, 0.851],
+        );
+        this.textRight(fmtRs(item.lineTotalPaise), PAGE_W - MARGIN_X - 6, startY, 8.4, true);
+      } else {
+        this.text(String(item.quantity), MARGIN_X + 262, startY, 8.5, false);
+        this.textRight(fmtRs(item.unitPricePaise), MARGIN_X + 360, startY, 8.5, false);
+        if (showTax) {
+          this.textRight(item.gstRate > 0 ? `${item.gstRate}% (${fmtRs(taxPaise)})` : '0%', MARGIN_X + 430, startY, 7.8, false);
+        }
+        this.textRight(fmtRs(item.lineTotalPaise), PAGE_W - MARGIN_X - 6, startY, 8.5, true);
       }
-      this.textRight(fmtRs(item.lineTotalPaise), PAGE_W - MARGIN_X - 6, startY, 8.5, true);
 
       this.y -= rowH;
       this.line(MARGIN_X, this.y + 3, PAGE_W - MARGIN_X, this.y + 3, [0.9, 0.92, 0.94], 0.4);
@@ -415,12 +473,12 @@ export function generateReceiptPdfBuffer(snapshot: ReceiptSnapshot): Buffer {
     if (s.gstin || s.enrolmentId || s.panNumber) {
       pdf.kvRow(s.gstin ? 'Seller GSTIN' : 'Enrolment ID', s.gstin || s.enrolmentId || '-', 'PAN', s.panNumber || '-');
     }
-    pdf.itemsTable(s.items, s.hasGst);
+    pdf.itemsTable(s.items, s.hasGst, 'seller');
   } else if (snapshot.sellers && snapshot.sellers.length > 0) {
     for (const s of snapshot.sellers) {
       pdf.sectionHeading(`Seller: ${s.shopName}${s.documentNumber ? ` (${s.documentNumber})` : ''}`);
       pdf.kvRow('Seller Address', s.address || '-', s.gstin ? 'Seller GSTIN' : 'Tax Status', s.gstin || s.taxStatusLabel);
-      pdf.itemsTable(s.items, s.hasGst);
+      pdf.itemsTable(s.items, s.hasGst, 'customer');
     }
   }
 
@@ -430,7 +488,7 @@ export function generateReceiptPdfBuffer(snapshot: ReceiptSnapshot): Buffer {
     pdf.kvRow('Adjustment Type', snapshot.refund.type, 'Refund Status', snapshot.refund.status);
     pdf.kvRow('Reason', snapshot.refund.reason, 'Refund Reference', snapshot.refund.transactionReference || 'Pending disbursement');
     if (snapshot.refund.affectedItems.length > 0) {
-      pdf.itemsTable(snapshot.refund.affectedItems, false);
+      pdf.itemsTable(snapshot.refund.affectedItems, false, 'refund');
     }
     pdf.summaryRow('Refund Amount:', fmtRs(snapshot.refund.refundAmountPaise), true);
     if (snapshot.refund.deductionAmountPaise > 0) {
@@ -439,27 +497,77 @@ export function generateReceiptPdfBuffer(snapshot: ReceiptSnapshot): Buffer {
   }
 
   // Consolidated Summary
-  pdf.sectionHeading('Payment & Order Summary');
-  pdf.summaryRow('Total Product Value:', fmtRs(snapshot.summary.subtotalPaise));
-  if (snapshot.summary.totalDiscountPaise > 0) {
-    pdf.summaryRow('Discounts:', `-${fmtRs(snapshot.summary.totalDiscountPaise)}`);
-  }
-  if (snapshot.summary.totalTaxPaise > 0) {
-    pdf.summaryRow('Applicable Taxes (CGST+SGST/IGST):', fmtRs(snapshot.summary.totalTaxPaise));
-  }
-  if (!snapshot.seller) {
+  const hasCommSummary =
+    snapshot.summary.totalCommissionPaise != null &&
+    snapshot.summary.totalBeforeCommissionPaise != null;
+
+  pdf.sectionHeading(snapshot.seller ? 'Seller Commission & Payout Summary' : 'Payment & Order Summary');
+  if (snapshot.seller && hasCommSummary) {
+    pdf.summaryRow('Product Amount Before Commission:', fmtRs(snapshot.summary.totalBeforeCommissionPaise!));
+    pdf.summaryRow('Quicky Commission Charged:', fmtRs(snapshot.summary.totalCommissionPaise!));
+    pdf.summaryRow('Total Actual Amount Paid by Customer:', fmtRs(snapshot.summary.subtotalPaise));
+    if (snapshot.summary.totalTaxPaise > 0) {
+      pdf.summaryRow('Applicable Taxes (CGST+SGST/IGST):', fmtRs(snapshot.summary.totalTaxPaise));
+    }
     pdf.summaryRow(
-      snapshot.summary.deliverySlabLabel ? `Delivery Charges (${snapshot.summary.deliverySlabLabel}):` : 'Delivery Charges:',
-      fmtRs(snapshot.summary.deliveryFeePaise),
+      'Net Amount Payable to Seller:',
+      fmtRs(snapshot.summary.totalSellerNetPayablePaise ?? snapshot.summary.totalBeforeCommissionPaise!),
+      true,
     );
+  } else {
+    if (hasCommSummary) {
+      pdf.summaryRow('Product Amount Before Quicky Comm.:', fmtRs(snapshot.summary.totalBeforeCommissionPaise!));
+      pdf.summaryRow('Quicky Commission (Included):', fmtRs(snapshot.summary.totalCommissionPaise!));
+    }
+    pdf.summaryRow('Total Product Value (Final Paid):', fmtRs(snapshot.summary.subtotalPaise));
+    if (snapshot.summary.totalDiscountPaise > 0) {
+      pdf.summaryRow('Discounts:', `-${fmtRs(snapshot.summary.totalDiscountPaise)}`);
+    }
+    if (snapshot.summary.totalTaxPaise > 0) {
+      pdf.summaryRow('Applicable Taxes (CGST+SGST/IGST):', fmtRs(snapshot.summary.totalTaxPaise));
+    }
+    if (!snapshot.seller) {
+      pdf.summaryRow(
+        snapshot.summary.deliverySlabLabel ? `Delivery Charges (${snapshot.summary.deliverySlabLabel}):` : 'Delivery Charges:',
+        fmtRs(snapshot.summary.deliveryFeePaise),
+      );
+    }
+    if (snapshot.summary.otherChargesPaise > 0) {
+      pdf.summaryRow('Other Charges:', fmtRs(snapshot.summary.otherChargesPaise));
+    }
+    pdf.summaryRow('Final Amount Payable:', fmtRs(snapshot.summary.totalPayablePaise), true);
+    pdf.summaryRow('Amount Paid:', fmtRs(snapshot.summary.amountPaidPaise), false);
+    if (snapshot.summary.outstandingPaise > 0) {
+      pdf.summaryRow('Outstanding Balance:', fmtRs(snapshot.summary.outstandingPaise), false);
+    }
   }
-  if (snapshot.summary.otherChargesPaise > 0) {
-    pdf.summaryRow('Other Charges:', fmtRs(snapshot.summary.otherChargesPaise));
-  }
-  pdf.summaryRow('Final Amount Payable:', fmtRs(snapshot.summary.totalPayablePaise), true);
-  pdf.summaryRow('Amount Paid:', fmtRs(snapshot.summary.amountPaidPaise), false);
-  if (snapshot.summary.outstandingPaise > 0) {
-    pdf.summaryRow('Outstanding Balance:', fmtRs(snapshot.summary.outstandingPaise), false);
+
+  // Commission Disclosure & Direct Physical Shop Return Notice
+  if (hasCommSummary) {
+    pdf.sectionHeading('Commission Transparency & Direct Physical Shop Return Policy');
+    if (snapshot.seller) {
+      pdf.paragraph(
+        'Commission Disclosure: Quicky commission is calculated product-wise using the applicable category rate on the discounted selling price and deducted from Seller settlement. Net Amount Payable to Seller equals Product Amount Before Commission.',
+        7.8,
+        [0.2, 0.25, 0.34],
+      );
+      pdf.paragraph(
+        'Direct Physical Shop Return Rule: If the Customer returns a product directly at your physical shop and you accept it, you must refund the FULL actual amount paid by the Customer for that product through Quicky (INCLUDING Quicky commission, e.g. Rs. 100 before commission + Rs. 12 commission = Rs. 112 refund). Quicky does not participate in, record, or reimburse commission for Direct Physical Shop Returns.',
+        7.8,
+        [0.45, 0.18, 0.12],
+      );
+    } else {
+      pdf.paragraph(
+        'Commission Disclosure: Quicky commission is shown separately per product for transparency. It is already included in the Final Amount Paid by the Customer and is NOT an additional charge collected a second time.',
+        7.8,
+        [0.2, 0.25, 0.34],
+      );
+      pdf.paragraph(
+        'Direct Physical Shop Return: If you physically visit the Seller shop to return a product and the Seller accepts it, the Seller must refund the FULL actual amount you paid for that product through Quicky (including Quicky commission). Direct Physical Shop Returns are handled entirely between Customer and Seller outside Quicky.',
+        7.8,
+        [0.2, 0.25, 0.34],
+      );
+    }
   }
 
   // Payment Confirmation Block
@@ -487,6 +595,7 @@ export async function ensureStoredReceiptPdf(
   parentOrderReference: string,
   documentNumber: string,
   snapshot: ReceiptSnapshot,
+  forceRegenerate = false,
 ): Promise<{ relativePath: string; buffer: Buffer }> {
   const safeOrderRef = parentOrderReference.replace(/[^a-zA-Z0-9_-]/g, '_');
   const safeDocNum = documentNumber.replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -494,13 +603,15 @@ export async function ensureStoredReceiptPdf(
   const fullPath = path.join(dir, `${safeDocNum}.pdf`);
   const relativePath = path.join('storage', 'receipts', safeOrderRef, `${safeDocNum}.pdf`);
 
-  try {
-    const existing = await fs.readFile(fullPath);
-    if (existing.length > 100) {
-      return { relativePath, buffer: existing };
+  if (!forceRegenerate) {
+    try {
+      const existing = await fs.readFile(fullPath);
+      if (existing.length > 100) {
+        return { relativePath, buffer: existing };
+      }
+    } catch {
+      // Generate fresh PDF and persist
     }
-  } catch {
-    // Generate fresh PDF and persist
   }
 
   const buffer = generateReceiptPdfBuffer(snapshot);

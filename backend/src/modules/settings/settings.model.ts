@@ -6,6 +6,7 @@ import {
   CONFIRMED_PER_KM_CUSTOMER_FEE_PAISE,
   CONFIRMED_PER_KM_PARTNER_PAYOUT_PAISE,
 } from '../orders/deliveryPricing.service.js';
+import { getDefaultCommissionRateMap } from '../catalog/commissionRates.js';
 
 const serviceLocalitySchema = new Schema(
   {
@@ -41,6 +42,17 @@ const deliveryPricingSchema = new Schema(
     version: { type: Number, min: 1, default: 1, required: true },
     updatedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     updatedAt: { type: Date, default: null },
+  },
+  { _id: false },
+);
+
+const categoryCommissionRateVersionSchema = new Schema(
+  {
+    version: { type: Number, min: 1, required: true },
+    rates: { type: Map, of: { type: Number, min: 0, max: 50 }, required: true },
+    effectiveFrom: { type: Date, required: true },
+    updatedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    createdAt: { type: Date, default: Date.now, required: true },
   },
   { _id: false },
 );
@@ -88,6 +100,12 @@ const settingsSchema = new Schema(
       default: {},
     },
     lowStockThreshold: { type: Number, min: 0, default: 5, required: true },
+    categoryCommissionRates: {
+      type: Map,
+      of: { type: Number, min: 0, max: 50 },
+      default: () => getDefaultCommissionRateMap(),
+    },
+    categoryCommissionRateVersions: { type: [categoryCommissionRateVersionSchema], default: [] },
   },
   { timestamps: true },
 );

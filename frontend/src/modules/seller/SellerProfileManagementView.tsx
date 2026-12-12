@@ -24,10 +24,8 @@ import {
   Upload,
   Camera,
   FileText,
-  Percent,
   Crosshair,
   Calendar,
-  Info,
 } from 'lucide-react';
 
 interface SellerProfileManagementViewProps {
@@ -36,20 +34,6 @@ interface SellerProfileManagementViewProps {
 }
 
 type StoreCategory = 'FOOD' | 'TEXTILES' | 'HANDICRAFT' | 'HERBAL' | 'ELECTRONICS';
-
-interface CommissionInfo {
-  ratePercent: number;
-  label: string;
-  tier: string;
-}
-
-const CATEGORY_COMMISSION_MAP: Record<StoreCategory, CommissionInfo> = {
-  FOOD: { ratePercent: 8, label: '8% Platform Commission Slab', tier: 'FMCG Tier A' },
-  TEXTILES: { ratePercent: 12, label: '12% Platform Commission Slab', tier: 'Handloom & Apparel Tier B' },
-  HANDICRAFT: { ratePercent: 10, label: '10% Platform Commission Slab', tier: 'Artisan & Home Tier B' },
-  HERBAL: { ratePercent: 10, label: '10% Platform Commission Slab', tier: 'Wellness & Personal Care Tier B' },
-  ELECTRONICS: { ratePercent: 15, label: '15% Platform Commission Slab', tier: 'General Electronics Tier C' },
-};
 
 const ALL_WEEK_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
@@ -117,8 +101,6 @@ export function SellerProfileManagementView({
   // Active Tab
   const [activeTab, setActiveTab] = useState<'all' | 'store' | 'tax' | 'bank' | 'pickup' | 'hours'>('all');
 
-  const commission = CATEGORY_COMMISSION_MAP[category] || CATEGORY_COMMISSION_MAP.HANDICRAFT;
-
   useEffect(() => {
     let isMounted = true;
     api.getSellerProfile()
@@ -129,8 +111,7 @@ export function SellerProfileManagementView({
           if (s.supplierDetails?.shgName) setShgName(s.supplierDetails.shgName);
           if (s.supplierDetails?.shgLeaderName) setRepresentative(s.supplierDetails.shgLeaderName);
           if (s.supplierDetails?.category) {
-            const cat = s.supplierDetails.category as StoreCategory;
-            if (CATEGORY_COMMISSION_MAP[cat]) setCategory(cat);
+            setCategory(s.supplierDetails.category as StoreCategory);
           }
           if (s.supplierDetails?.numberOfMembers) setNumberOfMembers(s.supplierDetails.numberOfMembers);
           if (s.supplierDetails?.fssaiNumber) setFssaiNumber(s.supplierDetails.fssaiNumber);
@@ -206,6 +187,15 @@ export function SellerProfileManagementView({
 
   const handleSave = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    const cleanedFssai = fssaiNumber.replace(/\D/g, '');
+    if (category === 'FOOD' && !/^\d{14}$/.test(cleanedFssai)) {
+      setError('A valid 14-digit FSSAI License Number is mandatory for Food & Grocery stores.');
+      return;
+    }
+    if (cleanedFssai && !/^\d{14}$/.test(cleanedFssai)) {
+      setError('FSSAI License Number must be exactly 14 digits.');
+      return;
+    }
     setSaving(true);
     setError('');
     setSuccessMessage('');
@@ -247,7 +237,7 @@ export function SellerProfileManagementView({
         },
         supplierDetails: {
           category: category as 'HANDICRAFT' | 'TEXTILES' | 'FOOD' | 'HERBAL',
-          fssaiNumber: category === 'FOOD' ? fssaiNumber.trim() || undefined : undefined,
+          fssaiNumber: cleanedFssai || undefined,
           numberOfMembers: Number(numberOfMembers) || 12,
         },
         operatingHours: {
@@ -282,7 +272,7 @@ export function SellerProfileManagementView({
   }
 
   return (
-    <div className="space-y-6 max-w-5xl mx-auto pb-12">
+    <div className="seller-profile-page space-y-6 max-w-5xl mx-auto pb-12">
       {/* 1. SELLER HERO BANNER */}
       <div className="bg-gradient-to-r from-[#1E1B4B] via-[#2E1065] to-[#4A0E4E] rounded-2xl p-6 sm:p-8 text-white shadow-md relative overflow-hidden">
         <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
@@ -493,13 +483,6 @@ export function SellerProfileManagementView({
                   <option value="ELECTRONICS">Electronics & Appliances</option>
                 </select>
 
-                {/* Read-only Commission Slab Badge for Selected Category */}
-                <div className="mt-2 flex items-center gap-1.5 p-2 rounded-lg bg-purple-50 border border-purple-200">
-                  <Percent className="w-3.5 h-3.5 text-purple-700 shrink-0" />
-                  <span className="text-[11px] font-bold text-purple-900">
-                    Auto-Assigned: {commission.label} ({commission.tier})
-                  </span>
-                </div>
               </div>
 
               <div>
@@ -655,36 +638,36 @@ export function SellerProfileManagementView({
                 <p className="text-[10px] text-slate-500 mt-1">Mandatory for Section 194-O TDS credit in Form 26AS / AIS</p>
               </div>
 
-              {/* FIX 2: Conditional FSSAI License Field (ONLY visible when category === 'FOOD') */}
-              {category === 'FOOD' ? (
-                <div>
-                  <label className="block text-xs font-bold text-slate-800 mb-1">
-                    FSSAI License / Registration No. (Mandatory for Food & Snacks) <span className="text-rose-500">*</span>
-                  </label>
-                  <div className="relative">
-                    <span className="absolute left-3 top-2.5 text-slate-400">
-                      <FileCheck className="w-4 h-4 text-emerald-600" />
-                    </span>
-                    <input
-                      type="text"
-                      required
-                      maxLength={14}
-                      value={fssaiNumber}
-                      onChange={(e) => setFssaiNumber(e.target.value)}
-                      placeholder="e.g. 11423850000123"
-                      className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-xs font-mono font-bold text-slate-900 focus:ring-2 focus:ring-[#1E1B4B]"
-                    />
-                  </div>
-                  <p className="text-[10px] text-emerald-700 font-bold mt-1">✓ Required for Packaged Food, Snacks & Spices</p>
-                </div>
-              ) : (
-                <div className="p-3 rounded-xl bg-slate-50 border border-dashed border-slate-200 flex items-center gap-2.5">
-                  <Info className="w-4 h-4 text-slate-400 shrink-0" />
-                  <span className="text-xs text-slate-500">
-                    FSSAI License: <strong>Not Required</strong> for {commission.tier.split(' ')[0]} (Apparel, Personal Care, Home & Crafts).
+              {/* FSSAI License Field — Mandatory for Food stores, optional for multi-category stores selling food items */}
+              <div>
+                <label className="block text-xs font-bold text-slate-800 mb-1">
+                  FSSAI License / Registration No. {category === 'FOOD' ? (
+                    <span className="text-rose-600">(Mandatory for all Food &amp; Grocery products) *</span>
+                  ) : (
+                    <span className="text-slate-500">(Optional — mandatory if listing any Food product)</span>
+                  )}
+                </label>
+                <div className="relative">
+                  <span className="absolute left-3 top-2.5 text-slate-400">
+                    <FileCheck className="w-4 h-4 text-emerald-600" />
                   </span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required={category === 'FOOD'}
+                    maxLength={14}
+                    value={fssaiNumber}
+                    onChange={(e) => setFssaiNumber(e.target.value.replace(/\D/g, ''))}
+                    placeholder="14-digit FSSAI number (e.g. 11423850000123)"
+                    className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-xs font-mono font-bold text-slate-900 focus:ring-2 focus:ring-[#1E1B4B]"
+                  />
                 </div>
-              )}
+                <p className="text-[10px] text-emerald-700 font-bold mt-1">
+                  {category === 'FOOD'
+                    ? '✓ Mandatory 14-digit FSSAI license for all Food, Grocery, Dairy, Snacks & Spices'
+                    : 'Add your 14-digit FSSAI license here if you plan to list any food or grocery products'}
+                </p>
+              </div>
 
               {/* Annual Turnover Tier */}
               <div>
@@ -814,7 +797,7 @@ export function SellerProfileManagementView({
                     3. Bank Account & Daily Settlements
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Direct T+1 micro-payouts credited after delivery partner inspection.
+                    T+3 settlement cycle; exact payout trigger is pending confirmation.
                   </p>
                 </div>
               </div>
@@ -1262,23 +1245,6 @@ export function SellerProfileManagementView({
                   );
                 })}
               </div>
-            </div>
-
-            {/* FIX 4: Auto-Assigned Commission Slab Badge in Step 5 */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between p-3.5 rounded-xl bg-purple-50 border border-purple-200 gap-2">
-              <div className="flex items-center gap-2">
-                <Percent className="w-4 h-4 text-purple-700 shrink-0" />
-                <div>
-                  <strong className="text-xs text-purple-950 block">Commercial Category Commission Slab</strong>
-                  <span className="text-[11px] text-purple-800">
-                    Category: <strong>{commission.tier}</strong>
-                  </span>
-                </div>
-              </div>
-
-              <span className="px-3 py-1 rounded-full bg-[#1E1B4B] text-white text-xs font-extrabold shadow-2xs shrink-0 self-start sm:self-auto">
-                {commission.label}
-              </span>
             </div>
 
             <div className="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200">

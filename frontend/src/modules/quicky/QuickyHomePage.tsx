@@ -8,7 +8,7 @@ import { useBazaar } from '../bazaar/BazaarContext';
 import { QuickyStatePanel } from './QuickyPrimitives';
 
 interface QuickyHomePageProps {
-  onAddToCart: (product: Product, quantity: number) => void;
+  onAddToCart: (product: Product, quantity: number, variantId?: string) => void;
   theme?: string;
 }
 
@@ -17,50 +17,55 @@ function HeroCompactProductCard({
   onAddToCart,
 }: {
   product: Product;
-  onAddToCart: (product: Product, quantity: number) => void;
+  onAddToCart: (product: Product, quantity: number, variantId?: string) => void;
 }) {
   const { user } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const [imgFailed, setImgFailed] = useState(false);
+  const [imgIdx, setImgIdx] = useState(0);
   const [added, setAdded] = useState(false);
 
-  const imageUrl = !imgFailed && product.imageUrls?.[0] ? resolveProductImageUrl(product.imageUrls[0]) : '';
+  const candidateImages = [
+    ...(product.imageUrls || []),
+    ...(product.variants || []).flatMap((v) => v.imageUrls || []),
+  ].filter((u): u is string => Boolean(u && u.trim()));
+  const imageUrl = candidateImages[imgIdx] ? resolveProductImageUrl(candidateImages[imgIdx]) : '';
   const shopName = product.shopName || product.sellerName || 'Local Shop';
   const isShopOpen = product.isShopOpen !== false;
+  const availableVariants = (product.variants || []).filter((v) => v.isAvailable !== false && (v.stock ?? 0) > 0);
+  const needsVariantChoice = availableVariants.length > 1;
+  const singleVariant = availableVariants.length === 1 ? availableVariants[0] : product.variants?.length === 1 ? product.variants[0] : undefined;
   const totalStock = product.totalStock ?? (product.variants?.length
     ? product.variants.reduce((sum, v) => sum + Math.max(0, v.stock), 0)
     : Math.max(0, product.stock));
   const isOutOfStock = product.isOutOfStock ?? totalStock <= 0;
-  const minQty = Math.max(
-    1,
-    product.effectiveMinQuantity ?? product.minOrderQuantity ?? 1,
-    product.pricePaise > 0 && product.pricePaise < 3000 ? Math.ceil(3000 / product.pricePaise) : 1,
-  );
+  const displayPricePaise = singleVariant?.pricePaise ?? product.pricePaise;
+  const minQty = displayPricePaise > 0 && displayPricePaise < 3000 ? Math.ceil(3000 / displayPricePaise) : 1;
   const canPurchase = isShopOpen && !isOutOfStock;
 
-  const rupees = (product.pricePaise ?? 0) / 100;
+  const rupees = (displayPricePaise ?? 0) / 100;
   const priceLabel = `INR ₹${rupees % 1 === 0 ? rupees.toLocaleString('en-IN') : rupees.toFixed(2)}`;
 
   const handleAdd = () => {
-    if (!canPurchase) return;
+    if (!canPurchase || added) return;
     if (!user) {
-      const hasVariants = Boolean(product.variants && product.variants.length > 0);
       navigate('/sign-in', {
         state: {
-          from: hasVariants ? `/products/${encodeURIComponent(product.slug)}` : location.pathname + location.search,
+          from: needsVariantChoice ? `/products/${encodeURIComponent(product.slug)}` : location.pathname + location.search,
           intent: 'add_to_cart',
           productName: product.name,
-          ...(!hasVariants ? { pendingCartItem: { product, quantity: minQty } } : {}),
+          ...(!needsVariantChoice
+            ? { pendingCartItem: { product, quantity: minQty, ...(singleVariant?._id ? { variantId: singleVariant._id } : {}) } }
+            : {}),
         },
       });
       return;
     }
-    if (product.variants && product.variants.length > 0) {
+    if (needsVariantChoice) {
       navigate(`/products/${encodeURIComponent(product.slug)}`);
       return;
     }
-    onAddToCart(product, minQty);
+    onAddToCart(product, minQty, singleVariant?._id);
     setAdded(true);
     window.setTimeout(() => setAdded(false), 1500);
   };
@@ -69,7 +74,7 @@ function HeroCompactProductCard({
     <article className="q-mini-card">
       <Link to={`/products/${encodeURIComponent(product.slug)}`} className="q-mini-media" aria-label={product.name}>
         {imageUrl ? (
-          <img src={imageUrl} alt={product.name} loading="lazy" onError={() => setImgFailed(true)} />
+          <img src={imageUrl} alt={product.name} loading="lazy" onError={() => setImgIdx((i) => i + 1)} />
         ) : (
           <Package size={24} style={{ color: 'var(--q-text-muted)' }} />
         )}

@@ -76,6 +76,25 @@ export interface ISeller extends Document {
     weeklyOffDays?: string[];
     isClosedOverride?: boolean;
   };
+
+  // Seller Rating & Penalty Tracking
+  rating?: {
+    average: number;
+    totalRatings: number;
+    pickupFailureCount: number;
+  };
+
+  // Temporary Seller-Authorized City Admin Product Editing Session
+  editAuthSession?: {
+    pinHash?: string;
+    authorizedCityAdminId?: mongoose.Types.ObjectId | null;
+    scope?: string;
+    durationHours?: number;
+    expiresAt?: Date | null;
+    active: boolean;
+    grantedAt?: Date | null;
+    endedAt?: Date | null;
+  };
 }
 
 const SellerSchema = new Schema<ISeller>(
@@ -145,6 +164,21 @@ const SellerSchema = new Schema<ISeller>(
       },
       weeklyOffDays: { type: [String], default: [] },
       isClosedOverride: { type: Boolean, default: false },
+    },
+    rating: {
+      average: { type: Number, min: 1, max: 5, default: 4.8 },
+      totalRatings: { type: Number, min: 0, default: 10 },
+      pickupFailureCount: { type: Number, min: 0, default: 0 },
+    },
+    editAuthSession: {
+      pinHash: { type: String, select: false },
+      authorizedCityAdminId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+      scope: { type: String, trim: true, default: 'add_and_edit_products' },
+      durationHours: { type: Number, min: 1, max: 24, default: 4 },
+      expiresAt: { type: Date, default: null },
+      active: { type: Boolean, default: false },
+      grantedAt: { type: Date, default: null },
+      endedAt: { type: Date, default: null },
     },
   },
   { timestamps: true }

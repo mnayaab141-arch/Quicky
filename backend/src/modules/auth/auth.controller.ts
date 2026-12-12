@@ -30,6 +30,8 @@ import {
   verifyOtpChallenge,
 } from './otpChallenge.service.js';
 import { User } from './user.model.js';
+import { canAccountSignIn, isDeliveryPartnerSuspended } from './roles.js';
+import { Seller } from '../../models/Seller.js';
 import type { SavedAddressRecord } from './user.model.js';
 import { authenticatedUserId } from '../../utils/authenticatedUser.js';
 import { AppError } from '../../utils/AppError.js';
@@ -144,7 +146,7 @@ export const requestOtpController: RequestHandler = async (req, res) => {
         const existingVerified = await User.findOne({
           email: rawEmail,
           emailVerified: { $ne: false },
-          status: 'active',
+          $or: [{ status: 'active' }, { role: 'delivery_partner', status: 'disabled' }],
         })
           .select('_id')
           .lean();
@@ -252,7 +254,7 @@ export const verifyOtpController: RequestHandler = async (req, res) => {
         channel: 'email',
         identifier: rawEmail,
         code: rawOtp,
-        purpose: isEmailSignIn ? 'auth' : undefined,
+        ...(isEmailSignIn ? { purpose: 'auth' as const } : {}),
       });
 
       if (!isEmailSignIn) {
@@ -275,7 +277,7 @@ export const verifyOtpController: RequestHandler = async (req, res) => {
           error: { code: 'EMAIL_SIGNIN_UNAVAILABLE', message: EMAIL_SIGNIN_GENERIC_MSG },
         });
       }
-      if (emailUser.status !== 'active') {
+      if (!canAccountSignIn(emailUser)) {
         return res.status(403).json({
           success: false,
           verified: false,
@@ -306,6 +308,8 @@ export const verifyOtpController: RequestHandler = async (req, res) => {
         name: emailUser.name,
         role: userRole,
         status: emailUser.status,
+        deliveryPartnerSuspended: isDeliveryPartnerSuspended(emailUser),
+        ...(emailUser.adminStatusLock ? { adminStatusLock: emailUser.adminStatusLock } : {}),
         assignedCity: emailUser.assignedCity,
         email: emailUser.email,
         emailVerified: Boolean(emailUser.emailVerified),
@@ -399,7 +403,7 @@ export const verifyOtpController: RequestHandler = async (req, res) => {
       user.phoneVerified = true;
     }
 
-    if (!user || user.status !== 'active') {
+    if (!user || !canAccountSignIn(user)) {
       return res.status(403).json({
         success: false,
         verified: false,
@@ -422,6 +426,8 @@ export const verifyOtpController: RequestHandler = async (req, res) => {
       name: user.name || defaultName,
       role: userRole,
       status: user.status,
+      deliveryPartnerSuspended: isDeliveryPartnerSuspended(user),
+      ...(user.adminStatusLock ? { adminStatusLock: user.adminStatusLock } : {}),
       assignedCity: user.assignedCity,
       email: user.email || undefined,
       emailVerified: Boolean(user.emailVerified),
@@ -498,6 +504,12 @@ export const logoutController: RequestHandler = async (req, res) => {
   const token: unknown = req.cookies?.[refreshCookieName] ?? req.cookies?.[legacyRefreshCookieName];
   const refreshToken = typeof token === 'string' ? token : undefined;
   await revokeSession(refreshToken);
+  if (req.user?.id) {
+    await Seller.updateMany(
+      { 'editAuthSession.authorizedCityAdminId': req.user.id, 'editAuthSession.active': true },
+      { $set: { 'editAuthSession.active': false, 'editAuthSession.endedAt': new Date(), 'editAuthSession.pinHash': '', 'editAuthSession.authorizedCityAdminId': null } },
+    ).catch(() => {});
+  }
   res.clearCookie(refreshCookieName, refreshCookieOptions);
   res.clearCookie(legacyRefreshCookieName, refreshCookieOptions);
   sendData(res, { message: 'Signed out.' });
@@ -505,7 +517,7 @@ export const logoutController: RequestHandler = async (req, res) => {
 
 export const meController: RequestHandler = async (req, res) => {
   const user = await User.findById(req.user?.id)
-    .select('phoneE164 phone phoneVerified name email emailVerified gender dateOfBirth profilePhotoUrl role status assignedCity savedAddresses savedProductIds notificationPrefs createdAt')
+    .select('phoneE164 phone phoneVerified name email emailVerified gender dateOfBirth profilePhotoUrl role status assignedCity adminStatusLock savedAddresses savedProductIds notificationPrefs createdAt')
     .lean();
   if (!user) {
     res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'User not found.' } });
@@ -524,6 +536,8 @@ export const meController: RequestHandler = async (req, res) => {
     profilePhotoUrl: user.profilePhotoUrl,
     role: user.role,
     status: user.status,
+    deliveryPartnerSuspended: isDeliveryPartnerSuspended(user),
+    ...(user.adminStatusLock ? { adminStatusLock: user.adminStatusLock } : {}),
     profileCompleted: isCustomerProfileCompleted(user),
     notificationPrefs: {
       orderUpdates: user.notificationPrefs?.orderUpdates ?? true,
@@ -623,8 +637,8 @@ export const updateProfileController: RequestHandler = async (req, res) => {
 
 export const requestEmailLinkOtpController: RequestHandler = async (req, res) => {
   const userId = authenticatedUserId(req);
-  const existing = await User.findById(userId).select('role status').lean();
-  if (!existing || existing.status !== 'active') {
+  const existing = await User.findById(userId).select('role status adminStatusLock').lean();
+  if (!existing || !canAccountSignIn(existing)) {
     throw new AppError(404, 'NOT_FOUND', 'User not found.');
   }
   if (existing.role === 'city_admin') {
@@ -659,8 +673,8 @@ export const requestEmailLinkOtpController: RequestHandler = async (req, res) =>
 
 export const verifyEmailLinkOtpController: RequestHandler = async (req, res) => {
   const userId = authenticatedUserId(req);
-  const existing = await User.findById(userId).select('role status').lean();
-  if (!existing || existing.status !== 'active') {
+  const existing = await User.findById(userId).select('role status adminStatusLock').lean();
+  if (!existing || !canAccountSignIn(existing)) {
     throw new AppError(404, 'NOT_FOUND', 'User not found.');
   }
   if (existing.role === 'city_admin') {
@@ -976,7 +990,7 @@ export const emailLoginController: RequestHandler = async (req, res) => {
   const { userId, role } = await loginWithEmailPassword(input.email, input.password);
   const tokens = await issueSession(userId, role);
   const user = await User.findById(userId)
-    .select('phoneE164 phone name email role status assignedCity savedAddresses notificationPrefs')
+    .select('phoneE164 phone name email role status assignedCity adminStatusLock savedAddresses notificationPrefs')
     .lean();
   res.cookie(refreshCookieName, tokens.refreshToken, refreshCookieOptions);
   sendData(res, {
@@ -990,6 +1004,8 @@ export const emailLoginController: RequestHandler = async (req, res) => {
           email: user.email,
           role: user.role,
           status: user.status,
+          deliveryPartnerSuspended: isDeliveryPartnerSuspended(user),
+          ...(user.adminStatusLock ? { adminStatusLock: user.adminStatusLock } : {}),
           ...(user.assignedCity ? { assignedCity: user.assignedCity } : {}),
           savedAddresses: (user.savedAddresses || []).map(addressResponse),
         }

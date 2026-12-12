@@ -52,6 +52,7 @@ export function SellerBankPassbook({
   const city = sellerRecord?.pickupAddress?.city || '';
 
   const netPaise = settlements?.netSettlementPaise ?? 0;
+  const alreadyDisbursedPaise = settlements?.alreadyDisbursedPaise ?? 0;
   const grossPaise = settlements?.grossMonthlyPayoutPaise ?? grossSalesMonthPaise;
   const penaltyPaise = settlements?.totalPenaltyDeductionsPaise ?? 0;
   const completedOrders = settlements?.completedOrdersCount ?? 0;
@@ -82,7 +83,7 @@ export function SellerBankPassbook({
   };
 
   return (
-    <div style={{ display: 'grid', gap: '1.5rem' }}>
+    <div className="seller-passbook-page" style={{ display: 'grid', gap: '1.5rem' }}>
       {/* 1. Transparent Passbook Hero Banner */}
       <section
         style={{
@@ -105,7 +106,7 @@ export function SellerBankPassbook({
               {accountHolder}
             </h2>
             <div style={{ fontSize: '0.88rem', opacity: 0.9 }}>
-              {city ? `${city} · ` : ''}Direct Bank Settlement (T+1 Daily)
+              {city ? `${city} · ` : ''}T+3 Seller Settlement Cycle (trigger pending confirmation)
             </div>
           </div>
 
@@ -141,7 +142,7 @@ export function SellerBankPassbook({
             marginTop: '1.5rem',
           }}
         >
-          {/* Card 1: DBT Transferred */}
+          {/* Card 1: Pending Payout Balance */}
           <div
             style={{
               background: 'rgba(255, 255, 255, 0.12)',
@@ -152,17 +153,19 @@ export function SellerBankPassbook({
             }}
           >
             <div style={{ fontSize: '0.8rem', opacity: 0.9, fontWeight: 600 }}>
-              🟢 Net Deposited to Bank
+              {netPaise === 0 && alreadyDisbursedPaise > 0 ? '✅ Pending Payout Balance' : '🟡 Pending Payout Balance'}
             </div>
-            <div style={{ fontSize: '1.75rem', fontWeight: 800, marginTop: '0.25rem', color: '#86efac' }}>
+            <div style={{ fontSize: '1.75rem', fontWeight: 800, marginTop: '0.25rem', color: netPaise === 0 ? '#86efac' : '#fef08a' }}>
               {formatRupees(netPaise)}
             </div>
-            <div style={{ fontSize: '0.74rem', opacity: 0.8, marginTop: '0.2rem' }}>
-              {completedOrders} verified orders credited via NEFT/DBT
+            <div style={{ fontSize: '0.74rem', opacity: 0.85, marginTop: '0.2rem' }}>
+              {netPaise === 0 && alreadyDisbursedPaise > 0
+                ? 'All settled by Super Admin ✓'
+                : `${completedOrders} verified order(s) awaiting payout`}
             </div>
           </div>
 
-          {/* Card 2: Today's Processing */}
+          {/* Card 2: Already Paid to Bank */}
           <div
             style={{
               background: 'rgba(255, 255, 255, 0.12)',
@@ -173,13 +176,15 @@ export function SellerBankPassbook({
             }}
           >
             <div style={{ fontSize: '0.8rem', opacity: 0.9, fontWeight: 600 }}>
-              🟡 In Transit / Next Payout
+              🟢 Paid to Bank (Received)
             </div>
-            <div style={{ fontSize: '1.75rem', fontWeight: 800, marginTop: '0.25rem', color: '#fef08a' }}>
-              {formatRupees(Math.max(0, grossPaise - netPaise))}
+            <div style={{ fontSize: '1.75rem', fontWeight: 800, marginTop: '0.25rem', color: '#86efac' }}>
+              {formatRupees(alreadyDisbursedPaise)}
             </div>
-            <div style={{ fontSize: '0.74rem', opacity: 0.8, marginTop: '0.2rem' }}>
-              Settles automatically daily at midnight
+            <div style={{ fontSize: '0.74rem', opacity: 0.85, marginTop: '0.2rem' }}>
+              {(settlements?.payoutHistory?.length ?? 0) > 0
+                ? `${settlements!.payoutHistory!.length} disbursement(s) settled by Quicky`
+                : 'No payouts disbursed yet'}
             </div>
           </div>
 
@@ -283,7 +288,7 @@ export function SellerBankPassbook({
           <div>
             <div style={{ fontSize: '0.76rem', color: '#64748b', fontWeight: 600 }}>PAYOUT FREQUENCY</div>
             <div style={{ fontSize: '0.98rem', fontWeight: 800, color: '#0f172a', marginTop: '0.2rem' }}>
-              T+1 Direct Transfer
+              T+3 Settlement
             </div>
             <div style={{ fontSize: '0.76rem', color: '#64748b' }}>Zero Commission Deductions</div>
           </div>
@@ -578,7 +583,7 @@ export function SellerBankPassbook({
                   <th style={{ padding: '0.75rem 0.85rem', color: '#475569', fontWeight: 700 }}>Date</th>
                   <th style={{ padding: '0.75rem 0.85rem', color: '#475569', fontWeight: 700 }}>Order Details & Narration</th>
                   <th style={{ padding: '0.75rem 0.85rem', color: '#475569', fontWeight: 700, textAlign: 'right' }}>Gross Sale</th>
-                  <th style={{ padding: '0.75rem 0.85rem', color: '#475569', fontWeight: 700, textAlign: 'right' }}>Platform Fee (10%)</th>
+                  <th style={{ padding: '0.75rem 0.85rem', color: '#475569', fontWeight: 700, textAlign: 'right' }}>Category Commission</th>
                   <th style={{ padding: '0.75rem 0.85rem', color: '#475569', fontWeight: 700, textAlign: 'right' }}>Net Bank Deposit</th>
                   <th style={{ padding: '0.75rem 0.85rem', color: '#475569', fontWeight: 700, textAlign: 'center' }}>Status</th>
                 </tr>

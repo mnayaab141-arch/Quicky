@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { ApiError } from './api';
 
 export function displayError(error: unknown): string {
@@ -25,7 +25,10 @@ export function useLoad<T>(load: () => Promise<T>, dependencies: unknown[] = EMP
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const inFlightRef = useRef(false);
   const reload = useCallback(async (showLoading = true) => {
+    if (!showLoading && inFlightRef.current) return;
+    inFlightRef.current = true;
     if (showLoading) setLoading(true);
     setError('');
     try {
@@ -33,6 +36,7 @@ export function useLoad<T>(load: () => Promise<T>, dependencies: unknown[] = EMP
     } catch (cause) {
       setError(displayError(cause));
     } finally {
+      inFlightRef.current = false;
       if (showLoading) setLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -45,16 +49,24 @@ export function useLoad<T>(load: () => Promise<T>, dependencies: unknown[] = EMP
   return { data, error, loading, reload, setData };
 }
 
-export function useRefreshOnFocus(reload: (showLoading?: boolean) => Promise<void>): void {
+export function useRefreshOnFocus(reload: (showLoading?: boolean) => Promise<void>, intervalMs = 30_000): void {
+  const lastTriggeredRef = useRef(Date.now());
   useEffect(() => {
-    const refresh = () => {
+    const refresh = (minGapMs = 0) => {
+      if (document.hidden) return;
+      const now = Date.now();
+      if (minGapMs > 0 && now - lastTriggeredRef.current < minGapMs) return;
+      lastTriggeredRef.current = now;
       void reload(false);
     };
-    const timer = window.setInterval(refresh, 5_000);
-    window.addEventListener('focus', refresh);
+    const timer = window.setInterval(() => refresh(0), intervalMs);
+    const onFocusOrVisible = () => refresh(10_000);
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
     return () => {
       window.clearInterval(timer);
-      window.removeEventListener('focus', refresh);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
-  }, [reload]);
+  }, [reload, intervalMs]);
 }

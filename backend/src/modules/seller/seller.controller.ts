@@ -1,16 +1,20 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
 import type { RequestHandler } from 'express';
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import { User } from '../auth/user.model.js';
 import { Order } from '../orders/order.model.js';
 import { PenaltyLedger } from '../orders/penaltyLedger.model.js';
+import { PayoutRecord } from '../superAdmin/payoutRecord.model.js';
+import { computeSellerReturnAdjustmentForOrder } from '../superAdmin/settlementPayout.controller.js';
 import { resolveOrderSellerPickup } from '../orders/order.controller.js';
+import { calculateSellerCommissionPaise } from '../catalog/commissionRates.js';
 import { Product } from '../catalog/product.model.js';
 import { authenticatedUserId } from '../../utils/authenticatedUser.js';
 import { sendData, sendPage } from '../../utils/apiResponse.js';
 import { AppError } from '../../utils/AppError.js';
 import { AuditLog } from '../audit/auditLog.model.js';
+import { CityAdminProductFlag } from '../cityAdmin/cityAdminProductFlag.model.js';
 import { InventoryAdjustment } from '../inventory/inventoryAdjustment.model.js';
 import { adjustmentSchema, inventoryProductParamsSchema } from '../inventory/inventory.schemas.js';
 import { SellerApplication } from './sellerApplication.model.js';
@@ -23,15 +27,33 @@ import {
   sellerInspectionImagesUploadSchema,
   sellerInventoryHistoryQuerySchema,
   sellerOnboardingSchema,
+  sellerOrderItemParamsSchema,
   sellerOrderParamsSchema,
   sellerOrderStatusUpdateSchema,
   sellerProfileUpdateSchema,
+  sellerRejectOrderItemSchema,
   verifyIfscSchema,
 } from './seller.schemas.js';
 import { encryptBankAccountNumber, extractMaskedBankDetails } from '../../utils/bankCrypto.js';
+import { CustomerNotification } from '../notifications/customerNotification.model.js';
 import { enqueueOrderStatusNotification } from '../notifications/orderNotification.service.js';
 import { autoAssignOrderById, autoDispatchPendingOrders } from '../orders/autoDispatch.worker.js';
 import { evaluateParentOrderReadiness, toSubOrderPrepStatus } from '../orders/orderReadiness.js';
+import {
+  applySellerItemConfirmation,
+  applySellerItemRejection,
+  buildCustomerItemUnavailableNotice,
+  INACTIVE_ITEM_STATUSES,
+  recalculateOrderFromItems,
+  resolveEffectiveItemStatus,
+} from '../orders/orderItemProcessing.js';
+import { restoreOrderItemStockOnce } from '../orders/sellerConfirmation.worker.js';
+import {
+  deriveParentFulfilmentStatusFromReturns,
+  findReturnRequestById,
+  getNormalizedReturnRequests,
+  syncLegacyReturnRequestSnapshot,
+} from '../orders/returnPolicy.js';
 import { logger } from '../../utils/logger.js';
 
 const DEFAULT_5_INSPECTION_IMAGES = [
@@ -49,7 +71,9 @@ const pageQuerySchema = z.object({
 
 const sellerProductsQuerySchema = pageQuerySchema.extend({
   q: z.string().trim().max(100).optional(),
-  approvalStatus: z.enum(['pending', 'approved', 'rejected']).optional(),
+  categoryId: z.string().trim().max(80).optional(),
+  status: z.enum(['all', 'draft', 'active', 'inactive', 'archived']).default('all'),
+  approvalStatus: z.enum(['pending', 'correction_required', 'approved', 'rejected']).optional(),
   stockStatus: z.enum(['all', 'low_stock', 'out_of_stock', 'in_stock']).default('all'),
 }).strict();
 
@@ -60,8 +84,10 @@ const sellerOrdersQuerySchema = pageQuerySchema.extend({
 type SellerFulfilmentStatus =
   | 'placed'
   | 'order_confirmed'
+  | 'partially_confirmed'
   | 'accepted'
   | 'preparing'
+  | 'partially_cancelled'
   | 'ready_for_pickup'
   | 'delivery_partner_assigned'
   | 'out_for_pickup'
@@ -77,12 +103,13 @@ type SellerFulfilmentStatus =
   | 'return_partner_assigned'
   | 'return_picked_up'
   | 'return_delivered_to_seller'
+  | 'return_seller_refused'
   | 'ready_for_refund'
   | 'refund_completed';
 
 const sellerOrderStatuses: Record<Exclude<z.infer<typeof sellerOrdersQuerySchema>['status'], 'all'>, SellerFulfilmentStatus[]> = {
-  new: ['placed', 'order_confirmed'],
-  processing: ['accepted', 'preparing'],
+  new: ['placed', 'order_confirmed', 'partially_confirmed'],
+  processing: ['accepted', 'preparing', 'partially_confirmed', 'partially_cancelled'],
   ready: [
     'ready_for_pickup',
     'delivery_partner_assigned',
@@ -93,8 +120,10 @@ const sellerOrderStatuses: Record<Exclude<z.infer<typeof sellerOrdersQuerySchema
     'return_accepted',
     'return_partner_assigned',
     'return_picked_up',
+    'return_delivered_to_seller',
+    'return_seller_refused',
   ],
-  completed: ['delivered', 'completed', 'return_rejected', 'return_delivered_to_seller', 'ready_for_refund', 'refund_completed'],
+  completed: ['delivered', 'completed', 'return_rejected', 'ready_for_refund', 'refund_completed'],
   cancelled: ['cancelled', 'delivery_failed'],
 };
 
@@ -140,19 +169,48 @@ function sellerOrderSummary(order: {
   sellerPickup?: Record<string, unknown> | null;
   deliveryOtp?: string | null;
   sellerId: string;
+  originalSubtotalPaise?: number | null | undefined;
+  rejectedItemsSubtotalPaise?: number | null | undefined;
+  confirmationDeadlineAt?: Date | string | null | undefined;
+  itemRefunds?: ReadonlyArray<unknown> | null | undefined;
+  subOrders?: ReadonlyArray<unknown> | null | undefined;
   items: Array<{
+    _id?: unknown;
+    productId?: unknown;
+    variantId?: unknown;
     sellerId?: unknown;
-    sku?: string | null;
+    sku?: string | null | undefined;
+    imageUrl?: string | null | undefined;
     productName: string;
     quantity: number;
-    unitPricePaise?: number | null;
+    unitPricePaise?: number | null | undefined;
     lineTotalPaise: number;
-    hsnCode?: string | null;
-    gstRate?: number | null;
-    cgstPaise?: number | null;
-    sgstPaise?: number | null;
-    igstPaise?: number | null;
-    variantAttributes?: Record<string, string> | Map<string, string> | null;
+    commissionCategoryKey?: string | null | undefined;
+    commissionRatePercent?: number | null | undefined;
+    commissionPaise?: number | null | undefined;
+    hsnCode?: string | null | undefined;
+    gstRate?: number | null | undefined;
+    cgstPaise?: number | null | undefined;
+    sgstPaise?: number | null | undefined;
+    igstPaise?: number | null | undefined;
+    variantAttributes?: Record<string, string> | Map<string, string> | null | undefined;
+    itemStatus?: string | null | undefined;
+    confirmedAt?: Date | string | null | undefined;
+    rejection?: {
+      reasonCode?: string | null | undefined;
+      reasonLabel?: string | null | undefined;
+      explanation?: string | null | undefined;
+      rejectedAt?: Date | string | null | undefined;
+      timedOut?: boolean | null | undefined;
+    } | null | undefined;
+    refund?: {
+      refundId?: string | null | undefined;
+      amountPaise?: number | null | undefined;
+      status?: string | null | undefined;
+      gateway?: string | null | undefined;
+      reference?: string | null | undefined;
+      initiatedAt?: Date | string | null | undefined;
+    } | null | undefined;
   }>;
   deliveryPartner?: {
     name?: string | null;
@@ -172,6 +230,11 @@ function sellerOrderSummary(order: {
     boxConditionImages?: string[] | null;
     productFaultImages?: string[] | null;
     requestedAt?: Date | null;
+    sellerReceiptConfirmed?: boolean;
+    sellerReceiptConfirmedAt?: Date | null;
+    sellerRefused?: boolean;
+    sellerRefusalReason?: string | null;
+    sellerRefusedAt?: Date | null;
     arbitration?: {
       decision?: string | null;
       faultAttribution?: string | null;
@@ -188,6 +251,9 @@ function sellerOrderSummary(order: {
       deliveredToSellerAt?: Date | null;
     } | null;
   } | null;
+  returnRequests?: Array<Record<string, any>> | null;
+  rtoSellerReceiptConfirmed?: boolean;
+  rtoSellerRefused?: boolean;
   statusHistory?: Array<{
     status: string;
     changedAt: Date;
@@ -195,21 +261,54 @@ function sellerOrderSummary(order: {
   }>;
   createdAt: Date;
 }) {
-  const matchingItems = (order.items ?? []).filter((item) => item.sellerId?.toString() === order.sellerId);
-  const effectiveItems = matchingItems.length > 0 ? matchingItems : (order.items ?? []);
-  const items = effectiveItems.map(({ sku, productName, quantity, lineTotalPaise, unitPricePaise, variantAttributes, hsnCode, gstRate, cgstPaise, sgstPaise, igstPaise }) => ({
-    ...(sku ? { sku } : {}),
-    productName,
-    quantity,
-    unitPricePaise: unitPricePaise ?? Math.round(lineTotalPaise / (quantity || 1)),
-    lineTotalPaise,
-    ...(hsnCode ? { hsnCode } : {}),
-    ...(gstRate != null ? { gstRate } : {}),
-    ...(cgstPaise != null ? { cgstPaise } : {}),
-    ...(sgstPaise != null ? { sgstPaise } : {}),
-    ...(igstPaise != null ? { igstPaise } : {}),
-    ...(variantAttributes ? { variantAttributes: variantAttributes instanceof Map ? Object.fromEntries(variantAttributes) : variantAttributes } : {}),
-  }));
+  const allOrderItems = order.items ?? [];
+  const indexedMatches = allOrderItems
+    .map((item, idx) => ({ item, idx }))
+    .filter(({ item }) => item.sellerId?.toString() === order.sellerId);
+  const effectiveIndexed = indexedMatches.length > 0
+    ? indexedMatches
+    : allOrderItems.map((item, idx) => ({ item, idx }));
+  const items = effectiveIndexed.map(({ item, idx }) => {
+    const effStatus = resolveEffectiveItemStatus(item, order.fulfilmentStatus);
+    return {
+      _id: item._id ? String(item._id) : `idx-${idx}`,
+      ...(item.productId ? { productId: String(item.productId) } : {}),
+      ...(item.variantId ? { variantId: String(item.variantId) } : {}),
+      ...(item.sku ? { sku: item.sku } : {}),
+      ...(item.imageUrl ? { imageUrl: item.imageUrl } : {}),
+      productName: item.productName,
+      quantity: item.quantity,
+      unitPricePaise: item.unitPricePaise ?? Math.round(item.lineTotalPaise / (item.quantity || 1)),
+      lineTotalPaise: item.lineTotalPaise,
+      commissionRatePercent: item.commissionRatePercent != null ? Number(item.commissionRatePercent) : 10,
+      commissionPaise:
+        item.commissionPaise != null
+          ? Number(item.commissionPaise)
+          : Math.round((item.lineTotalPaise * (item.commissionRatePercent != null ? Number(item.commissionRatePercent) : 10)) / 100),
+      ...(item.commissionCategoryKey ? { commissionCategoryKey: item.commissionCategoryKey } : {}),
+      ...(item.hsnCode ? { hsnCode: item.hsnCode } : {}),
+      ...(item.gstRate != null ? { gstRate: item.gstRate } : {}),
+      ...(item.cgstPaise != null ? { cgstPaise: item.cgstPaise } : {}),
+      ...(item.sgstPaise != null ? { sgstPaise: item.sgstPaise } : {}),
+      ...(item.igstPaise != null ? { igstPaise: item.igstPaise } : {}),
+      ...(item.variantAttributes
+        ? {
+            variantAttributes:
+              item.variantAttributes instanceof Map
+                ? Object.fromEntries(item.variantAttributes)
+                : item.variantAttributes,
+          }
+        : {}),
+      itemStatus: effStatus,
+      ...(item.confirmedAt ? { confirmedAt: item.confirmedAt } : {}),
+      ...(item.rejection?.reasonCode || item.rejection?.reasonLabel ? { rejection: item.rejection } : {}),
+      ...(item.refund?.refundId ? { refund: item.refund } : {}),
+    };
+  });
+  const activeItems = items.filter((it) => !INACTIVE_ITEM_STATUSES.has(it.itemStatus));
+  const pendingItemsCount = activeItems.filter((it) => it.itemStatus === 'pending_confirmation').length;
+  const confirmedItemsCount = activeItems.filter((it) => it.itemStatus !== 'pending_confirmation').length;
+  const rejectedItemsCount = items.length - activeItems.length;
   const reversedHistory = [...(order.statusHistory ?? [])].reverse();
   const findStatusTime = (status: string) => reversedHistory.find((entry) => entry.status === status)?.changedAt;
 
@@ -223,15 +322,42 @@ function sellerOrderSummary(order: {
   const mySubOrder = Array.isArray((order as any).subOrders)
     ? (order as any).subOrders.find((sub: any) => String(sub.sellerId) === order.sellerId)
     : undefined;
-  const isPreDispatchParent = ['placed', 'order_confirmed', 'accepted', 'preparing', 'ready_for_pickup'].includes(order.fulfilmentStatus);
+  const isPreDispatchParent = [
+    'placed',
+    'order_confirmed',
+    'partially_confirmed',
+    'accepted',
+    'preparing',
+    'partially_cancelled',
+    'ready_for_pickup',
+  ].includes(order.fulfilmentStatus);
   const effectiveSellerStatus =
-    mySubOrder && isPreDispatchParent
+    mySubOrder && (isPreDispatchParent || mySubOrder.prepStatus === 'cancelled')
       ? mySubOrder.prepStatus === 'confirmed'
         ? 'accepted'
         : mySubOrder.prepStatus === 'picked_up'
           ? 'picked_up'
           : mySubOrder.prepStatus
       : order.fulfilmentStatus;
+
+  const activeSubtotalPaise = activeItems.reduce((sum, item) => sum + item.lineTotalPaise, 0);
+  const originalSellerSubtotalPaise = items.reduce((sum, item) => sum + item.lineTotalPaise, 0);
+
+  // PRD Section 9: Seller must ONLY see return requests belonging to their own products
+  const myItemIds = new Set(items.map((it) => String(it._id || '')));
+  const myProductIds = new Set(items.map((it) => String(it.productId || '')).filter(Boolean));
+  const isSingleSeller = !Array.isArray((order as any).subOrders) || (order as any).subOrders.length <= 1;
+  const rawReturns = getNormalizedReturnRequests(order as any);
+  const myReturnRequests = rawReturns.filter((r: any) => {
+    if (r.sellerId) return String(r.sellerId) === order.sellerId;
+    if (r.orderItemId && myItemIds.has(String(r.orderItemId))) return true;
+    if (r.productId && myProductIds.has(String(r.productId))) return true;
+    return isSingleSeller;
+  });
+  const primarySellerReturn =
+    myReturnRequests.find((r: any) => ['delivered_to_seller', 'seller_refused', 'picked_up', 'partner_assigned', 'accepted', 'requested'].includes(r.status)) ||
+    myReturnRequests[myReturnRequests.length - 1] ||
+    null;
 
   return {
     _id: order._id,
@@ -241,15 +367,25 @@ function sellerOrderSummary(order: {
     parentFulfilmentStatus: order.fulfilmentStatus,
     paymentMethod: order.paymentMethod || 'cash',
     paymentStatus: order.paymentStatus,
-    totalPaise: order.totalPaise ?? items.reduce((sum, item) => sum + item.lineTotalPaise, 0),
+    totalPaise: order.totalPaise ?? activeSubtotalPaise,
     deliveryFeePaise: order.deliveryFeePaise ?? 0,
+    ...(order.confirmationDeadlineAt ? { confirmationDeadlineAt: order.confirmationDeadlineAt } : {}),
+    originalSubtotalPaise: originalSellerSubtotalPaise,
+    rejectedItemsSubtotalPaise: originalSellerSubtotalPaise - activeSubtotalPaise,
+    itemSummary: {
+      totalCount: items.length,
+      activeCount: activeItems.length,
+      pendingConfirmationCount: pendingItemsCount,
+      confirmedCount: confirmedItemsCount,
+      rejectedCount: rejectedItemsCount,
+    },
     ...(order.customerName ? { customerName: order.customerName } : {}),
     ...(order.customerPhoneE164 ? { customerPhoneE164: order.customerPhoneE164 } : {}),
     ...(order.address ? { address: order.address } : {}),
     ...(order.sellerPickup ? { sellerPickup: order.sellerPickup } : {}),
     ...(order.deliveryOtp ? { deliveryOtp: order.deliveryOtp } : {}),
     items,
-    subtotalPaise: items.reduce((sum, item) => sum + item.lineTotalPaise, 0),
+    subtotalPaise: activeSubtotalPaise,
     ...(order.deliveryPartner?.name ? {
       deliveryPartner: {
         name: order.deliveryPartner.name,
@@ -266,9 +402,12 @@ function sellerOrderSummary(order: {
         ...(order.preDispatchInspection.uploadedAt ? { uploadedAt: order.preDispatchInspection.uploadedAt } : {}),
       },
     } : {}),
-    ...(order.returnRequest?.status ? {
-      returnRequest: order.returnRequest,
+    ...(primarySellerReturn?.status ? {
+      returnRequest: primarySellerReturn,
     } : {}),
+    returnRequests: myReturnRequests,
+    ...(order.rtoSellerReceiptConfirmed ? { rtoSellerReceiptConfirmed: true } : {}),
+    ...(order.rtoSellerRefused ? { rtoSellerRefused: true } : {}),
     ...(readyForPickupAt ? { readyForPickupAt } : {}),
     ...(partnerAssignedAt ? { partnerAssignedAt } : {}),
     ...(outForPickupAt ? { outForPickupAt } : {}),
@@ -345,20 +484,20 @@ export const getSellerDashboard: RequestHandler = async (req, res) => {
       { $count: 'count' },
     ]).then(([result]) => result?.count ?? 0),
     Product.countDocuments({ sellerId, isArchived: false }),
-    Order.countDocuments({ ...sellerOrderFilterQuery, fulfilmentStatus: { $in: ['placed', 'order_confirmed'] } }),
-    Order.countDocuments({ ...sellerOrderFilterQuery, fulfilmentStatus: { $in: ['accepted', 'preparing'] } }),
+    Order.countDocuments({ ...sellerOrderFilterQuery, fulfilmentStatus: { $in: ['placed', 'order_confirmed', 'partially_confirmed'] } }),
+    Order.countDocuments({ ...sellerOrderFilterQuery, fulfilmentStatus: { $in: ['accepted', 'preparing', 'partially_cancelled'] } }),
     Order.countDocuments({ ...sellerOrderFilterQuery, fulfilmentStatus: { $in: ['ready_for_pickup', 'delivery_partner_assigned', 'out_for_pickup', 'picked_up', 'out_for_delivery'] } }),
     Order.countDocuments({ ...sellerOrderFilterQuery, fulfilmentStatus: { $in: ['delivered', 'completed'] } }),
     Order.aggregate([
       { $match: { ...sellerOrderFilterQuery, paymentStatus: 'confirmed', fulfilmentStatus: { $ne: 'cancelled' }, createdAt: { $gte: monthStart } } },
       { $unwind: '$items' },
-      { $match: { $or: [{ 'items.sellerId': sellerObjectId }, { 'items.sellerId': null, 'sellerPickup.sellerId': sellerObjectId }] } },
+      { $match: { 'items.itemStatus': { $nin: ['rejected', 'confirmation_timeout', 'cancelled'] }, $or: [{ 'items.sellerId': sellerObjectId }, { 'items.sellerId': null, 'sellerPickup.sellerId': sellerObjectId }] } },
       { $group: { _id: null, totalPaise: { $sum: '$items.lineTotalPaise' } } },
     ]),
     Order.aggregate([
       { $match: { ...sellerOrderFilterQuery, paymentStatus: 'confirmed', fulfilmentStatus: { $ne: 'cancelled' }, createdAt: { $gte: trendStart } } },
       { $unwind: '$items' },
-      { $match: { $or: [{ 'items.sellerId': sellerObjectId }, { 'items.sellerId': null, 'sellerPickup.sellerId': sellerObjectId }] } },
+      { $match: { 'items.itemStatus': { $nin: ['rejected', 'confirmation_timeout', 'cancelled'] }, $or: [{ 'items.sellerId': sellerObjectId }, { 'items.sellerId': null, 'sellerPickup.sellerId': sellerObjectId }] } },
       {
         $group: {
           _id: { year: { $year: '$createdAt' }, month: { $month: '$createdAt' } },
@@ -369,7 +508,7 @@ export const getSellerDashboard: RequestHandler = async (req, res) => {
     Order.aggregate([
       { $match: { ...sellerOrderFilterQuery, paymentStatus: 'confirmed', fulfilmentStatus: { $ne: 'cancelled' } } },
       { $unwind: '$items' },
-      { $match: { $or: [{ 'items.sellerId': sellerObjectId }, { 'items.sellerId': null, 'sellerPickup.sellerId': sellerObjectId }] } },
+      { $match: { 'items.itemStatus': { $nin: ['rejected', 'confirmation_timeout', 'cancelled'] }, $or: [{ 'items.sellerId': sellerObjectId }, { 'items.sellerId': null, 'sellerPickup.sellerId': sellerObjectId }] } },
       {
         $group: {
           _id: '$items.productId',
@@ -402,7 +541,7 @@ export const getSellerDashboard: RequestHandler = async (req, res) => {
     Order.find({ ...sellerOrderFilterQuery, fulfilmentStatus: { $nin: [...terminalStatuses] } })
       .sort({ createdAt: -1 })
       .limit(5)
-      .select('orderReference fulfilmentMethod fulfilmentStatus paymentMethod paymentStatus totalPaise deliveryFeePaise customerName customerPhoneE164 address sellerPickup subOrders deliveryOtp items.sellerId items.productName items.quantity items.unitPricePaise items.lineTotalPaise items.variantAttributes deliveryPartner.name deliveryPartner.phoneE164 deliveryPartner.distanceKm deliveryPartner.assignedAt preDispatchInspection returnRequest statusHistory createdAt')
+      .select('orderReference fulfilmentMethod fulfilmentStatus paymentMethod paymentStatus totalPaise originalSubtotalPaise rejectedItemsSubtotalPaise deliveryFeePaise confirmationDeadlineAt customerName customerPhoneE164 address sellerPickup subOrders pickupStops itemRefunds deliveryOtp items deliveryPartner.name deliveryPartner.phoneE164 deliveryPartner.distanceKm deliveryPartner.assignedAt preDispatchInspection returnRequest returnRequests rtoSellerReceiptConfirmed rtoSellerRefused statusHistory createdAt')
       .lean(),
     SellerApplication.findOne({ sellerId, status: 'approved' })
       .sort({ reviewedAt: -1, createdAt: -1 })
@@ -496,6 +635,7 @@ export const getSellerDashboard: RequestHandler = async (req, res) => {
       totalPaise: salesByMonthMap.get(`${date.getUTCFullYear()}-${date.getUTCMonth() + 1}`) ?? 0,
     };
   });
+  const hydratedRecentOrders = await hydrateSellerOrderItemImages(recentOrders as any[]);
   sendData(res, {
     metrics: {
       activeProducts,
@@ -529,7 +669,7 @@ export const getSellerDashboard: RequestHandler = async (req, res) => {
       assignedCity: sellerAccount?.assignedCity ?? null,
       serviceableLocalities: sellerAccount?.serviceableLocalities ?? [],
     } : null,
-    recentOrders: recentOrders.map((order) => sellerOrderSummary({ ...order, sellerId })),
+    recentOrders: hydratedRecentOrders.map((order) => sellerOrderSummary({ ...order, sellerId })),
     salesTrend,
     topSellingProducts,
     lowStockProducts: lowStockProductRows,
@@ -550,9 +690,10 @@ export const completeSellerOnboarding: RequestHandler = async (req, res) => {
     const phoneE164 = raw.startsWith('+') ? raw : `+91${raw.replace(/\D/g, '').slice(-10)}`;
     user = await User.findOne({ phoneE164 });
     if (!user) {
+      // Seller role activates only after City Admin approval; new self-registrations start as customer.
       user = new User({
         phoneE164,
-        role: 'seller',
+        role: 'customer',
         status: 'active',
       });
     }
@@ -566,12 +707,34 @@ export const completeSellerOnboarding: RequestHandler = async (req, res) => {
     throw new AppError(400, 'USER_IDENTIFICATION_REQUIRED', 'Please sign in or provide a valid contact phone number.');
   }
 
-  // Update user role to seller instantly
-  user.role = 'seller';
+  if (user.status !== 'active') {
+    throw new AppError(403, 'ACCOUNT_DISABLED', 'This account is unavailable.');
+  }
+
+  if (user.role !== 'customer' && user.role !== 'seller') {
+    throw new AppError(409, 'ROLE_CONFLICT', 'This account already holds a different role and cannot self-register as a seller.');
+  }
+
+  const isAlreadyApprovedSeller = user.role === 'seller';
+
+  if (!isAlreadyApprovedSeller) {
+    const existingPending = await SellerApplication.findOne({
+      sellerId: user._id,
+      status: 'pending',
+    }).lean();
+    if (existingPending) {
+      throw new AppError(409, 'APPLICATION_ALREADY_PENDING', 'Your seller application is already submitted and pending City Admin approval.');
+    }
+  }
+
+  // Keep role as customer until City Admin approves (preserve seller role only if already approved)
+  user.role = isAlreadyApprovedSeller ? 'seller' : 'customer';
   user.status = 'active';
   user.name = input.supplierDetails.shgLeaderName || input.supplierDetails.shgName || input.taxDetails.businessName;
   user.email = input.taxDetails.email.toLowerCase();
-  user.assignedCity = input.pickupAddress.city;
+  if (isAlreadyApprovedSeller) {
+    user.assignedCity = input.pickupAddress.city;
+  }
 
   const encryptedBank = encryptBankAccountNumber(input.bankDetails.accountNumber);
 
@@ -581,7 +744,7 @@ export const completeSellerOnboarding: RequestHandler = async (req, res) => {
     ifscCode: input.bankDetails.ifscCode.toUpperCase(),
     bankName: input.bankDetails.bankName || 'Bank',
     ...(input.bankDetails.upiId ? { upiId: input.bankDetails.upiId.trim() } : {}),
-    verified: true,
+    verified: isAlreadyApprovedSeller,
     linkedAt: new Date(),
   };
 
@@ -609,15 +772,15 @@ export const completeSellerOnboarding: RequestHandler = async (req, res) => {
 
   await user.save();
 
-  // Create or update Seller document with instant auto-activation
+  // Save Seller profile in PENDING_VERIFICATION until City Admin approves
   const isFood = Boolean(input.supplierDetails.isFoodSeller || input.supplierDetails.category === 'FOOD');
   const seller = await Seller.findOneAndUpdate(
     { userId: user._id },
     {
       userId: user._id,
-      status: 'ACTIVE',
+      status: isAlreadyApprovedSeller ? 'ACTIVE' : 'PENDING_VERIFICATION',
       stepCompleted: 4,
-      isOnboardingComplete: true,
+      isOnboardingComplete: isAlreadyApprovedSeller,
       taxDetails: {
         hasGst: Boolean(input.taxDetails.hasGst),
         gstin: input.taxDetails.gstin?.toUpperCase()?.trim() || undefined,
@@ -673,7 +836,8 @@ export const completeSellerOnboarding: RequestHandler = async (req, res) => {
     { upsert: true, new: true, setDefaultsOnInsert: true }
   );
 
-  // Sync with SellerApplication as approved for backward compatibility
+  // Queue SellerApplication for City Admin approval (unless already an approved seller)
+  const applicationStatus = isAlreadyApprovedSeller ? 'approved' : 'pending';
   await SellerApplication.findOneAndUpdate(
     { sellerId: user._id },
     {
@@ -683,14 +847,18 @@ export const completeSellerOnboarding: RequestHandler = async (req, res) => {
       phoneE164: user.phoneE164,
       city: input.pickupAddress.city,
       registeredAddress: formattedAddr,
-      primaryCategoryId: input.supplierDetails.category.toLowerCase(),
+      ...(typeof input.pickupAddress.latitude === 'number' ? { latitude: input.pickupAddress.latitude } : {}),
+      ...(typeof input.pickupAddress.longitude === 'number' ? { longitude: input.pickupAddress.longitude } : {}),
+      storeDescription: input.supplierDetails.storeDescription?.trim() || '',
+      primaryCategoryId: isFood ? 'food-items' : input.supplierDetails.category.toLowerCase(),
       primaryCategoryName: input.supplierDetails.category,
       primaryProductType: input.supplierDetails.category,
       primaryClassificationStatus: 'classified',
-      fssaiRegistrationNumber: input.supplierDetails.fssaiNumber || undefined,
-      fssaiStatus: isFood ? 'verified' : 'not_required',
-      status: 'approved',
-      reviewedAt: new Date(),
+      fssaiRegistrationNumber: input.supplierDetails.fssaiNumber?.trim() || undefined,
+      fssaiStatus: isFood ? (isAlreadyApprovedSeller ? 'verified' : 'pending') : 'not_required',
+      commissionPolicyAcceptedAt: new Date(),
+      status: applicationStatus,
+      ...(isAlreadyApprovedSeller ? {} : { reviewedAt: null, reviewedBy: null, reviewNote: null }),
     },
     { upsert: true, new: true }
   );
@@ -698,7 +866,7 @@ export const completeSellerOnboarding: RequestHandler = async (req, res) => {
   // Record audit log
   await AuditLog.create([{
     actorId: user.id,
-    action: 'seller.instant_auto_activated',
+    action: isAlreadyApprovedSeller ? 'seller.onboarding_profile_updated' : 'seller.application_submitted',
     resourceType: 'seller',
     resourceId: String(seller._id),
     metadata: {
@@ -706,10 +874,11 @@ export const completeSellerOnboarding: RequestHandler = async (req, res) => {
       category: input.supplierDetails.category,
       city: input.pickupAddress.city,
       district: input.supplierDetails.district,
+      pendingCityAdminApproval: !isAlreadyApprovedSeller,
     },
   }]);
 
-  // Issue session for immediate login / client token update
+  // Issue session matching user's current role (remains 'customer' until City Admin approves)
   const session = await issueSession(user.id, user.role);
 
   const safeSeller = seller ? { ...seller.toObject(), bankDetails: extractMaskedBankDetails(seller.bankDetails) } : null;
@@ -728,9 +897,13 @@ export const completeSellerOnboarding: RequestHandler = async (req, res) => {
       email: user.email,
       bankAccount: user.bankAccount,
     },
+    pendingApproval: !isAlreadyApprovedSeller,
+    applicationStatus,
     accessToken: session.accessToken,
     token: session.accessToken,
-    message: 'Seller onboarding complete! Your account is instantly verified and active.',
+    message: isAlreadyApprovedSeller
+      ? 'Seller onboarding details updated.'
+      : 'Seller application submitted! Your Seller role will activate only after City Admin approval.',
   }, 201);
 };
 
@@ -1818,15 +1991,28 @@ export const updateSellerProfile: RequestHandler = async (req, res) => {
 
 export const listSellerProducts: RequestHandler = async (req, res) => {
   const sellerId = authenticatedUserId(req);
-  const { page, limit, q, approvalStatus, stockStatus } = sellerProductsQuerySchema.parse(req.query);
-  const escapedQ = q ? q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : '';
+  const { page, limit, q, categoryId, status, approvalStatus, stockStatus } = sellerProductsQuerySchema.parse(req.query);
+  const escapedQ = q ? q.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : '';
+  const statusFilter: Record<string, unknown> =
+    status === 'archived'
+      ? { isArchived: true }
+      : status === 'draft'
+        ? { isArchived: false, status: 'draft' }
+        : status === 'inactive'
+          ? { isArchived: false, status: 'inactive' }
+          : status === 'active'
+            ? { isArchived: false, status: { $nin: ['draft', 'inactive', 'archived'] } }
+            : { isArchived: false };
   const filter = {
     sellerId,
-    isArchived: false,
+    ...statusFilter,
+    ...(categoryId ? { categoryId } : {}),
     ...(approvalStatus ? { approvalStatus } : {}),
     ...(escapedQ ? {
       $or: [
         { name: { $regex: escapedQ, $options: 'i' } },
+        { brand: { $regex: escapedQ, $options: 'i' } },
+        { productGroupId: { $regex: escapedQ, $options: 'i' } },
         { masterSku: { $regex: escapedQ, $options: 'i' } },
         { barcode: { $regex: escapedQ, $options: 'i' } },
         { hsnCode: { $regex: escapedQ, $options: 'i' } },
@@ -1845,7 +2031,65 @@ export const listSellerProducts: RequestHandler = async (req, res) => {
     Product.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
     Product.countDocuments(filter),
   ]);
-  sendPage(res, products, page, limit, total);
+  const productIds = products.map((p) => p._id);
+  const missingNoteIds = products
+    .filter((p) => (p.approvalStatus === 'correction_required' || p.approvalStatus === 'rejected') && !p.correctionReason?.trim())
+    .map((p) => String(p._id));
+
+  const [openFlags, reviewAuditLogs] = await Promise.all([
+    productIds.length
+      ? CityAdminProductFlag.find({ productId: { $in: productIds }, status: 'open' })
+          .sort({ createdAt: -1 })
+          .select('productId reason status createdAt')
+          .lean()
+      : Promise.resolve([]),
+    missingNoteIds.length
+      ? AuditLog.find({
+          resourceType: 'product',
+          resourceId: { $in: missingNoteIds },
+          action: { $in: ['product.city_admin_correction_required', 'product.city_admin_rejected'] },
+        })
+          .sort({ createdAt: -1 })
+          .select('resourceId metadata')
+          .lean()
+      : Promise.resolve([]),
+  ]);
+
+  const flagsByProductId = new Map<string, Array<{ _id: string; reason: string; status: 'open' | 'resolved'; createdAt: Date }>>();
+  for (const flag of openFlags) {
+    const key = String(flag.productId);
+    const list = flagsByProductId.get(key) ?? [];
+    list.push({
+      _id: String(flag._id),
+      reason: flag.reason,
+      status: flag.status,
+      createdAt: flag.createdAt,
+    });
+    flagsByProductId.set(key, list);
+  }
+
+  const fallbackNoteByProductId = new Map<string, string>();
+  for (const log of reviewAuditLogs) {
+    const key = String(log.resourceId);
+    const note = typeof (log.metadata as Record<string, unknown> | undefined)?.note === 'string'
+      ? String((log.metadata as Record<string, unknown>).note).trim()
+      : '';
+    if (note && !fallbackNoteByProductId.has(key)) {
+      fallbackNoteByProductId.set(key, note);
+    }
+  }
+
+  const enrichedProducts = products.map((product) => {
+    const idStr = String(product._id);
+    const resolvedReason = product.correctionReason?.trim() || fallbackNoteByProductId.get(idStr) || null;
+    return {
+      ...product,
+      correctionReason: resolvedReason,
+      cityAdminFlags: flagsByProductId.get(idStr) ?? [],
+    };
+  });
+
+  sendPage(res, enrichedProducts, page, limit, total);
 };
 
 export const adjustSellerInventory: RequestHandler = async (req, res) => {
@@ -1927,6 +2171,51 @@ export const listSellerInventoryHistory: RequestHandler = async (req, res) => {
   sendPage(res, history, page, limit, total);
 };
 
+async function hydrateSellerOrderItemImages<T extends { items?: Array<any> }>(orders: T[]): Promise<T[]> {
+  const missingProductIds = new Set<string>();
+  const missingProductNames = new Set<string>();
+  for (const order of orders) {
+    for (const item of order.items ?? []) {
+      if (!item.imageUrl) {
+        if (item.productId && mongoose.Types.ObjectId.isValid(String(item.productId))) {
+          missingProductIds.add(String(item.productId));
+        }
+        if (item.productName) {
+          missingProductNames.add(String(item.productName));
+        }
+      }
+    }
+  }
+  if (missingProductIds.size === 0 && missingProductNames.size === 0) return orders;
+
+  const [byId, byName] = await Promise.all([
+    missingProductIds.size
+      ? Product.find({ _id: { $in: [...missingProductIds] } }).select('name imageUrls variants._id variants.imageUrls').lean()
+      : Promise.resolve([]),
+    missingProductNames.size
+      ? Product.find({ name: { $in: [...missingProductNames] } }).select('name imageUrls variants._id variants.imageUrls').lean()
+      : Promise.resolve([]),
+  ]);
+  const byIdMap = new Map(byId.map((p) => [String(p._id), p]));
+  const byNameMap = new Map(byName.map((p) => [p.name.toLowerCase(), p]));
+
+  return orders.map((order) => ({
+    ...order,
+    items: (order.items ?? []).map((item) => {
+      if (item.imageUrl) return item;
+      const prod =
+        (item.productId ? byIdMap.get(String(item.productId)) : undefined) ||
+        (item.productName ? byNameMap.get(String(item.productName).toLowerCase()) : undefined);
+      if (!prod) return item;
+      const matchedVariant = item.variantId
+        ? (prod.variants ?? []).find((v: any) => String(v._id) === String(item.variantId))
+        : undefined;
+      const resolvedImg = matchedVariant?.imageUrls?.[0] || prod.imageUrls?.[0] || null;
+      return resolvedImg ? { ...item, imageUrl: resolvedImg } : item;
+    }),
+  }));
+}
+
 export const listSellerOrders: RequestHandler = async (req, res) => {
   const sellerId = authenticatedUserId(req);
   const user = await User.findById(sellerId).select('phoneE164').lean();
@@ -1935,16 +2224,17 @@ export const listSellerOrders: RequestHandler = async (req, res) => {
     ...sellerOrdersFilter(sellerId, user?.phoneE164),
     ...(status === 'all' ? {} : { fulfilmentStatus: { $in: sellerOrderStatuses[status] } }),
   };
-  const [orders, total, sellerProfile] = await Promise.all([
+  const [rawOrders, total, sellerProfile] = await Promise.all([
     Order.find(filter)
       .sort({ createdAt: -1 })
       .skip((page - 1) * limit)
       .limit(limit)
-      .select('orderReference fulfilmentMethod fulfilmentStatus paymentMethod paymentStatus totalPaise deliveryFeePaise customerName customerPhoneE164 address sellerPickup subOrders deliveryOtp items.sellerId items.productName items.quantity items.unitPricePaise items.lineTotalPaise items.variantAttributes deliveryPartner.name deliveryPartner.phoneE164 deliveryPartner.distanceKm deliveryPartner.assignedAt preDispatchInspection returnRequest statusHistory createdAt')
+      .select('orderReference fulfilmentMethod fulfilmentStatus paymentMethod paymentStatus totalPaise originalSubtotalPaise rejectedItemsSubtotalPaise deliveryFeePaise confirmationDeadlineAt customerName customerPhoneE164 address sellerPickup subOrders pickupStops itemRefunds deliveryOtp items deliveryPartner.name deliveryPartner.phoneE164 deliveryPartner.distanceKm deliveryPartner.assignedAt preDispatchInspection returnRequest returnRequests rtoSellerReceiptConfirmed rtoSellerRefused statusHistory createdAt')
       .lean(),
     Order.countDocuments(filter),
     Seller.findOne({ userId: sellerId }).lean(),
   ]);
+  const orders = await hydrateSellerOrderItemImages(rawOrders as any[]);
   const defaultAddress = sellerProfile?.pickupAddress
     ? `${sellerProfile.pickupAddress.streetAddress}, ${sellerProfile.pickupAddress.locality ? sellerProfile.pickupAddress.locality + ', ' : ''}${sellerProfile.pickupAddress.city}, ${sellerProfile.pickupAddress.state} - ${sellerProfile.pickupAddress.pincode}`
     : undefined;
@@ -2007,7 +2297,235 @@ export const uploadSellerOrderInspectionImages: RequestHandler = async (req, res
     metadata: { orderReference: order.orderReference, imagesCount: imageUrls.length },
   });
 
-  sendData(res, sellerOrderSummary({ ...order.toObject(), sellerId }));
+  const [hydrated] = await hydrateSellerOrderItemImages([order.toObject()]);
+  sendData(res, sellerOrderSummary({ ...(hydrated ?? order.toObject()), sellerId }));
+};
+
+// PRD Return Policy §11 & Delivery Policy §11.5: Seller confirms physical receipt (or refusal) of Return / RTO parcel
+export const confirmSellerReturnReceipt: RequestHandler = async (req, res) => {
+  const sellerId = authenticatedUserId(req);
+  const user = await User.findById(sellerId).select('phoneE164 name').lean();
+  const { orderId } = sellerOrderParamsSchema.parse(req.params);
+  const input = z.object({
+    action: z.enum(['received', 'refused']),
+    returnId: z.string().trim().min(3).max(64).optional(),
+    note: z.string().trim().max(500).optional(),
+  }).strict().superRefine((val, ctx) => {
+    if (val.action === 'refused' && (!val.note || val.note.length < 5)) {
+      ctx.addIssue({ code: 'custom', path: ['note'], message: 'Provide a reason (at least 5 characters) when refusing a return parcel.' });
+    }
+  }).parse(req.body);
+
+  const order = await Order.findOne({ _id: orderId, ...sellerOrdersFilter(sellerId, user?.phoneE164) });
+  if (!order) throw new AppError(404, 'NOT_FOUND', 'Order not found for your seller account.');
+
+  const now = new Date();
+  const isRto =
+    order.deliveryStatus === 'RETURN_TO_ORIGIN' ||
+    !order.returnRequest ||
+    Boolean(order.returnRequest.reasonText?.startsWith('Auto-Return Order'));
+  const targetReturn = input.returnId
+    ? findReturnRequestById(order, input.returnId)
+    : (order.returnRequests || []).find(
+        (r: any) =>
+          (!r.sellerId || String(r.sellerId) === sellerId) &&
+          ['delivered_to_seller', 'picked_up', 'partner_assigned', 'hub_pending'].includes(r.status) &&
+          !r.sellerReceiptConfirmed,
+      ) ||
+      (order.returnRequests || []).find((r: any) => !r.sellerId || String(r.sellerId) === sellerId) ||
+      order.returnRequest;
+
+  // Enforce Seller isolation: Seller cannot confirm or refuse another Seller's Return Request
+  if (targetReturn && targetReturn.sellerId && String(targetReturn.sellerId) !== sellerId) {
+    throw new AppError(403, 'FORBIDDEN', 'You can only confirm or refuse return parcels belonging to your own shop.');
+  }
+
+  const allowedOrderStatuses = ['return_picked_up', 'return_delivered_to_seller', 'return_partner_assigned', 'hub_pending'];
+  const allowedReturnStatuses = ['picked_up', 'delivered_to_seller', 'partner_assigned', 'hub_pending'];
+  const returnInValidState = Boolean(targetReturn && allowedReturnStatuses.includes(targetReturn.status));
+  if (!returnInValidState && !allowedOrderStatuses.includes(order.fulfilmentStatus) && order.deliveryStatus !== 'RETURN_TO_ORIGIN') {
+    throw new AppError(409, 'INVALID_RETURN_STATE', 'This order does not have a return or RTO parcel awaiting Seller receipt.');
+  }
+
+  const rrPrefix = targetReturn?.returnRequestId ? `${targetReturn.returnRequestId} (${targetReturn.productName || 'Product'}) — ` : '';
+  const hasMultipleReturns = Array.isArray(order.returnRequests) && order.returnRequests.length > 1;
+
+  if (input.action === 'received') {
+    if (targetReturn) {
+      targetReturn.sellerReceiptConfirmed = true;
+      targetReturn.sellerReceiptConfirmedAt = now;
+      targetReturn.sellerRefused = false;
+      targetReturn.status = 'delivered_to_seller';
+      if (targetReturn.reverseDeliveryPartner) {
+        targetReturn.reverseDeliveryPartner.deliveredToSellerAt = now;
+      }
+      if (targetReturn.hubCustody) targetReturn.hubCustody.inHub = false;
+      if (!Array.isArray(targetReturn.auditHistory)) targetReturn.auditHistory = [];
+      targetReturn.auditHistory.push({
+        status: 'delivered_to_seller',
+        changedAt: now,
+        actorType: 'user',
+        actorId: new mongoose.Types.ObjectId(sellerId),
+        note: input.note || `Seller (${user?.name || 'Shop'}) pressed Received and confirmed physical receipt.`,
+      });
+    }
+    if (order.returnRequest && (!hasMultipleReturns || targetReturn === order.returnRequest)) {
+      order.returnRequest.sellerReceiptConfirmed = true;
+      order.returnRequest.sellerReceiptConfirmedAt = now;
+      order.returnRequest.sellerRefused = false;
+      order.returnRequest.status = 'delivered_to_seller';
+      order.markModified('returnRequest');
+    }
+    if (Array.isArray(order.returnRequests) && order.returnRequests.length > 0) {
+      order.markModified('returnRequests');
+    }
+    if (isRto || !hasMultipleReturns) {
+      order.rtoSellerReceiptConfirmed = true;
+      order.rtoSellerReceiptConfirmedAt = now;
+      order.rtoSellerRefused = false;
+    }
+    syncLegacyReturnRequestSnapshot(order, targetReturn);
+    order.fulfilmentStatus = deriveParentFulfilmentStatusFromReturns(order as any) as any;
+    order.statusHistory.push({
+      status: 'return_delivered_to_seller',
+      changedAt: now,
+      actorType: 'user',
+      actorId: new mongoose.Types.ObjectId(sellerId),
+      note: `${rrPrefix}${input.note || `Seller (${user?.name || 'Shop'}) confirmed physical receipt of ${isRto ? 'RTO' : 'return'} parcel.`}`,
+    });
+  } else {
+    if (targetReturn) {
+      targetReturn.sellerRefused = true;
+      targetReturn.sellerRefusalReason = input.note || 'Seller refused return parcel.';
+      targetReturn.sellerRefusedAt = now;
+      targetReturn.status = 'seller_refused';
+      if (!Array.isArray(targetReturn.auditHistory)) targetReturn.auditHistory = [];
+      targetReturn.auditHistory.push({
+        status: 'seller_refused',
+        changedAt: now,
+        actorType: 'user',
+        actorId: new mongoose.Types.ObjectId(sellerId),
+        note: `Seller refused returned parcel: ${input.note || 'Receipt issue reported.'}`,
+      });
+    }
+    if (order.returnRequest && (!hasMultipleReturns || targetReturn === order.returnRequest)) {
+      order.returnRequest.sellerRefused = true;
+      order.returnRequest.sellerRefusalReason = input.note || 'Seller refused return parcel.';
+      order.returnRequest.sellerRefusedAt = now;
+      order.returnRequest.status = 'seller_refused';
+      order.markModified('returnRequest');
+    }
+    if (Array.isArray(order.returnRequests) && order.returnRequests.length > 0) {
+      order.markModified('returnRequests');
+    }
+    if (isRto || !hasMultipleReturns) {
+      order.rtoSellerRefused = true;
+      order.rtoSellerRefusalReason = input.note || 'Seller refused RTO parcel.';
+    }
+    syncLegacyReturnRequestSnapshot(order, targetReturn);
+    order.fulfilmentStatus = deriveParentFulfilmentStatusFromReturns(order as any) as any;
+    order.statusHistory.push({
+      status: 'return_seller_refused',
+      changedAt: now,
+      actorType: 'user',
+      actorId: new mongoose.Types.ObjectId(sellerId),
+      note: `${rrPrefix}⚠️ Seller refused ${isRto ? 'RTO' : 'return'} parcel: ${input.note}. City Admin alerted; parcel stays in safe custody and refund remains on hold.`,
+    });
+  }
+
+  await order.save();
+
+  // PRD Step 6 & 7: Release Partner's active return duty once Seller presses "Received" (if no other active returns/orders);
+  // keep Partner's duty active if Seller refuses so City Admin can resolve.
+  const reversePartnerId =
+    targetReturn?.reverseDeliveryPartner?.userId ||
+    order.returnRequest?.reverseDeliveryPartner?.userId ||
+    order.deliveryPartner?.userId;
+  if (reversePartnerId) {
+    if (input.action === 'received') {
+      const hasAnotherActiveOnSameOrder = (order.returnRequests || []).some(
+        (r: any) =>
+          String(r._id) !== String(targetReturn?._id || '') &&
+          String(r.reverseDeliveryPartner?.userId || '') === String(reversePartnerId) &&
+          (['partner_assigned', 'picked_up', 'seller_refused'].includes(r.status) ||
+            (r.status === 'delivered_to_seller' && !r.sellerReceiptConfirmed)),
+      );
+      if (!hasAnotherActiveOnSameOrder) {
+        const remainingActive = await Order.countDocuments({
+          _id: { $ne: order._id },
+          $or: [
+            { 'deliveryPartner.userId': reversePartnerId },
+            { 'returnRequest.reverseDeliveryPartner.userId': reversePartnerId },
+            { 'returnRequests.reverseDeliveryPartner.userId': reversePartnerId },
+          ],
+          $and: [
+            {
+              $or: [
+                {
+                  fulfilmentStatus: {
+                    $in: [
+                      'delivery_partner_assigned',
+                      'out_for_pickup',
+                      'picked_up',
+                      'out_for_delivery',
+                      'return_partner_assigned',
+                      'return_picked_up',
+                      'return_seller_refused',
+                    ],
+                  },
+                },
+                {
+                  returnRequests: {
+                    $elemMatch: {
+                      'reverseDeliveryPartner.userId': reversePartnerId,
+                      status: { $in: ['partner_assigned', 'picked_up', 'seller_refused'] },
+                    },
+                  },
+                },
+                {
+                  returnRequests: {
+                    $elemMatch: {
+                      'reverseDeliveryPartner.userId': reversePartnerId,
+                      status: 'delivered_to_seller',
+                      sellerReceiptConfirmed: { $ne: true },
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        });
+        if (remainingActive === 0) {
+          await User.updateOne(
+            { _id: reversePartnerId, isOnline: true },
+            { $set: { availabilityStatus: 'available' } },
+          ).catch(() => null);
+        }
+      }
+    } else {
+      await User.updateOne(
+        { _id: reversePartnerId },
+        { $set: { isOnline: true, availabilityStatus: 'busy' } },
+      ).catch(() => null);
+    }
+  }
+
+  await AuditLog.create([{
+    actorId: sellerId,
+    action: input.action === 'received' ? 'seller.return_parcel_received' : 'seller.return_parcel_refused',
+    resourceType: 'order',
+    resourceId: String(order._id),
+    metadata: {
+      orderReference: order.orderReference,
+      action: input.action,
+      isRto,
+      note: input.note || null,
+      refundOnHold: input.action === 'refused',
+    },
+  }]);
+
+  const [hydrated] = await hydrateSellerOrderItemImages([order.toObject()]);
+  sendData(res, sellerOrderSummary({ ...(hydrated ?? order.toObject()), sellerId }));
 };
 
 export const getSellerSettlements: RequestHandler = async (req, res) => {
@@ -2016,25 +2534,21 @@ export const getSellerSettlements: RequestHandler = async (req, res) => {
   const user = await User.findById(sellerId).select('phoneE164 name').lean();
   const { fyStart, fyEnd } = getIndianFinancialYearBounds();
 
-  const [deliveredOrders, penalties, sellerProfile] = await Promise.all([
+  const [deliveredOrders, penalties, sellerProfile, disbursedPayouts] = await Promise.all([
     Order.find({
       ...sellerOrdersFilter(sellerId, user?.phoneE164),
       fulfilmentStatus: {
         $in: [
           'delivered',
           'completed',
-          'return_requested',
-          'return_rejected',
-          'return_accepted',
-          'return_partner_assigned',
-          'return_picked_up',
           'return_delivered_to_seller',
           'ready_for_refund',
           'refund_completed',
         ],
       },
+      paymentStatus: { $in: ['confirmed', 'refunded'] },
     })
-      .select('orderReference items fulfilmentStatus paymentStatus sellerPickup subtotalPaise totalPaise createdAt updatedAt')
+      .select('orderReference items fulfilmentStatus paymentStatus sellerPickup subtotalPaise totalPaise returnRequest returnRequests createdAt updatedAt')
       .sort({ createdAt: -1 })
       .lean(),
     PenaltyLedger.find({
@@ -2045,49 +2559,77 @@ export const getSellerSettlements: RequestHandler = async (req, res) => {
       .sort({ createdAt: -1 })
       .lean(),
     Seller.findOne({ userId: sellerObjectId }).lean(),
+    PayoutRecord.find({
+      beneficiaryId: sellerObjectId,
+      beneficiaryType: 'seller',
+      status: { $in: ['disbursed', 'settled'] },
+    })
+      .sort({ disbursedAt: -1, createdAt: -1 })
+      .limit(25)
+      .lean(),
   ]);
 
-  const computeOrderSellerGross = (order: any): number => {
+  const sellerItemsForOrder = (order: any): any[] => {
     const isSingleSellerMatch =
       order.sellerPickup?.sellerId?.toString() === sellerId ||
       (user?.phoneE164 && order.sellerPickup?.phoneE164 === user.phoneE164);
-    const sellerItemsSubtotal = (order.items ?? [])
-      .filter((item: any) => item.sellerId?.toString() === sellerId || (!item.sellerId && isSingleSellerMatch))
+    return (order.items ?? [])
+      .filter((item: any) => !INACTIVE_ITEM_STATUSES.has(item.itemStatus || ''))
+      .filter((item: any) => item.sellerId?.toString() === sellerId || (!item.sellerId && isSingleSellerMatch));
+  };
+
+  const computeOrderSellerGross = (order: any): number => {
+    const sellerItemsSubtotal = sellerItemsForOrder(order)
       .reduce((acc: number, item: any) => acc + (item.lineTotalPaise ?? 0), 0);
+    const isSingleSellerMatch =
+      order.sellerPickup?.sellerId?.toString() === sellerId ||
+      (user?.phoneE164 && order.sellerPickup?.phoneE164 === user.phoneE164);
     return sellerItemsSubtotal || (isSingleSellerMatch ? order.subtotalPaise || order.totalPaise || 0 : 0);
   };
 
-  const grossMonthlyPayoutPaise = deliveredOrders.reduce((sum, order) => sum + computeOrderSellerGross(order), 0);
+  let grossMonthlyPayoutPaise = 0;
+  let commissionPaise = 0;
+  let returnAdjustmentsPaise = 0;
+  let fyOrdersGross = 0;
 
-  // Financial Year (April 1 - March 31) cumulative sales across all confirmed/delivered orders
-  const fyOrders = deliveredOrders.filter((o) => {
-    const d = new Date(o.createdAt);
-    return d >= fyStart && d <= fyEnd;
-  });
-  const fyOrdersGross = fyOrders.reduce((sum, o) => sum + computeOrderSellerGross(o), 0);
-  const fyGrossSalesPaise = Math.max(fyOrdersGross, grossMonthlyPayoutPaise);
+  for (const order of deliveredOrders) {
+    const orderGross = computeOrderSellerGross(order);
+    if (orderGross <= 0) continue;
+    grossMonthlyPayoutPaise += orderGross;
+    const matchedItems = sellerItemsForOrder(order);
+    commissionPaise += calculateSellerCommissionPaise(matchedItems, matchedItems.length > 0 ? 0 : orderGross);
+    const returnAdj = computeSellerReturnAdjustmentForOrder(order as any, sellerId);
+    returnAdjustmentsPaise += returnAdj.netReturnAdjustmentPaise;
+    commissionPaise = Math.max(0, commissionPaise - returnAdj.reversedCommissionPaise);
+    const d = new Date(order.createdAt);
+    if (d >= fyStart && d <= fyEnd) {
+      fyOrdersGross += Math.max(0, orderGross - returnAdj.returnedGrossPaise);
+    }
+  }
+
+  const fyGrossSalesPaise = Math.max(fyOrdersGross, Math.max(0, grossMonthlyPayoutPaise - returnAdjustmentsPaise));
 
   const taxSummary = computeSellerStatutoryTaxSummary({
     fyGrossSalesPaise,
-    periodGrossSalesPaise: grossMonthlyPayoutPaise,
+    periodGrossSalesPaise: Math.max(0, grossMonthlyPayoutPaise - returnAdjustmentsPaise),
     hasGst: sellerProfile?.taxDetails?.hasGst,
     gstin: sellerProfile?.taxDetails?.gstin,
     enrolmentId: sellerProfile?.taxDetails?.enrolmentId,
     panNumber: sellerProfile?.taxDetails?.panNumber,
   });
 
-  const commissionPaise = Math.round(grossMonthlyPayoutPaise * 0.10);
   const tcsGstPaise = taxSummary.tcsTotalPaise;
   const tds194OPaise = taxSummary.tds194OPaise;
   const totalPenaltyDeductionsPaise = penalties.reduce((sum, p) => sum + (p.penaltyAmountPaise ?? 0), 0);
+  const alreadyDisbursedPaise = disbursedPayouts.reduce((sum, p) => sum + (p.netPaidPaise ?? 0), 0);
   const netSettlementPaise = Math.max(
     0,
-    grossMonthlyPayoutPaise - commissionPaise - tcsGstPaise - tds194OPaise - totalPenaltyDeductionsPaise,
+    grossMonthlyPayoutPaise - commissionPaise - tcsGstPaise - tds194OPaise - returnAdjustmentsPaise - totalPenaltyDeductionsPaise - alreadyDisbursedPaise,
   );
 
   const orderLedger = deliveredOrders.slice(0, 15).map((o) => {
     const grossPaise = computeOrderSellerGross(o);
-    const orderCommPaise = Math.round(grossPaise * 0.10);
+    const orderCommPaise = calculateSellerCommissionPaise(sellerItemsForOrder(o), grossPaise);
     const orderTaxablePaise = taxSummary.hasGst ? Math.round(grossPaise / 1.05) : grossPaise;
     const orderTcsPaise = taxSummary.hasGst ? Math.round(orderTaxablePaise * 0.005) : 0;
     const orderTdsPaise = taxSummary.exceeds5LakhThreshold ? Math.round(grossPaise * 0.001) : 0;
@@ -2109,15 +2651,26 @@ export const getSellerSettlements: RequestHandler = async (req, res) => {
     monthLabel: new Date().toLocaleString('en-IN', { month: 'long', year: 'numeric' }),
     grossMonthlyPayoutPaise,
     commissionPaise,
+    returnAdjustmentsPaise,
     tcsGstPaise,
     tcsCgstPaise: taxSummary.tcsCgstPaise,
     tcsSgstPaise: taxSummary.tcsSgstPaise,
     tds194OPaise,
     totalPenaltyDeductionsPaise,
+    alreadyDisbursedPaise,
     netSettlementPaise,
     completedOrdersCount: deliveredOrders.length,
     statutoryTaxLedger: taxSummary,
     orderLedger,
+    payoutHistory: disbursedPayouts.map((p) => ({
+      _id: String(p._id),
+      payoutReference: p.payoutReference,
+      netPaidPaise: p.netPaidPaise,
+      paymentMethod: p.paymentMethod,
+      utrReference: p.utrReference,
+      disbursedAt: p.disbursedAt || p.createdAt,
+      status: p.status,
+    })),
     penalties: penalties.map((p) => ({
       _id: String(p._id),
       orderId: String(p.orderId),
@@ -2151,22 +2704,30 @@ export const updateSellerOrderStatus: RequestHandler = async (req, res) => {
       const isMultiSeller = subOrders.length > 1;
 
       const mapPrepToSellerStatus = (prep?: string): string => {
+        if (prep === 'partially_confirmed') return 'partially_confirmed';
         if (prep === 'confirmed') return 'accepted';
         if (prep === 'preparing') return 'preparing';
         if (prep === 'ready_for_pickup') return 'ready_for_pickup';
         if (prep === 'picked_up') return 'picked_up';
+        if (prep === 'cancelled') return 'cancelled';
         return 'placed';
       };
 
       const priorStatus = mySubOrder ? mapPrepToSellerStatus(mySubOrder.prepStatus) : order.fulfilmentStatus;
+      if (priorStatus === 'cancelled') {
+        throw new AppError(409, 'SUBORDER_CANCELLED', 'All of your products in this order were rejected or cancelled.');
+      }
       if (priorStatus === status) {
-        updatedSummary = sellerOrderSummary({ ...order.toObject(), sellerId });
+        const [hydrated] = await hydrateSellerOrderItemImages([order.toObject()]);
+        updatedSummary = sellerOrderSummary({ ...(hydrated ?? order.toObject()), sellerId });
         return;
       }
 
       const allowedTargetsByPrior: Partial<Record<string, string[]>> = {
         placed: ['accepted', 'preparing', 'ready_for_pickup'],
         order_confirmed: ['accepted', 'preparing', 'ready_for_pickup'],
+        partially_confirmed: ['accepted', 'preparing', 'ready_for_pickup'],
+        partially_cancelled: ['accepted', 'preparing', 'ready_for_pickup'],
         accepted: ['preparing', 'ready_for_pickup'],
         preparing: ['ready_for_pickup'],
         ready_for_pickup: order.fulfilmentMethod === 'pickup' ? ['completed'] : [],
@@ -2181,9 +2742,12 @@ export const updateSellerOrderStatus: RequestHandler = async (req, res) => {
         order.sellerPickup = {
           ...(resolvedPickup.sellerId ? { sellerId: new mongoose.Types.ObjectId(resolvedPickup.sellerId) } : {}),
           sellerName: resolvedPickup.sellerName,
+          ...(resolvedPickup.ownerName ? { ownerName: resolvedPickup.ownerName } : {}),
           ...(resolvedPickup.phoneE164 ? { phoneE164: resolvedPickup.phoneE164 } : {}),
           address: resolvedPickup.address,
+          ...(resolvedPickup.locality ? { locality: resolvedPickup.locality } : {}),
           city: resolvedPickup.city,
+          ...(resolvedPickup.pincode ? { pincode: resolvedPickup.pincode } : {}),
           latitude: resolvedPickup.latitude,
           longitude: resolvedPickup.longitude,
           ...(resolvedPickup.hasGst !== undefined ? { hasGst: resolvedPickup.hasGst } : {}),
@@ -2212,8 +2776,40 @@ export const updateSellerOrderStatus: RequestHandler = async (req, res) => {
         };
       }
 
-      // Update ONLY this Seller's sub-order status (never touch other Sellers' sub-orders)
+      // Update ONLY this Seller's active (non-rejected/non-cancelled) items & sub-order
       const now = new Date();
+      const targetItemStatus =
+        status === 'accepted'
+          ? 'confirmed'
+          : status === 'preparing'
+            ? 'preparing'
+            : status === 'ready_for_pickup'
+              ? 'ready_for_pickup'
+              : 'delivered';
+      const isSingleSellerOrder = subOrders.length <= 1;
+      const myActiveItems = (order.items ?? []).filter((it: any) => {
+        const belongs = it.sellerId?.toString() === sellerId || (!it.sellerId && isSingleSellerOrder);
+        return belongs && !INACTIVE_ITEM_STATUSES.has(resolveEffectiveItemStatus(it, order.fulfilmentStatus));
+      });
+      if (myActiveItems.length === 0) {
+        throw new AppError(409, 'NO_ACTIVE_ITEMS', 'There are no active confirmed products left for you in this order.');
+      }
+      for (const it of myActiveItems as any[]) {
+        it.itemStatus = targetItemStatus;
+        if (!it.confirmedAt) {
+          it.confirmedAt = now;
+          it.confirmedBy = new mongoose.Types.ObjectId(sellerId);
+        }
+        if (!Array.isArray(it.itemStatusHistory)) it.itemStatusHistory = [];
+        it.itemStatusHistory.push({
+          status: targetItemStatus,
+          changedAt: now,
+          actorType: 'user',
+          actorId: new mongoose.Types.ObjectId(sellerId),
+          note: note || `Seller updated item status to ${targetItemStatus.replaceAll('_', ' ')}.`,
+        });
+      }
+
       if (mySubOrder) {
         const nextPrep = toSubOrderPrepStatus(status as 'accepted' | 'preparing' | 'ready_for_pickup' | 'completed');
         mySubOrder.prepStatus = nextPrep;
@@ -2225,43 +2821,30 @@ export const updateSellerOrderStatus: RequestHandler = async (req, res) => {
         if (nextPrep === 'picked_up') mySubOrder.pickedUpAt = now;
       }
 
-      const readiness = evaluateParentOrderReadiness(order as any);
-
-      // Determine Parent Order fulfilmentStatus under the strict All-Sellers-Ready rule
-      let nextParentStatus: string = status;
-      if (isMultiSeller) {
-        if (status === 'ready_for_pickup') {
-          if (readiness.allSellersReady) {
-            nextParentStatus = 'ready_for_pickup';
-          } else {
-            // Keep parent order in 'preparing' until EVERY participating seller is Ready for Pickup
-            nextParentStatus = 'preparing';
-          }
-        } else if (status === 'accepted' || status === 'preparing') {
-          if (!['ready_for_pickup', 'delivery_partner_assigned', 'out_for_pickup', 'picked_up', 'out_for_delivery', 'delivered', 'completed'].includes(order.fulfilmentStatus)) {
-            nextParentStatus = status === 'preparing' || order.fulfilmentStatus === 'preparing' ? 'preparing' : 'accepted';
-          } else {
-            nextParentStatus = order.fulfilmentStatus;
-          }
-        }
+      if (status !== 'completed') {
+        recalculateOrderFromItems(order, now);
+      } else {
+        order.fulfilmentStatus = 'completed';
       }
+
+      const readiness = evaluateParentOrderReadiness(order as any);
+      const nextParentStatus: string = order.fulfilmentStatus;
 
       const sellerLabel = mySubOrder?.sellerName || user?.name || 'Seller';
       const defaultNote = status === 'ready_for_pickup'
         ? (isMultiSeller && !readiness.allSellersReady
-          ? `${sellerLabel} marked their items Ready for Pickup (${readiness.readySellers}/${readiness.totalSellers} sellers ready). Waiting for remaining ${readiness.pendingSellers} seller(s) before assigning a Delivery Partner.`
+          ? `${sellerLabel} marked their items Ready for Pickup (${readiness.readySellers}/${readiness.activeSellers} active sellers ready). Waiting for remaining ${readiness.pendingSellers} seller(s) before assigning a Delivery Partner.`
           : order.fulfilmentMethod === 'delivery'
             ? (isMultiSeller
-              ? `All ${readiness.totalSellers} participating sellers are Ready for Pickup. Initiating single Delivery Partner assignment for the consolidated Parent Order.`
+              ? `All ${readiness.activeSellers} active seller(s) are Ready for Pickup. Initiating single Delivery Partner assignment for the consolidated Parent Order.`
               : 'Seller attached 5 pre-dispatch inspection photos, packed the order, and marked it Ready for Pickup. Initiating Delivery Partner assignment.')
             : 'Seller marked order Ready for Pickup.')
         : status === 'accepted'
-          ? `${sellerLabel} accepted their items.`
+          ? `${sellerLabel} confirmed availability for their items.`
           : status === 'preparing'
-            ? `${sellerLabel} started preparing their items.`
+            ? `${sellerLabel} started preparing their confirmed items.`
             : 'Seller marked customer pickup completed.';
 
-      order.fulfilmentStatus = nextParentStatus as any;
       order.statusHistory.push({
         status: nextParentStatus as any,
         changedAt: now,
@@ -2282,6 +2865,7 @@ export const updateSellerOrderStatus: RequestHandler = async (req, res) => {
           sellerStatus: status,
           parentStatus: nextParentStatus,
           readySellers: readiness.readySellers,
+          activeSellers: readiness.activeSellers,
           totalSellers: readiness.totalSellers,
           allSellersReady: readiness.allSellersReady,
           fulfilmentMethod: order.fulfilmentMethod,
@@ -2291,7 +2875,8 @@ export const updateSellerOrderStatus: RequestHandler = async (req, res) => {
         status === 'ready_for_pickup' &&
         order.fulfilmentMethod === 'delivery' &&
         readiness.isEligibleForPartnerAssignment;
-      updatedSummary = sellerOrderSummary({ ...order.toObject(), sellerId });
+      const [hydrated] = await hydrateSellerOrderItemImages([order.toObject()]);
+      updatedSummary = sellerOrderSummary({ ...(hydrated ?? order.toObject()), sellerId });
     });
   } finally {
     await session.endSession();
@@ -2300,6 +2885,337 @@ export const updateSellerOrderStatus: RequestHandler = async (req, res) => {
   if (!updatedSummary) {
     throw new AppError(500, 'INTERNAL_ERROR', 'The order status could not be updated.');
   }
+  if (shouldTriggerAutoAssign) {
+    void autoAssignOrderById(orderId).catch(() => null);
+  }
+  sendData(res, updatedSummary);
+};
+
+export const confirmSellerOrderItem: RequestHandler = async (req, res) => {
+  const sellerId = authenticatedUserId(req);
+  const user = await User.findById(sellerId).select('phoneE164 name').lean();
+  const { orderId, itemId } = sellerOrderItemParamsSchema.parse(req.params);
+
+  let updatedSummary: ReturnType<typeof sellerOrderSummary> | undefined;
+  const session = await mongoose.startSession();
+  try {
+    await session.withTransaction(async () => {
+      const order = await Order.findOne({ _id: orderId, ...sellerOrdersFilter(sellerId, user?.phoneE164) }).session(session);
+      if (!order) throw new AppError(404, 'NOT_FOUND', 'Order not found for your seller account.');
+
+      const now = new Date();
+      let result: ReturnType<typeof applySellerItemConfirmation>;
+      try {
+        result = applySellerItemConfirmation(order, {
+          sellerId,
+          itemId,
+          actorId: new mongoose.Types.ObjectId(sellerId),
+          now,
+        });
+      } catch (err: any) {
+        if (err?.code === 'ITEM_NOT_FOUND') throw new AppError(404, 'ITEM_NOT_FOUND', err.message);
+        if (err?.code === 'ITEM_ALREADY_CANCELLED') throw new AppError(409, 'ITEM_ALREADY_CANCELLED', err.message);
+        throw err;
+      }
+
+      if (!result.alreadyConfirmed) {
+        order.statusHistory.push({
+          status: order.fulfilmentStatus as any,
+          changedAt: now,
+          actorType: 'user',
+          actorId: new mongoose.Types.ObjectId(sellerId),
+          note: `Seller confirmed availability for "${result.item.productName}" (×${result.item.quantity}).`,
+        });
+        await order.save({ session });
+
+        await CustomerNotification.create([{
+          userId: order.customerId,
+          category: 'order',
+          title: 'Product Confirmed by Seller',
+          body: `"${result.item.productName}" (×${result.item.quantity}) in order #${order.orderReference} is confirmed available by the Seller.`.slice(0, 595),
+          orderId: order._id,
+          orderReference: order.orderReference,
+        }], { session });
+
+        await AuditLog.create([{
+          actorId: sellerId,
+          action: 'seller.order.item_confirmed',
+          resourceType: 'order',
+          resourceId: String(order._id),
+          metadata: {
+            orderReference: order.orderReference,
+            itemId: result.item._id ? String(result.item._id) : itemId,
+            productId: result.item.productId ? String(result.item.productId) : null,
+            variantId: result.item.variantId ? String(result.item.variantId) : null,
+            sellerId,
+            previousStatus: result.previousStatus,
+            newStatus: 'confirmed',
+            parentStatus: order.fulfilmentStatus,
+          },
+        }], { session });
+      }
+
+      const [hydrated] = await hydrateSellerOrderItemImages([order.toObject()]);
+      updatedSummary = sellerOrderSummary({ ...(hydrated ?? order.toObject()), sellerId });
+    });
+  } finally {
+    await session.endSession();
+  }
+
+  sendData(res, updatedSummary);
+};
+
+export const rejectSellerOrderItem: RequestHandler = async (req, res) => {
+  const sellerId = authenticatedUserId(req);
+  const user = await User.findById(sellerId).select('phoneE164 name').lean();
+  const { orderId, itemId } = sellerOrderItemParamsSchema.parse(req.params);
+  const { reasonCode, explanation } = sellerRejectOrderItemSchema.parse(req.body);
+
+  let shouldTriggerAutoAssign = false;
+  let updatedSummary: ReturnType<typeof sellerOrderSummary> | undefined;
+  const session = await mongoose.startSession();
+  try {
+    await session.withTransaction(async () => {
+      const order = await Order.findOne({ _id: orderId, ...sellerOrdersFilter(sellerId, user?.phoneE164) }).session(session);
+      if (!order) throw new AppError(404, 'NOT_FOUND', 'Order not found for your seller account.');
+
+      const now = new Date();
+      let result: ReturnType<typeof applySellerItemRejection>;
+      try {
+        result = applySellerItemRejection(order, {
+          sellerId,
+          itemId,
+          reasonCode,
+          explanation,
+          actorId: new mongoose.Types.ObjectId(sellerId),
+          now,
+        });
+      } catch (err: any) {
+        if (err?.code === 'ITEM_NOT_FOUND') throw new AppError(404, 'ITEM_NOT_FOUND', err.message);
+        if (err?.code === 'ITEM_ALREADY_DISPATCHED') throw new AppError(409, 'ITEM_ALREADY_DISPATCHED', err.message);
+        if (err?.code === 'INVALID_REJECTION_REASON' || err?.code === 'EXPLANATION_REQUIRED') {
+          throw new AppError(400, err.code, err.message);
+        }
+        throw err;
+      }
+
+      if (!result.alreadyRejected) {
+        if (result.shouldRestoreStock) {
+          await restoreOrderItemStockOnce(order, result.item, {
+            reason: `Seller rejected item (${result.reasonLabel}) on ${order.orderReference}`,
+            actorType: 'user',
+            actorId: new mongoose.Types.ObjectId(sellerId),
+            session,
+          });
+        }
+
+        const mySub = (order.subOrders ?? []).find((s: any) => String(s.sellerId) === sellerId);
+        order.statusHistory.push({
+          status: order.fulfilmentStatus as any,
+          changedAt: now,
+          actorType: 'user',
+          actorId: new mongoose.Types.ObjectId(sellerId),
+          note: result.summary.parentCancelled
+            ? `Product "${result.item.productName}" rejected (${result.reasonLabel}). No eligible products remain — Parent Order #${order.orderReference} cancelled.`
+            : `Product "${result.item.productName}" marked unavailable (${result.reasonLabel}). ${result.summary.activeItemsCount} other product(s) remain active under Order #${order.orderReference}.`,
+        });
+
+        await order.save({ session });
+
+        const noticeEn = buildCustomerItemUnavailableNotice(result.item, 'en');
+        const noticeHi = buildCustomerItemUnavailableNotice(result.item, 'hi');
+        await CustomerNotification.create([{
+          userId: order.customerId,
+          category: 'order',
+          title: (result.summary.parentCancelled
+            ? `Order Cancelled — ${result.item.productName} Unavailable`
+            : `Product Unavailable — ${result.item.productName}`).slice(0, 155),
+          body: `${noticeEn.title}: ${result.item.productName}. ${noticeEn.summary} Reason: ${noticeEn.reason} Seller's explanation: ${noticeEn.explanation} | ${noticeHi.title}: ${noticeHi.summary}`.slice(0, 595),
+          orderId: order._id,
+          orderReference: order.orderReference,
+        }], { session });
+
+        if (result.summary.parentCancelled) {
+          await enqueueOrderStatusNotification(order, 'cancelled', session);
+        }
+
+        await AuditLog.create([{
+          actorId: sellerId,
+          action: 'seller.order.item_rejected',
+          resourceType: 'order',
+          resourceId: String(order._id),
+          metadata: {
+            parentOrderId: String(order._id),
+            orderReference: order.orderReference,
+            subOrderId: mySub?._id ? String(mySub._id) : null,
+            itemId: result.item._id ? String(result.item._id) : itemId,
+            productId: result.item.productId ? String(result.item.productId) : null,
+            variantId: result.item.variantId ? String(result.item.variantId) : null,
+            sellerId,
+            reasonCode,
+            reasonLabel: result.reasonLabel,
+            explanation,
+            rejectedAt: now,
+            previousStatus: result.previousStatus,
+            newStatus: 'rejected',
+            stockRestored: Boolean(result.item.stockRestored),
+            refundCreated: result.refundCreated,
+            deliveryFeeRefundCreated: result.deliveryFeeRefundCreated,
+            parentCancelled: result.summary.parentCancelled,
+            revisedSubtotalPaise: order.subtotalPaise,
+            revisedTotalPaise: order.totalPaise,
+          },
+        }], { session });
+
+        const readiness = evaluateParentOrderReadiness(order as any);
+        shouldTriggerAutoAssign =
+          !result.summary.parentCancelled &&
+          order.fulfilmentMethod === 'delivery' &&
+          readiness.isEligibleForPartnerAssignment;
+      }
+
+      const [hydrated] = await hydrateSellerOrderItemImages([order.toObject()]);
+      updatedSummary = sellerOrderSummary({ ...(hydrated ?? order.toObject()), sellerId });
+    });
+  } finally {
+    await session.endSession();
+  }
+
+  if (shouldTriggerAutoAssign) {
+    void autoAssignOrderById(orderId).catch(() => null);
+  }
+  sendData(res, updatedSummary);
+};
+
+export const rejectAllSellerOrderItems: RequestHandler = async (req, res) => {
+  const sellerId = authenticatedUserId(req);
+  const user = await User.findById(sellerId).select('phoneE164 name').lean();
+  const { orderId } = sellerOrderParamsSchema.parse(req.params);
+  const { reasonCode, explanation } = sellerRejectOrderItemSchema.parse(req.body);
+
+  let shouldTriggerAutoAssign = false;
+  let updatedSummary: ReturnType<typeof sellerOrderSummary> | undefined;
+  const session = await mongoose.startSession();
+  try {
+    await session.withTransaction(async () => {
+      const order = await Order.findOne({ _id: orderId, ...sellerOrdersFilter(sellerId, user?.phoneE164) }).session(session);
+      if (!order) throw new AppError(404, 'NOT_FOUND', 'Order not found for your seller account.');
+
+      const now = new Date();
+      const isSingleSeller = !Array.isArray(order.subOrders) || order.subOrders.length <= 1;
+      const targetItems = (order.items ?? [])
+        .map((it: any, idx: number) => ({ it, id: it._id ? String(it._id) : `idx-${idx}` }))
+        .filter(({ it }) => {
+          const belongs = it.sellerId?.toString() === sellerId || (!it.sellerId && isSingleSeller);
+          if (!belongs) return false;
+          const st = resolveEffectiveItemStatus(it, order.fulfilmentStatus);
+          return !INACTIVE_ITEM_STATUSES.has(st);
+        });
+
+      if (targetItems.length === 0) {
+        const [hydrated] = await hydrateSellerOrderItemImages([order.toObject()]);
+        updatedSummary = sellerOrderSummary({ ...(hydrated ?? order.toObject()), sellerId });
+        return;
+      }
+
+      const rejectedNames: string[] = [];
+      let lastResult: ReturnType<typeof applySellerItemRejection> | null = null;
+
+      for (const { id } of targetItems) {
+        try {
+          const r = applySellerItemRejection(order, {
+            sellerId,
+            itemId: id,
+            reasonCode,
+            explanation,
+            actorId: new mongoose.Types.ObjectId(sellerId),
+            now,
+          });
+          if (!r.alreadyRejected) {
+            if (r.shouldRestoreStock) {
+              await restoreOrderItemStockOnce(order, r.item, {
+                reason: `Seller rejected all items (${r.reasonLabel}) on ${order.orderReference}`,
+                actorType: 'user',
+                actorId: new mongoose.Types.ObjectId(sellerId),
+                session,
+              });
+            }
+            rejectedNames.push(r.item.productName);
+            lastResult = r;
+          }
+        } catch (err: any) {
+          if (err?.code === 'ITEM_ALREADY_DISPATCHED') {
+            throw new AppError(409, 'ITEM_ALREADY_DISPATCHED', err.message);
+          }
+          throw err;
+        }
+      }
+
+      if (lastResult && rejectedNames.length > 0) {
+        const mySub = (order.subOrders ?? []).find((s: any) => String(s.sellerId) === sellerId);
+        order.statusHistory.push({
+          status: order.fulfilmentStatus as any,
+          changedAt: now,
+          actorType: 'user',
+          actorId: new mongoose.Types.ObjectId(sellerId),
+          note: lastResult.summary.parentCancelled
+            ? `Seller rejected all products (${rejectedNames.join(', ')} — ${lastResult.reasonLabel}). Order #${order.orderReference} cancelled.`
+            : `Seller rejected their products (${rejectedNames.join(', ')} — ${lastResult.reasonLabel}). Remaining confirmed seller item(s) continue under Order #${order.orderReference}.`,
+        });
+
+        await order.save({ session });
+
+        const noticeEn = buildCustomerItemUnavailableNotice(lastResult.item, 'en');
+        const noticeHi = buildCustomerItemUnavailableNotice(lastResult.item, 'hi');
+        await CustomerNotification.create([{
+          userId: order.customerId,
+          category: 'order',
+          title: (lastResult.summary.parentCancelled
+            ? `Order Cancelled — Products Unavailable`
+            : `Some Products Unavailable in Order #${order.orderReference}`).slice(0, 155),
+          body: `${rejectedNames.join(', ')}: ${noticeEn.summary} Reason: ${noticeEn.reason} Seller's explanation: ${noticeEn.explanation} | ${noticeHi.summary}`.slice(0, 595),
+          orderId: order._id,
+          orderReference: order.orderReference,
+        }], { session });
+
+        if (lastResult.summary.parentCancelled) {
+          await enqueueOrderStatusNotification(order, 'cancelled', session);
+        }
+
+        await AuditLog.create([{
+          actorId: sellerId,
+          action: 'seller.order.seller_rejected_all_items',
+          resourceType: 'order',
+          resourceId: String(order._id),
+          metadata: {
+            parentOrderId: String(order._id),
+            orderReference: order.orderReference,
+            subOrderId: mySub?._id ? String(mySub._id) : null,
+            sellerId,
+            rejectedCount: rejectedNames.length,
+            rejectedProducts: rejectedNames,
+            reasonCode,
+            reasonLabel: lastResult.reasonLabel,
+            explanation,
+            parentCancelled: lastResult.summary.parentCancelled,
+            revisedTotalPaise: order.totalPaise,
+          },
+        }], { session });
+
+        const readiness = evaluateParentOrderReadiness(order as any);
+        shouldTriggerAutoAssign =
+          !lastResult.summary.parentCancelled &&
+          order.fulfilmentMethod === 'delivery' &&
+          readiness.isEligibleForPartnerAssignment;
+      }
+
+      const [hydrated] = await hydrateSellerOrderItemImages([order.toObject()]);
+      updatedSummary = sellerOrderSummary({ ...(hydrated ?? order.toObject()), sellerId });
+    });
+  } finally {
+    await session.endSession();
+  }
+
   if (shouldTriggerAutoAssign) {
     void autoAssignOrderById(orderId).catch(() => null);
   }
@@ -2441,4 +3357,54 @@ export const seedSellerSampleProducts: RequestHandler = async (req, res) => {
 
   const created = await Product.insertMany(sampleProductsData);
   sendData(res, { count: created.length, message: `Successfully seeded ${created.length} Damoh artisan products!` });
+};
+
+// PRD Seller Policy §7.6: Seller grants temporary OTP/PIN for City Admin product editing (default 4h, max 24h)
+export const generateSellerEditAuthPin: RequestHandler = async (req, res) => {
+  const sellerId = authenticatedUserId(req);
+  const input = z.object({
+    durationHours: z.number().int().min(1).max(24).default(4),
+    scope: z.enum(['add_and_edit_products', 'edit_products_only']).default('add_and_edit_products'),
+  }).strict().parse(req.body ?? {});
+
+  const pin = randomInt(100000, 1000000).toString();
+  const pinHash = createHash('sha256').update(pin).digest('hex');
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + input.durationHours * 60 * 60 * 1000);
+
+  const sellerDoc = await Seller.findOneAndUpdate(
+    { userId: sellerId },
+    {
+      $set: {
+        editAuthSession: {
+          pinHash,
+          authorizedCityAdminId: null,
+          scope: input.scope,
+          durationHours: input.durationHours,
+          expiresAt,
+          active: false,
+          grantedAt: now,
+          endedAt: null,
+        },
+      },
+    },
+    { new: true },
+  );
+  if (!sellerDoc) throw new AppError(404, 'SELLER_NOT_FOUND', 'Seller profile not found.');
+
+  await AuditLog.create([{
+    actorId: sellerId,
+    action: 'seller.city_admin_edit_pin_generated',
+    resourceType: 'seller',
+    resourceId: sellerId,
+    metadata: { scope: input.scope, durationHours: input.durationHours, expiresAt },
+  }]);
+
+  sendData(res, {
+    pin,
+    scope: input.scope,
+    durationHours: input.durationHours,
+    expiresAt,
+    message: `Share PIN ${pin} with City Admin. Valid for ${input.durationHours} hour(s) (max 24h) and expires immediately on exit or logout.`,
+  }, 201);
 };

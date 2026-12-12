@@ -366,3 +366,14 @@ export function findMasterProduct(query: string): MasterCatalogProduct | null {
     ) || null
   );
 }
+
+export function findMasterProductByName(name: string): MasterCatalogProduct | null {
+  const query = name.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!query) return null;
+
+  const matches = MASTER_PRODUCT_CATALOG.filter((product) => {
+    const productName = product.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+    return productName === query || (query.length >= 12 && productName.startsWith(query));
+  });
+  return new Set(matches.map((product) => product.hsnCode)).size === 1 ? matches[0] : null;
+}

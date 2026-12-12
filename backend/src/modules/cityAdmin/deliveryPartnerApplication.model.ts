@@ -85,6 +85,7 @@ const deliveryPartnerApplicationSchema = new Schema(
     bankDetails: {
       accountHolderName: { type: String, trim: true, maxlength: 120 },
       accountNumberMasked: { type: String, trim: true, maxlength: 34 },
+      accountNumberEncrypted: { type: String, select: false },
       accountNumberHash: { type: String, trim: true, maxlength: 64 },
       ifscCode: { type: String, trim: true, maxlength: 11 },
       bankName: { type: String, trim: true, maxlength: 150 },

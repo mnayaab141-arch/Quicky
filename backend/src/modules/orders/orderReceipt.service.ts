@@ -6,6 +6,8 @@ import { User } from '../auth/user.model.js';
 import { Settings } from '../settings/settings.model.js';
 import { Seller } from '../../models/Seller.js';
 import { SellerApplication } from '../seller/sellerApplication.model.js';
+import { Product } from '../catalog/product.model.js';
+import { resolveCategoryCommissionRate } from '../catalog/commissionRates.js';
 import { Order } from './order.model.js';
 import { OrderDocument, type OrderDocumentType } from './orderReceipt.model.js';
 import {
@@ -211,13 +213,31 @@ async function resolveSellerGroups(order: any): Promise<{
   }
 
   const realSellerIds = Array.from(itemsBySeller.keys()).filter((id) => mongoose.Types.ObjectId.isValid(id));
-  const [sellerProfiles, sellerApps, sellerUsers] = realSellerIds.length
-    ? await Promise.all([
-        Seller.find({ userId: { $in: realSellerIds } }).lean(),
-        SellerApplication.find({ sellerId: { $in: realSellerIds }, status: 'approved' }).sort({ reviewedAt: -1 }).lean(),
-        User.find({ _id: { $in: realSellerIds } }).select('name phoneE164 assignedCity').lean(),
-      ])
-    : [[], [], []];
+  const missingCommProductIds = Array.from(
+    new Set(
+      (order.items || [])
+        .filter((it: any) => it.commissionRatePercent == null || it.commissionPaise == null)
+        .map((it: any) => (it.productId ? String(it.productId) : ''))
+        .filter((id: string) => mongoose.Types.ObjectId.isValid(id)),
+    ),
+  );
+  const [sellerProfiles, sellerApps, sellerUsers, fallbackProducts] = await Promise.all([
+    realSellerIds.length ? Seller.find({ userId: { $in: realSellerIds } }).lean() : Promise.resolve([]),
+    realSellerIds.length
+      ? SellerApplication.find({ sellerId: { $in: realSellerIds }, status: 'approved' }).sort({ reviewedAt: -1 }).lean()
+      : Promise.resolve([]),
+    realSellerIds.length
+      ? User.find({ _id: { $in: realSellerIds } }).select('name phoneE164 assignedCity').lean()
+      : Promise.resolve([]),
+    missingCommProductIds.length
+      ? Product.find({ _id: { $in: missingCommProductIds } }).select('categoryId subcategoryId').lean()
+      : Promise.resolve([]),
+  ]);
+
+  const productCatMap = new Map<string, { categoryId?: string; subcategoryId?: string }>();
+  for (const prod of fallbackProducts as any[]) {
+    productCatMap.set(String(prod._id), { categoryId: prod.categoryId, subcategoryId: prod.subcategoryId });
+  }
 
   const profileMap = new Map<string, any>();
   for (const sp of sellerProfiles as any[]) {
@@ -272,6 +292,20 @@ async function resolveSellerGroups(order: any): Promise<{
       const cgst = hasGst ? (it.cgstPaise || 0) : 0;
       const sgst = hasGst ? (it.sgstPaise || 0) : 0;
       const igst = hasGst ? (it.igstPaise || 0) : 0;
+      const prodCat = it.productId ? productCatMap.get(String(it.productId)) : undefined;
+      const resolvedRate =
+        it.commissionRatePercent != null
+          ? Number(it.commissionRatePercent)
+          : resolveCategoryCommissionRate(
+              it.commissionCategoryKey || it.policySnapshot?.categoryId || prodCat?.categoryId,
+              it.policySnapshot?.subcategoryId || prodCat?.subcategoryId,
+            ) ?? 10;
+      const rawCommissionPaise =
+        it.commissionPaise != null
+          ? Number(it.commissionPaise)
+          : Math.round(((it.lineTotalPaise || 0) * resolvedRate) / 100);
+      const commissionPaise = Math.max(0, Math.min(it.lineTotalPaise || 0, rawCommissionPaise));
+      const amountBeforeCommissionPaise = Math.max(0, (it.lineTotalPaise || 0) - commissionPaise);
       return {
         productName: it.productName,
         variantLabel: mapVariantLabel(it.variantAttributes),
@@ -285,11 +319,18 @@ async function resolveSellerGroups(order: any): Promise<{
         sgstPaise: sgst,
         igstPaise: igst,
         lineTotalPaise: it.lineTotalPaise,
+        amountBeforeCommissionPaise,
+        commissionRatePercent: resolvedRate,
+        commissionPaise,
+        sellerNetPayablePaise: amountBeforeCommissionPaise,
       };
     });
 
     const subtotalPaise = mappedItems.reduce((sum, it) => sum + it.lineTotalPaise, 0);
     const taxPaise = mappedItems.reduce((sum, it) => sum + it.cgstPaise + it.sgstPaise + it.igstPaise, 0);
+    const totalCommissionPaise = mappedItems.reduce((sum, it) => sum + (it.commissionPaise || 0), 0);
+    const totalBeforeCommissionPaise = mappedItems.reduce((sum, it) => sum + (it.amountBeforeCommissionPaise || 0), 0);
+    const totalSellerNetPayablePaise = mappedItems.reduce((sum, it) => sum + (it.sellerNetPayablePaise || 0), 0);
 
     let taxStatusLabel = 'Non-GST Small Supplier (Bill of Supply)';
     if (hasGst) {
@@ -316,6 +357,9 @@ async function resolveSellerGroups(order: any): Promise<{
       taxStatusLabel,
       subtotalPaise,
       taxPaise,
+      totalBeforeCommissionPaise,
+      totalCommissionPaise,
+      totalSellerNetPayablePaise,
       items: mappedItems,
     });
   }
@@ -364,6 +408,9 @@ export async function ensureOrderDocuments(orderId: string) {
   const totalSgstPaise = groups.reduce((s, g) => s + g.items.reduce((a, i) => a + i.sgstPaise, 0), 0);
   const totalIgstPaise = groups.reduce((s, g) => s + g.items.reduce((a, i) => a + i.igstPaise, 0), 0);
   const totalTaxPaise = totalCgstPaise + totalSgstPaise + totalIgstPaise;
+  const totalOrderBeforeCommissionPaise = groups.reduce((s, g) => s + (g.totalBeforeCommissionPaise ?? 0), 0);
+  const totalOrderCommissionPaise = groups.reduce((s, g) => s + (g.totalCommissionPaise ?? 0), 0);
+  const totalOrderSellerNetPayablePaise = groups.reduce((s, g) => s + (g.totalSellerNetPayablePaise ?? 0), 0);
 
   const createdDocs: any[] = [];
 
@@ -379,6 +426,31 @@ export async function ensureOrderDocuments(orderId: string) {
     if (existing) {
       group.documentNumber = existing.documentNumber;
       group.documentType = existing.documentType;
+      const snap = existing.snapshot as ReceiptSnapshot | undefined;
+      const missingComm =
+        !snap?.summary ||
+        snap.summary.totalCommissionPaise == null ||
+        Boolean(snap.seller?.items?.some((it) => it.commissionPaise == null || it.amountBeforeCommissionPaise == null));
+      if (missingComm && snap) {
+        const upgraded: ReceiptSnapshot = {
+          ...snap,
+          seller: { ...(snap.seller || group), ...group, documentNumber: existing.documentNumber, documentType: existing.documentType },
+          summary: {
+            ...snap.summary,
+            totalBeforeCommissionPaise: group.totalBeforeCommissionPaise,
+            totalCommissionPaise: group.totalCommissionPaise,
+            totalSellerNetPayablePaise: group.totalSellerNetPayablePaise,
+          },
+          disclaimer: group.hasGst
+            ? 'Seller-issued Tax Invoice for goods supplied by this Seller only. Quicky commission is disclosed product-wise and deducted from Seller settlement. For Direct Physical Shop Returns accepted by the Seller outside Quicky, the Seller must refund the full actual amount paid by the Customer (including Quicky commission).'
+            : 'Seller-issued Bill of Supply for non-GST goods supplied by this Seller only. Quicky commission is disclosed product-wise and deducted from Seller settlement. For Direct Physical Shop Returns accepted by the Seller outside Quicky, the Seller must refund the full actual amount paid by the Customer (including Quicky commission).',
+        };
+        const { relativePath, buffer } = await ensureStoredReceiptPdf(order.orderReference, existing.documentNumber, upgraded, true);
+        await OrderDocument.updateOne(
+          { _id: existing._id },
+          { $set: { snapshot: upgraded, pdfStoragePath: relativePath, pdfSizeBytes: buffer.length } },
+        );
+      }
       continue;
     }
 
@@ -400,6 +472,9 @@ export async function ensureOrderDocuments(orderId: string) {
       seller: { ...group },
       summary: {
         subtotalPaise: group.subtotalPaise,
+        totalBeforeCommissionPaise: group.totalBeforeCommissionPaise,
+        totalCommissionPaise: group.totalCommissionPaise,
+        totalSellerNetPayablePaise: group.totalSellerNetPayablePaise,
         totalDiscountPaise: 0,
         totalTaxPaise: group.taxPaise,
         cgstPaise: group.items.reduce((a, i) => a + i.cgstPaise, 0),
@@ -420,8 +495,8 @@ export async function ensureOrderDocuments(orderId: string) {
         note: paymentEval.note,
       },
       disclaimer: group.hasGst
-        ? 'Seller-issued Tax Invoice for goods supplied by this Seller only. Consolidated delivery charges appear on the Quicky Order Receipt.'
-        : 'Seller-issued Bill of Supply for non-GST goods supplied by this Seller only. No GST has been charged unless explicitly shown above.',
+        ? 'Seller-issued Tax Invoice for goods supplied by this Seller only. Quicky commission is disclosed product-wise and deducted from Seller settlement. For Direct Physical Shop Returns accepted by the Seller outside Quicky, the Seller must refund the full actual amount paid by the Customer (including Quicky commission).'
+        : 'Seller-issued Bill of Supply for non-GST goods supplied by this Seller only. Quicky commission is disclosed product-wise and deducted from Seller settlement. For Direct Physical Shop Returns accepted by the Seller outside Quicky, the Seller must refund the full actual amount paid by the Customer (including Quicky commission).',
       taxComplianceNotes: taxComplianceNotes.filter((n) => n.includes(group.shopName)),
     };
 
@@ -448,20 +523,58 @@ export async function ensureOrderDocuments(orderId: string) {
   }
 
   // 2. Consolidated Quicky Order Receipt (one per Parent Order)
-  if (!byKey.has('ORDER_RECEIPT:ORDER')) {
+  const existingOrderReceipt = byKey.get('ORDER_RECEIPT:ORDER');
+  if (existingOrderReceipt) {
+    const snap = existingOrderReceipt.snapshot as ReceiptSnapshot | undefined;
+    const missingComm =
+      !snap?.summary ||
+      snap.summary.totalCommissionPaise == null ||
+      Boolean(
+        snap.sellers?.some((s) =>
+          s.items?.some((it) => it.commissionPaise == null || it.amountBeforeCommissionPaise == null),
+        ),
+      );
+    if (missingComm && snap) {
+      const upgraded: ReceiptSnapshot = {
+        ...snap,
+        sellers: groups,
+        summary: {
+          ...snap.summary,
+          totalBeforeCommissionPaise: totalOrderBeforeCommissionPaise,
+          totalCommissionPaise: totalOrderCommissionPaise,
+          totalSellerNetPayablePaise: totalOrderSellerNetPayablePaise,
+        },
+        disclaimer:
+          'Quicky commission is displayed separately per product for transparency. It is included in the final amount paid by the Customer and is not charged a second time. For a Direct Physical Shop Return accepted by the Seller outside Quicky, the Seller must refund the full actual amount paid by the Customer for that product (including Quicky commission).',
+      };
+      const { relativePath, buffer } = await ensureStoredReceiptPdf(
+        order.orderReference,
+        existingOrderReceipt.documentNumber,
+        upgraded,
+        true,
+      );
+      await OrderDocument.updateOne(
+        { _id: existingOrderReceipt._id },
+        { $set: { snapshot: upgraded, pdfStoragePath: relativePath, pdfSizeBytes: buffer.length } },
+      );
+    }
+  } else {
     const docNumber = makeDocNumber('QKY-RCP', order.orderReference);
     const issuedAt = new Date();
     const snapshot: ReceiptSnapshot = {
       documentNumber: docNumber,
       documentType: 'ORDER_RECEIPT',
       documentTitle: 'Quicky Order Receipt',
-      documentSubtitle: 'Consolidated Marketplace Order Summary (Not a Seller Tax Invoice)',
+      documentSubtitle: 'Consolidated Customer Bill & Product-wise Commission Disclosure',
       issuedAt: issuedAt.toISOString(),
       brand,
       order: baseOrderInfo,
       sellers: groups,
       summary: {
         subtotalPaise: order.subtotalPaise,
+        totalBeforeCommissionPaise: totalOrderBeforeCommissionPaise,
+        totalCommissionPaise: totalOrderCommissionPaise,
+        totalSellerNetPayablePaise: totalOrderSellerNetPayablePaise,
         totalDiscountPaise: 0,
         totalTaxPaise,
         cgstPaise: totalCgstPaise,
@@ -483,7 +596,7 @@ export async function ensureOrderDocuments(orderId: string) {
         note: paymentEval.note,
       },
       disclaimer:
-        'This is a Quicky consolidated order receipt summarizing all shops and the single consolidated delivery charge. Separate Seller-wise Tax Invoices / Bills of Supply are issued individually for each Seller.',
+        'Quicky commission is displayed separately per product for transparency. It is included in the final amount paid by the Customer and is not charged a second time. For a Direct Physical Shop Return accepted by the Seller outside Quicky, the Seller must refund the full actual amount paid by the Customer for that product (including Quicky commission).',
       taxComplianceNotes,
     };
 
@@ -665,11 +778,10 @@ export async function ensureOrderDocuments(orderId: string) {
 
 function assertActorCanAccessOrder(order: any, actor: ReceiptActor) {
   if (actor.role === 'super_admin' || actor.role === 'admin') return;
+  // Any signed-in user (customer, seller, delivery_partner, city_admin) who placed this order can always access its receipts
+  if (String(order.customerId || '') === actor.id) return;
   if (actor.role === 'customer') {
-    if (String(order.customerId) !== actor.id) {
-      throw new AppError(403, 'FORBIDDEN', 'You do not have permission to access another customer’s receipts.');
-    }
-    return;
+    throw new AppError(403, 'FORBIDDEN', 'You do not have permission to access another customer’s receipts.');
   }
   if (actor.role === 'city_admin') {
     const adminCity = (actor.assignedCity || '').trim().toLowerCase();
@@ -684,7 +796,8 @@ function assertActorCanAccessOrder(order: any, actor: ReceiptActor) {
   if (actor.role === 'seller') {
     const involved =
       String(order.sellerPickup?.sellerId || '') === actor.id ||
-      (order.items || []).some((i: any) => String(i.sellerId || '') === actor.id);
+      (order.items || []).some((i: any) => String(i.sellerId || '') === actor.id) ||
+      (order.subOrders || []).some((s: any) => String(s.sellerId || '') === actor.id);
     if (!involved) {
       throw new AppError(403, 'FORBIDDEN', 'You do not have permission to access documents for this order.');
     }
@@ -697,8 +810,9 @@ export async function getAuthorizedOrderDocuments(orderId: string, actor: Receip
   const result = await ensureOrderDocuments(orderId);
   assertActorCanAccessOrder(result.order, actor);
 
+  const isOrderBuyer = String(result.order.customerId || '') === actor.id;
   const visibleDocs =
-    actor.role === 'seller'
+    actor.role === 'seller' && !isOrderBuyer
       ? result.documents.filter((d) => d.sellerId && String(d.sellerId) === actor.id)
       : result.documents;
 
@@ -735,14 +849,30 @@ export async function getAuthorizedReceiptPdf(orderId: string, docId: string, ac
 
   const doc = await OrderDocument.findOne({ _id: docId, orderId: order._id }).lean();
   if (!doc) throw new AppError(404, 'DOCUMENT_NOT_FOUND', 'Receipt document not found.');
-  if (actor.role === 'seller' && String(doc.sellerId || '') !== actor.id) {
+  const isOrderBuyer = String(order.customerId || '') === actor.id;
+  if (actor.role === 'seller' && !isOrderBuyer && String(doc.sellerId || '') !== actor.id) {
     throw new AppError(403, 'FORBIDDEN', 'Sellers can only access their own invoices.');
+  }
+
+  let effectiveSnapshot = doc.snapshot as ReceiptSnapshot;
+  let forceRegen = false;
+  if (
+    ['ORDER_RECEIPT', 'SELLER_TAX_INVOICE', 'SELLER_BILL_OF_SUPPLY'].includes(doc.documentType) &&
+    effectiveSnapshot?.summary?.totalCommissionPaise == null
+  ) {
+    await ensureOrderDocuments(orderId);
+    const refreshed = await OrderDocument.findOne({ _id: docId, orderId: order._id }).lean();
+    if (refreshed?.snapshot) {
+      effectiveSnapshot = refreshed.snapshot as ReceiptSnapshot;
+      forceRegen = true;
+    }
   }
 
   const { buffer } = await ensureStoredReceiptPdf(
     doc.parentOrderReference,
     doc.documentNumber,
-    doc.snapshot as ReceiptSnapshot,
+    effectiveSnapshot,
+    forceRegen,
   );
 
   await AuditLog.create([

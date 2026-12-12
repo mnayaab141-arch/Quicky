@@ -1,3 +1,5 @@
+import { gzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import express from 'express';
 // @ts-ignore
 import * as helmetModule from 'helmet';
@@ -12,7 +14,7 @@ import { authRoutes } from './modules/auth/auth.routes.js';
 import { productRoutes, adminProductRoutes } from './modules/catalog/product.routes.js';
 import { categoriesController } from './modules/catalog/product.controller.js';
 import { customerOrderRoutes, adminOrderRoutes, deliveryPartnerRoutes } from './modules/orders/order.routes.js';
-import { settingsRoutes, adminSettingsRoutes } from './modules/settings/settings.routes.js';
+import { commissionRatesRoutes, settingsRoutes, adminSettingsRoutes } from './modules/settings/settings.routes.js';
 import { inventoryRoutes } from './modules/inventory/inventory.routes.js';
 import { adminRoutes } from './modules/admin/admin.routes.js';
 import { logger } from './utils/logger.js';
@@ -91,6 +93,48 @@ app.use(express.json({
   },
 }));
 app.use(cookieParser());
+const gzipAsync = promisify(gzip);
+app.use((req, res, next) => {
+  const acceptEncoding = req.headers['accept-encoding'];
+  if (
+    env.NODE_ENV === 'test' ||
+    process.env.NODE_ENV === 'test' ||
+    typeof acceptEncoding !== 'string' ||
+    !acceptEncoding.includes('gzip')
+  ) {
+    return next();
+  }
+  const originalJson = res.json.bind(res);
+  res.json = ((body: unknown) => {
+    if (res.headersSent) return originalJson(body);
+    let serialized: string;
+    try {
+      serialized = JSON.stringify(body);
+    } catch {
+      return originalJson(body);
+    }
+    if (!serialized || serialized.length < 1024) {
+      return originalJson(body);
+    }
+    const buf = Buffer.from(serialized, 'utf8');
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Vary', 'Accept-Encoding');
+    void gzipAsync(buf)
+      .then((compressed) => {
+        if (res.headersSent) return;
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Content-Length', String(compressed.length));
+        res.end(compressed);
+      })
+      .catch(() => {
+        if (!res.headersSent) {
+          res.end(buf);
+        }
+      });
+    return res;
+  }) as typeof res.json;
+  next();
+});
 app.use((req, res, next) => {
   const startedAt = Date.now();
   res.on('finish', () => {
@@ -212,6 +256,7 @@ api.use('/notifications', pushNotificationRoutes);
 api.use('/products', productRoutes);
 api.get('/categories', categoriesController);
 api.use('/service-area', settingsRoutes);
+api.use('/commission-rates', commissionRatesRoutes);
 api.use('/cart', cartRoutes);
 api.use('/orders', customerOrderRoutes);
 api.use('/payments', paymentRoutes);

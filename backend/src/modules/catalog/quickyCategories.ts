@@ -17,13 +17,13 @@ export const QUICKY_CATEGORIES: readonly QuickyCategoryEntry[] = [
     id: 'fashion',
     label: 'Fashion',
     placement: 'primary',
-    mappedCategoryIds: ['womens-apparel-accessories', 'mens-apparel-accessories', 'fashion'],
+    mappedCategoryIds: ['womens-apparel-accessories', 'mens-apparel-accessories', 'footwear', 'fashion'],
   },
   {
     id: 'electronics',
     label: 'Electronics',
     placement: 'primary',
-    mappedCategoryIds: ['electronics'],
+    mappedCategoryIds: ['electronics', 'electronics-mobile-accessories'],
   },
   {
     id: 'home-and-living',
@@ -47,14 +47,14 @@ export const QUICKY_CATEGORIES: readonly QuickyCategoryEntry[] = [
     id: 'toys-gifts',
     label: 'Toys & Gifts',
     placement: 'more',
-    mappedCategoryIds: ['toys-gifts', 'festival-seasonal'],
+    mappedCategoryIds: ['kids-toys-accessories', 'toys-gifts', 'festival-seasonal'],
     mappedSubcategoryIds: ['handicrafts-gifts'],
   },
   {
     id: 'books-stationery',
     label: 'Books & Stationery',
     placement: 'more',
-    mappedCategoryIds: ['books-stationery'],
+    mappedCategoryIds: ['books-stationery', 'sports-fitness'],
   },
 ] as const;
 

@@ -6,6 +6,7 @@ import { AppError } from '../../utils/AppError.js';
 import { logger } from '../../utils/logger.js';
 import { OtpChallenge } from './otpChallenge.model.js';
 import { User } from './user.model.js';
+import { canAccountSignIn } from './roles.js';
 import { otpProvider } from './otpProvider.js';
 
 const OTP_TTL_MS = 5 * 60 * 1000;
@@ -96,11 +97,11 @@ export async function verifyOtp(phoneE164: string, code: string): Promise<{ user
     { $setOnInsert: { phoneE164, role: 'customer', status: 'active' } },
     { upsert: true, new: true, setDefaultsOnInsert: true },
   );
-  if (!user || user.status !== 'active') {
+  if (!canAccountSignIn(user)) {
     throw new AppError(403, 'ACCOUNT_DISABLED', 'This account is unavailable.');
   }
 
-  return { userId: user.id, role: user.role };
+  return { userId: user!.id, role: user!.role };
 }
 
 const ALLOWED_JWT_ISSUERS: [string, ...string[]] = ['quicky-api', 'esakhi-api'];
@@ -110,7 +111,7 @@ async function buildSession(userId: string, role: string): Promise<{ accessToken
   const accessToken = jwt.sign({ role }, env.JWT_ACCESS_SECRET, {
     algorithm: 'HS256',
     subject: userId,
-    expiresIn: 15 * 60,
+    expiresIn: 12 * 60 * 60,
     issuer: 'quicky-api',
     audience: 'quicky-client',
   });
@@ -127,7 +128,10 @@ async function buildSession(userId: string, role: string): Promise<{ accessToken
 export async function issueSession(userId: string, role: string): Promise<{ accessToken: string; refreshToken: string }> {
   const session = await buildSession(userId, role);
   const refreshTokenHash = await bcrypt.hash(session.refreshToken, 12);
-  const updated = await User.updateOne({ _id: userId, status: 'active' }, { $set: { refreshTokenHash } });
+  const updated = await User.updateOne(
+    { _id: userId, $or: [{ status: 'active' }, { role: 'delivery_partner', status: 'disabled' }] },
+    { $set: { refreshTokenHash } },
+  );
   if (updated.matchedCount !== 1) {
     throw new AppError(403, 'ACCOUNT_DISABLED', 'This account is unavailable.');
   }
@@ -151,7 +155,7 @@ export async function rotateSession(refreshToken: string): Promise<{ accessToken
   }
 
   const user = await User.findById(payload.sub).select('+refreshTokenHash');
-  if (!user || user.status !== 'active' || !user.refreshTokenHash ||
+  if (!user || !canAccountSignIn(user) || !user.refreshTokenHash ||
       !(await bcrypt.compare(refreshToken, user.refreshTokenHash))) {
     throw new AppError(401, 'REFRESH_TOKEN_INVALID', 'The refresh session is invalid or expired.');
   }
@@ -199,7 +203,7 @@ export async function registerWithEmailPassword(input: {
   const passwordHash = await bcrypt.hash(input.password, 12);
 
   if (existingPhone) {
-    if (existingPhone.status !== 'active') {
+    if (!canAccountSignIn(existingPhone)) {
       throw new AppError(403, 'ACCOUNT_DISABLED', 'This account is unavailable.');
     }
     if (existingPhone.passwordHash) {
@@ -230,7 +234,7 @@ export async function loginWithEmailPassword(email: string, password: string): P
   if (!user || !user.passwordHash) {
     throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid email or password.');
   }
-  if (user.status !== 'active') {
+  if (!canAccountSignIn(user)) {
     throw new AppError(403, 'ACCOUNT_DISABLED', 'This account is unavailable.');
   }
   const valid = await bcrypt.compare(password, user.passwordHash);

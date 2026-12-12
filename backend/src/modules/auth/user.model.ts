@@ -66,6 +66,13 @@ const userSchema = new Schema(
       enum: ['available', 'busy', 'offline'],
       default: 'available',
     },
+    adminStatusLock: {
+      state: { type: String, enum: ['unavailable', 'suspended', 'deactivated'] },
+      reason: { type: String, trim: true, maxlength: 1000 },
+      lockedAt: { type: Date },
+      lockedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+      resolutionRequirement: { type: String, trim: true, maxlength: 120 },
+    },
     currentLocation: {
       latitude: { type: Number, min: -90, max: 90 },
       longitude: { type: Number, min: -180, max: 180 },
@@ -81,9 +88,17 @@ const userSchema = new Schema(
       offersPromotions: { type: Boolean, default: true },
     },
     bankAccount: { type: bankAccountSchema },
+    remuneration: {
+      eligibleDays: { type: Number, min: 0, max: 31 },
+      ratingStars: { type: Number, min: 1, max: 5 },
+      ratingLocked: { type: Boolean, default: false },
+      ratingFinalizedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+      ratingFinalizedAt: { type: Date },
+      cycleStart: { type: Date },
+    },
     aadhaarNumber: { type: String, trim: true, maxlength: 30 },
     residentialAddress: { type: String, trim: true, maxlength: 500 },
-    compensationRate: { type: String, trim: true, maxlength: 120, default: '5% commission on completed city orders' },
+    compensationRate: { type: String, trim: true, maxlength: 120, default: '₹100/eligible day + performance incentive (up to 5%)' },
     payerText: { type: String, trim: true, maxlength: 120, default: 'Super Admin / Quicky Platform' },
     remittancePin: { type: String, trim: true, maxlength: 6 },
     remittancePinExpiresAt: { type: Date },
@@ -117,6 +132,8 @@ userSchema.pre('validate', function () {
     self.name = `User ${raw.slice(-4) || '0000'}`;
   }
 });
+
+userSchema.index({ role: 1, assignedCity: 1, status: 1 });
 
 export const User = model('User', userSchema);
 export type SavedAddressRecord = InferSchemaType<typeof savedAddressSchema>;

@@ -15,21 +15,33 @@ function formatMoney(paise: number): string {
 
 export function SellerSalesTrendChart({ rows }: { rows: SellerDashboard['salesTrend'] }): ReactNode {
   const maxSales = Math.max(...rows.map((row) => row.totalPaise), 1);
+  const points = rows.map((row, index) => {
+    const x = rows.length > 1 ? 54 + (index * 492) / (rows.length - 1) : 300;
+    const y = 157 - (row.totalPaise / maxSales) * 132;
+    return { x, y, row };
+  });
+  const pointList = points.map(({ x, y }) => `${x},${y}`).join(' ');
+  const areaPoints = points.length ? `54,157 ${pointList} ${points[points.length - 1].x},157` : '';
+
   return (
     <div className="seller-chart-wrap">
       <svg className="seller-sales-chart" viewBox="0 0 600 190" role="img" aria-label="Confirmed paid product sales over the last six months">
-        {[0, 1, 2].map((line) => (
-          <line key={line} x1="30" x2="590" y1={25 + line * 48} y2={25 + line * 48} className="seller-chart-gridline" />
+        {[0, 1, 2, 3].map((line) => (
+          <g key={line}>
+            <line x1="42" x2="590" y1={25 + line * 44} y2={25 + line * 44} className="seller-chart-gridline" />
+            <text x="36" y={29 + line * 44} textAnchor="end" className="seller-chart-label">
+              {formatMoney((maxSales * (3 - line)) / 3)}
+            </text>
+          </g>
         ))}
-        {rows.map((row, index) => {
-          const height = row.totalPaise === 0 ? 3 : Math.max(6, (row.totalPaise / maxSales) * 112);
-          const x = 54 + index * 91;
-          const y = 166 - height;
+        {points.length > 1 && <polygon points={areaPoints} className="seller-chart-area" />}
+        {points.length > 1 && <polyline points={pointList} className="seller-chart-line" />}
+        {points.map(({ x, y, row }, index) => {
           return (
             <g key={`${row.month}-${index}`}>
               <title>{row.month}: {formatMoney(row.totalPaise)}</title>
-              <rect x={x} y={y} width="42" height={height} rx="7" className="seller-chart-bar" />
-              <text x={x + 21} y="183" textAnchor="middle" className="seller-chart-label">{row.month}</text>
+              <circle cx={x} cy={y} r="3.5" className="seller-chart-point" />
+              <text x={x} y="183" textAnchor="middle" className="seller-chart-label">{row.month}</text>
             </g>
           );
         })}
@@ -148,8 +160,17 @@ export function SellerProfileView({
 export function SellerInventoryHistoryPanel({ productId }: { productId: string }): ReactNode {
   const history = useLoad(() => api.sellerInventoryHistory(productId), [productId]);
   return (
-    <div className="seller-history-panel" style={{ padding: '0.85rem 1rem', background: '#f8fafc', borderRadius: '10px', border: '1px solid #e2e8f0', marginTop: '0.5rem' }}>
-      <strong style={{ fontSize: '0.85rem', color: '#334155', display: 'block', marginBottom: '0.4rem' }}>
+    <div
+      className="seller-history-panel"
+      style={{
+        padding: '0.85rem 1rem',
+        background: 'var(--qs-surface, rgba(15, 23, 42, 0.35))',
+        borderRadius: '10px',
+        border: '1px solid var(--qs-border, rgba(167, 139, 250, 0.25))',
+        marginTop: '0.35rem',
+      }}
+    >
+      <strong style={{ fontSize: '0.84rem', color: 'var(--qs-text)', display: 'block', marginBottom: '0.45rem' }}>
         Stock Adjustment History
       </strong>
       {history.loading ? (
@@ -157,19 +178,35 @@ export function SellerInventoryHistoryPanel({ productId }: { productId: string }
       ) : history.error ? (
         <Notice tone="error">{history.error}</Notice>
       ) : history.data?.data.length ? (
-        <div style={{ display: 'grid', gap: '0.35rem' }}>
+        <div style={{ display: 'grid', gap: '0.4rem' }}>
           {history.data.data.map((entry: SellerInventoryAdjustment) => (
-            <div key={entry._id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.8rem', background: '#ffffff', padding: '0.35rem 0.65rem', borderRadius: '6px', border: '1px solid #e2e8f0' }}>
-              <span style={{ fontWeight: 800, color: entry.quantityChange > 0 ? '#15803d' : '#dc2626' }}>
+            <div
+              key={entry._id}
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '0.5rem',
+                fontSize: '0.8rem',
+                background: 'var(--qs-surface-alt, rgba(139, 92, 246, 0.08))',
+                padding: '0.42rem 0.7rem',
+                borderRadius: '8px',
+                border: '1px solid var(--qs-border, rgba(167, 139, 250, 0.2))',
+              }}
+            >
+              <span style={{ fontWeight: 800, color: entry.quantityChange > 0 ? '#4ade80' : '#f87171' }}>
                 {entry.quantityChange > 0 ? '+' : ''}{entry.quantityChange} units
               </span>
-              <span style={{ color: '#475569' }}>{entry.reason}</span>
-              <small style={{ color: '#94a3b8' }}>{new Date(entry.createdAt).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' })}</small>
+              <span style={{ color: 'var(--qs-text)' }}>{entry.reason}</span>
+              <small style={{ color: 'var(--qs-text-muted)' }}>
+                {new Date(entry.createdAt).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' })}
+              </small>
             </div>
           ))}
         </div>
       ) : (
-        <small style={{ color: '#64748b' }}>No manual adjustments recorded for this product.</small>
+        <small style={{ color: 'var(--qs-text-muted)' }}>No manual adjustments recorded for this product.</small>
       )}
     </div>
   );

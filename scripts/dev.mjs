@@ -31,30 +31,60 @@ if (missing.length > 0) {
 }
 
 let stopping = false;
-const children = services.map(({ name, cwd, command, args }) => {
-  console.log(`Starting ${name}...`);
-  const child = spawn(process.execPath, [command, ...args], { cwd, stdio: ['ignore', 'inherit', 'inherit'] });
+const activeChildren = new Map();
+const restartTimers = new Map();
+
+function launchService(service, attempt = 0) {
+  if (stopping) return;
+  const { name, cwd, command, args } = service;
+  console.log(attempt === 0 ? `Starting ${name}...` : `Restarting ${name} (attempt ${attempt})...`);
+
+  const startedAt = Date.now();
+  const child = spawn(process.execPath, [command, ...args], {
+    cwd,
+    stdio: ['ignore', 'inherit', 'inherit'],
+  });
+  activeChildren.set(name, child);
 
   child.on('error', (error) => {
     console.error(`Could not start ${name}: ${error.message}`);
-    process.exitCode = 1;
-    stopAll();
+    scheduleRestart(service, attempt + 1);
   });
 
   child.on('exit', (code, signal) => {
+    activeChildren.delete(name);
     if (stopping) return;
-    console.error(`${name} stopped${signal ? ` (${signal})` : ` with exit code ${code}`}.`);
-    process.exitCode = code ?? 1;
-    stopAll();
+    const ranLongEnough = Date.now() - startedAt > 15_000;
+    const nextAttempt = ranLongEnough ? 1 : attempt + 1;
+    console.error(
+      `${name} stopped${signal ? ` (${signal})` : ` with exit code ${code}`}. Auto-restarting so Quicky stays online...`,
+    );
+    scheduleRestart(service, nextAttempt);
   });
+}
 
-  return child;
-});
+function scheduleRestart(service, nextAttempt) {
+  if (stopping) return;
+  const existing = restartTimers.get(service.name);
+  if (existing) clearTimeout(existing);
+  const delayMs = Math.min(10_000, Math.max(1_500, nextAttempt * 2_000));
+  const timer = setTimeout(() => {
+    restartTimers.delete(service.name);
+    launchService(service, nextAttempt);
+  }, delayMs);
+  restartTimers.set(service.name, timer);
+}
+
+for (const service of services) {
+  launchService(service, 0);
+}
 
 function stopAll() {
   if (stopping) return;
   stopping = true;
-  for (const child of children) {
+  for (const timer of restartTimers.values()) clearTimeout(timer);
+  restartTimers.clear();
+  for (const child of activeChildren.values()) {
     if (child.exitCode === null && child.signalCode === null) child.kill();
   }
 }

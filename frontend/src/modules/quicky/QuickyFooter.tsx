@@ -85,6 +85,7 @@ export function QuickyFooter({ theme = 'light' }: { theme?: string }) {
             <li><Link to="/help">Help &amp; Support</Link></li>
             <li><Link to="/faqs">FAQs</Link></li>
             <li><Link to="/returns-policy">Return &amp; Refund Policy</Link></li>
+            <li><Link to="/seller-policies">Seller Policies</Link></li>
             <li><Link to="/terms">Terms &amp; Conditions</Link></li>
             <li><Link to="/privacy">Privacy Policy</Link></li>
             <li><Link to="/seller/apply">Seller Registration</Link></li>

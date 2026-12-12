@@ -17,12 +17,38 @@ export interface PreDispatchInspection {
   uploadedAt?: string;
 }
 
+export interface SuperAdminBankAccountDetails {
+  accountHolderName: string;
+  accountNumber?: string | null;
+  accountNumberMasked: string;
+  ifscCode: string;
+  bankName: string;
+  upiId?: string;
+  isPending?: boolean;
+  verified?: boolean;
+}
+
+export interface ReturnRefundCalculation {
+  fault: 'customer' | 'seller';
+  eligibleAmountPaise: number;
+  pickupFeePaise: number;
+  quickyCommissionPaise: number;
+  deductionAmountPaise: number;
+  refundAmountPaise: number;
+  sellerBearsFeePaise: number;
+  distanceKm: number;
+}
+
 export type ReturnReasonCode =
   | 'damaged'
   | 'defective'
   | 'wrong_item'
+  | 'expired'
+  | 'missing_quantity'
+  | 'materially_different'
   | 'box_mutilated'
   | 'changed_mind'
+  | 'size_fit'
   | 'other';
 
 export type ReturnFaultAttribution =
@@ -32,15 +58,47 @@ export type ReturnFaultAttribution =
   | 'no_fault';
 
 export interface OrderReturnRequest {
+  _id?: string;
+  returnRequestId?: string;
+  orderItemId?: string;
+  subOrderId?: string;
+  productId?: string;
+  variantId?: string;
+  sellerId?: string;
+  sellerName?: string;
+  productName?: string;
+  imageUrl?: string;
+  variantAttributes?: Record<string, string>;
+  quantity?: number;
+  unitPricePaise?: number;
+  eligibleAmountPaise?: number;
+  returnAllowedSnapshot?: boolean;
+  requestType?: 'return' | 'complaint';
+  auditHistory?: Array<{
+    status: string;
+    changedAt: string;
+    actorType?: 'user' | 'system';
+    note?: string;
+  }>;
   status:
     | 'requested'
+    | 'cancelled'
     | 'rejected'
     | 'accepted'
     | 'partner_assigned'
     | 'picked_up'
+    | 'hub_pending'
     | 'delivered_to_seller'
+    | 'seller_refused'
     | 'ready_for_refund'
     | 'refund_completed';
+  pickupTimingWindow?: 'same_day' | 'evening_conditional_next_day' | 'next_day';
+  pickupTimingMessage?: string;
+  sellerReceiptConfirmed?: boolean;
+  sellerReceiptConfirmedAt?: string;
+  sellerRefused?: boolean;
+  sellerRefusalReason?: string;
+  sellerRefusedAt?: string;
   reasonCode: ReturnReasonCode;
   reasonText: string;
   boxConditionImages: string[];
@@ -172,14 +230,25 @@ export interface SellerSettlementsResponse {
   monthLabel: string;
   grossMonthlyPayoutPaise: number;
   commissionPaise?: number;
+  returnAdjustmentsPaise?: number;
   tcsGstPaise?: number;
   tcsCgstPaise?: number;
   tcsSgstPaise?: number;
   tds194OPaise?: number;
   totalPenaltyDeductionsPaise: number;
+  alreadyDisbursedPaise?: number;
   netSettlementPaise: number;
   completedOrdersCount: number;
   statutoryTaxLedger?: SellerStatutoryTaxSummary;
+  payoutHistory?: Array<{
+    _id: string;
+    payoutReference: string;
+    netPaidPaise: number;
+    paymentMethod: string;
+    utrReference: string;
+    disbursedAt: string;
+    status: string;
+  }>;
   orderLedger?: Array<{
     orderId: string;
     orderReference: string;
@@ -199,7 +268,17 @@ export interface PartnerSettlementsResponse {
   completedDeliveriesCount: number;
   grossDeliveryEarningsPaise: number;
   totalPenaltyDeductionsPaise: number;
+  alreadyDisbursedPaise?: number;
   netSettlementPaise: number;
+  payoutHistory?: Array<{
+    _id: string;
+    payoutReference: string;
+    netPaidPaise: number;
+    paymentMethod: string;
+    utrReference: string;
+    disbursedAt: string;
+    status: string;
+  }>;
   completedTrips: Array<{
     orderId: string;
     orderReference: string;
@@ -215,32 +294,52 @@ export interface SuperAdminSettlementsLedgerResponse {
   summary: {
     grossSalesPaise: number;
     platformCommissionsPaise: number;
+    productCommissionsPaise?: number;
+    deliveryMarginPaise?: number;
+    returnCommissionPaise?: number;
+    quickyGrossRevenuePaise?: number;
     activePenaltiesPaise: number;
     settledPenaltiesPaise: number;
     totalPenaltiesPaise: number;
     pendingRefundsCount: number;
+    pendingRefundsAmountPaise?: number;
     totalRefundsDisbursedPaise: number;
     finalNetPayoutsPaise: number;
   };
   pendingRefundOrders: Array<{
     _id: string;
+    returnId?: string;
+    returnRequestId?: string;
     orderReference: string;
+    customerId?: string;
     customerName: string;
     customerPhoneE164?: string;
+    subtotalPaise?: number;
+    deliveryFeePaise?: number;
     totalPaise: number;
     fulfilmentStatus: string;
     paymentMethod: string;
-    bankAccount?: CustomerBankAccount;
+    paymentStatus?: string;
+    refundCalculation?: ReturnRefundCalculation;
+    bankAccount?: SuperAdminBankAccountDetails;
     returnRequest?: OrderReturnRequest;
     updatedAt?: string;
   }>;
   completedRefundOrders: Array<{
     _id: string;
+    returnId?: string;
+    returnRequestId?: string;
     orderReference: string;
+    customerId?: string;
     customerName: string;
+    customerPhoneE164?: string;
     totalPaise: number;
     fulfilmentStatus: string;
+    paymentMethod?: string;
+    refundCalculation?: ReturnRefundCalculation;
+    bankAccount?: SuperAdminBankAccountDetails;
     refund?: OrderReturnRequest['refund'];
+    returnRequest?: OrderReturnRequest;
     updatedAt?: string;
   }>;
   penaltyLedger: PenaltyLedgerEntry[];
@@ -251,8 +350,11 @@ export interface SuperAdminSettlementsLedgerResponse {
     city: string;
     grossMonthlyPayoutPaise: number;
     platformCommissionPaise: number;
+    returnAdjustmentsPaise?: number;
     penaltyDeductionsPaise: number;
+    alreadyDisbursedPaise?: number;
     netSettlementPaise: number;
+    bankAccount?: SuperAdminBankAccountDetails;
     penalties: PenaltyLedgerEntry[];
   }>;
   deliveryPartnerSettlements: Array<{
@@ -263,8 +365,26 @@ export interface SuperAdminSettlementsLedgerResponse {
     tripsCount: number;
     grossDeliveryEarningsPaise: number;
     penaltyDeductionsPaise: number;
+    alreadyDisbursedPaise?: number;
     netSettlementPaise: number;
+    bankAccount?: SuperAdminBankAccountDetails;
     penalties: PenaltyLedgerEntry[];
+  }>;
+  cityAdminSettlements?: Array<{
+    cityAdminId: string;
+    cityAdminName: string;
+    phoneE164: string;
+    city: string;
+    eligibleDays: number;
+    baseRemunerationPaise: number;
+    ratingStars: number | null;
+    ratingLocked: boolean;
+    incentivePercent: number;
+    incentivePaise: number;
+    totalRemunerationPaise: number;
+    alreadyDisbursedPaise: number;
+    netSettlementPaise: number;
+    bankAccount: SuperAdminBankAccountDetails;
   }>;
 }
 
@@ -285,6 +405,12 @@ export interface User {
   assignedCity?: string;
   serviceableLocalities?: string[];
   status?: 'active' | 'disabled';
+  deliveryPartnerSuspended?: boolean;
+  adminStatusLock?: {
+    state?: 'unavailable' | 'suspended' | 'deactivated';
+    reason?: string;
+    lockedAt?: string;
+  };
   isOnline?: boolean;
   availabilityStatus?: 'available' | 'busy' | 'offline';
   currentLocation?: {
@@ -309,6 +435,37 @@ export interface User {
   shgCode?: string;
   category?: string;
   grossSalesPaise?: number;
+  commissionDeductionsPaise?: number;
+  returnAdjustmentsPaise?: number;
+  penaltyDeductionsPaise?: number;
+  alreadyDisbursedPaise?: number;
+  netLockedPayablePaise?: number;
+  resolvedBankAccount?: SuperAdminBankAccountDetails;
+  remunerationSummary?: {
+    dailyRatePaise: number;
+    eligibleDays: number;
+    baseRemunerationPaise: number;
+    ratingStars: number | null;
+    ratingLocked: boolean;
+    incentivePercent: number;
+    incentivePaise: number;
+    totalRemunerationPaise: number;
+    alreadyDisbursedPaise: number;
+    netLockedPayablePaise: number;
+    cycleStart?: string;
+    cycleEnd?: string;
+  };
+  refundSummary?: {
+    pendingRefundCount: number;
+    pendingRefundPaise: number;
+    completedRefundPaise: number;
+  };
+  earningsSummary?: {
+    tripsCompleted: number;
+    grossEarningsPaise: number;
+    alreadyDisbursedPaise: number;
+    netLockedPayablePaise: number;
+  };
   sellerProfile?: SellerRecord;
   statutoryTax?: SellerStatutoryTaxSummary;
 }
@@ -324,6 +481,9 @@ export interface PartnerProfile {
   availabilityStatus: 'available' | 'busy' | 'offline';
   activeOrderCount: number;
   unremittedCashPaise?: number;
+  grossEarningsPaise?: number;
+  alreadyDisbursedPaise?: number;
+  pendingPayoutPaise?: number;
   remittancePin?: string;
   remittancePinExpiresAt?: string;
   expiresInSeconds?: number;
@@ -364,9 +524,12 @@ export interface PartnerProfile {
 export interface SellerPickupSnapshot {
   sellerId?: string;
   sellerName: string;
+  ownerName?: string;
   phoneE164?: string;
   address: string;
+  locality?: string;
   city?: string;
+  pincode?: string;
   latitude: number;
   longitude: number;
   hasGst?: boolean;
@@ -380,12 +543,24 @@ export interface PickupStop {
   stopIndex: number;
   sellerId?: string;
   sellerName: string;
+  ownerName?: string;
   phoneE164?: string;
   address: string;
+  locality?: string;
   city?: string;
+  pincode?: string;
   latitude: number;
   longitude: number;
-  items?: Array<{ productName: string; quantity: number }>;
+  items?: Array<{
+    itemId?: string;
+    productId?: string;
+    variantId?: string;
+    sku?: string;
+    imageUrl?: string;
+    variantAttributes?: Record<string, string>;
+    productName: string;
+    quantity: number;
+  }>;
   pickedUp?: boolean;
   pickedUpAt?: string;
 }
@@ -431,15 +606,160 @@ export interface AddressSuggestion {
 
 export interface Variant {
   _id: string;
+  colorGroupId?: string | null;
+  colorGroupName?: string | null;
+  optionLabel?: string | null;
+  optionValue?: string | null;
   sku?: string;
   attributes: Record<string, string>;
   stock: number;
+  reservedStock?: number;
   pricePaise?: number;
+  mrpPaise?: number;
+  imageUrls?: string[];
+  isAvailable?: boolean;
+}
+
+export interface VariationAttribute {
+  name: string;
+  values: string[];
+}
+
+export interface ShippingDimensionsCm {
+  length?: number | null;
+  width?: number | null;
+  height?: number | null;
+}
+
+export interface BulkImportIssue {
+  rowNumber: number;
+  productGroupId?: string | null;
+  productName?: string | null;
+  sku?: string | null;
+  severity: 'error' | 'warning' | 'duplicate';
+  field?: string | null;
+  reasonCode?: string | null;
+  message: string;
+  howToFix?: string | null;
+}
+
+export interface BulkProductPreviewResponse {
+  importId: string;
+  importType: 'products';
+  fileName: string;
+  zipFileName?: string | null;
+  totalRows: number;
+  totalProducts: number;
+  totalVariants: number;
+  validRows: number;
+  failedRows: number;
+  warningsCount: number;
+  duplicateCount: number;
+  issues: BulkImportIssue[];
+  groups: Array<{
+    productGroupId: string;
+    name: string;
+    categoryName: string;
+    subcategoryName: string;
+    brand: string;
+    masterSku: string;
+    pricePaise: number;
+    useVariantPricing: boolean;
+    variationAttributes: VariationAttribute[];
+    commonImageCount: number;
+    uniqueImageCount?: number;
+    commonImageUrls: string[];
+    variantCount: number;
+    totalStock: number;
+    canSubmitForReview: boolean;
+    draftReasons?: string[];
+    variants: Array<{
+      rowNumber: number;
+      sku: string;
+      attributes: Record<string, string>;
+      pricePaise: number;
+      mrpPaise?: number;
+      stock: number;
+      isAvailable: boolean;
+      imageCount: number;
+      previewImageUrl: string | null;
+    }>;
+  }>;
+}
+
+export interface BulkInventoryPreviewResponse {
+  importId: string;
+  importType: 'inventory';
+  stockUpdateMode: 'replace' | 'add';
+  fileName: string;
+  totalRows: number;
+  validRows: number;
+  failedRows: number;
+  warningsCount: number;
+  duplicateCount: number;
+  issues: BulkImportIssue[];
+  updates: Array<{
+    rowNumber: number;
+    productId: string;
+    productName: string;
+    variantId?: string;
+    variantLabel?: string;
+    sku: string;
+    currentStock: number;
+    newStock: number;
+    stockDelta: number;
+    currentPricePaise: number;
+    newPricePaise: number;
+    currentMrpPaise?: number;
+    newMrpPaise?: number;
+    priceChanged: boolean;
+    stockChanged: boolean;
+  }>;
+}
+
+export interface BulkImportRecord {
+  _id: string;
+  importType: 'products' | 'inventory';
+  stockUpdateMode?: 'replace' | 'add' | null;
+  publishMode?: 'draft' | 'submit_for_review' | null;
+  fileName: string;
+  zipFileName?: string | null;
+  status: 'previewed' | 'processing' | 'completed' | 'completed_with_errors' | 'failed';
+  totalProducts: number;
+  totalVariants: number;
+  totalRows: number;
+  validRows: number;
+  successfulRows: number;
+  failedRows: number;
+  warningsCount: number;
+  duplicateCount: number;
+  issues: BulkImportIssue[];
+  createdAt: string;
+  completedAt?: string | null;
+}
+
+export interface BulkConfirmResponse {
+  importId: string;
+  importType: 'products' | 'inventory';
+  status: string;
+  stockUpdateMode?: 'replace' | 'add' | null;
+  publishMode?: 'draft' | 'submit_for_review' | null;
+  totalProducts: number;
+  totalVariants: number;
+  successfulRows: number;
+  failedRows: number;
+  warningsCount: number;
+  reportRows: Array<Record<string, unknown>>;
 }
 
 export interface HydratedCartLine {
   productId: string;
   variantId: string | null;
+  colorGroupId?: string | null;
+  colorGroupName?: string | null;
+  optionValue?: string | null;
+  variantSku: string | null;
+  variantAttributes: Record<string, string>;
   sellerId: string | null;
   shopName: string;
   productName: string;
@@ -538,6 +858,12 @@ export interface Product {
   _id: string;
   productId?: string;
   id?: string;
+  productGroupId?: string | null;
+  status?: 'draft' | 'active' | 'inactive' | 'archived';
+  variationAttributes?: VariationAttribute[];
+  useVariantPricing?: boolean;
+  shippingWeightGrams?: number | null;
+  shippingDimensionsCm?: ShippingDimensionsCm | null;
   sellerId?: string | null;
   sellerName?: string | null;
   shopName?: string | null;
@@ -565,8 +891,16 @@ export interface Product {
   isFoodProduct: boolean;
   classificationStatus: 'classified' | 'needs_review';
   classificationNote?: string;
-  approvalStatus: 'pending' | 'approved' | 'rejected';
+  approvalStatus: 'pending' | 'correction_required' | 'approved' | 'rejected';
+  correctionReason?: string | null;
+  cityAdminFlags?: Array<{
+    _id: string;
+    reason: string;
+    status: 'open' | 'resolved';
+    createdAt: string;
+  }>;
   foodComplianceStatus: 'not_required' | 'pending' | 'verified';
+  fssaiNumber?: string | null;
   pricePaise: number;
   basePricePaise?: number;
   platformFeePaise?: number;
@@ -601,6 +935,7 @@ export interface Product {
   variants: Variant[];
   isActive: boolean;
   isArchived: boolean;
+  returnAllowed?: boolean | null;
   updatedAt?: string;
 }
 
@@ -651,7 +986,69 @@ export interface SellerApplication {
   reviewedAt?: string;
 }
 
+export type OrderItemStatus =
+  | 'pending_confirmation'
+  | 'confirmed'
+  | 'rejected'
+  | 'confirmation_timeout'
+  | 'preparing'
+  | 'ready_for_pickup'
+  | 'picked_up'
+  | 'out_for_delivery'
+  | 'delivered'
+  | 'cancelled';
+
+export type SellerItemRejectionReasonCode =
+  | 'out_of_stock'
+  | 'variant_unavailable'
+  | 'quantity_unavailable'
+  | 'damaged_unsellable'
+  | 'expired'
+  | 'listing_or_price_incorrect'
+  | 'discontinued'
+  | 'shop_unable_to_fulfil'
+  | 'other';
+
+export interface OrderItemRejection {
+  reasonCode?: SellerItemRejectionReasonCode;
+  reasonLabel?: string;
+  explanation?: string;
+  rejectedAt?: string;
+  previousStatus?: string;
+  newStatus?: string;
+  timedOut?: boolean;
+}
+
+export interface OrderItemRefund {
+  refundId?: string;
+  amountPaise?: number;
+  status?: 'pending' | 'processing' | 'completed' | 'failed';
+  gateway?: string;
+  reference?: string;
+  reason?: string;
+  initiatedAt?: string;
+  processedAt?: string;
+}
+
+export interface OrderItemRefundRecord {
+  _id?: string;
+  refundKey: string;
+  refundId: string;
+  itemId?: string;
+  productId?: string;
+  sellerId?: string;
+  productName?: string;
+  amountPaise: number;
+  status: 'pending' | 'processing' | 'completed' | 'failed';
+  gateway?: string;
+  reference?: string;
+  reason?: string;
+  initiatedAt: string;
+  processedAt?: string;
+}
+
 export interface OrderItem {
+  _id?: string;
   productId: string;
   sellerId?: string | null;
   sellerName?: string;
@@ -664,6 +1061,21 @@ export interface OrderItem {
   unitPricePaise: number;
   quantity: number;
   lineTotalPaise: number;
+  itemStatus?: OrderItemStatus;
+  confirmedAt?: string;
+  rejection?: OrderItemRejection;
+  refund?: OrderItemRefund;
+  policySnapshot?: {
+    productId?: string;
+    categoryId?: string;
+    subcategoryId?: string;
+    returnAllowed?: boolean;
+    appliedRuleLevel?: string;
+    ruleVersion?: string;
+    returnWindowHours?: number;
+    complaintWindowHours?: number;
+    orderCreatedAt?: string;
+  };
 }
 
 export interface OrderAddressSnapshot {
@@ -697,6 +1109,8 @@ export interface Order {
   customerPhone?: string;
   items: OrderItem[];
   subtotalPaise: number;
+  originalSubtotalPaise?: number;
+  rejectedItemsSubtotalPaise?: number;
   deliveryFeePaise: number;
   deliveryDistanceKm?: number;
   deliveryPartnerPayoutPaise?: number;
@@ -721,6 +1135,9 @@ export interface Order {
     totalRouteDistanceKm: number;
   };
   totalPaise: number;
+  originalTotalPaise?: number;
+  confirmationDeadlineAt?: string;
+  itemRefunds?: OrderItemRefundRecord[];
   paymentMethod: 'upi' | 'cash' | 'card' | 'netbanking' | 'doorstep_upi' | string;
   paymentStatus: 'pending_verification' | 'confirmed' | 'rejected' | 'refunded';
   fulfilmentMethod: 'delivery' | 'pickup';
@@ -731,6 +1148,26 @@ export interface Order {
   address?: OrderAddressSnapshot;
   sellerPickup?: SellerPickupSnapshot;
   pickupStops?: PickupStop[];
+  subOrders?: Array<{
+    _id?: string;
+    sellerId?: string;
+    sellerName: string;
+    ownerName?: string;
+    phoneE164?: string;
+    shopAddress?: string;
+    locality?: string;
+    city?: string;
+    pincode?: string;
+    latitude?: number;
+    longitude?: number;
+    subtotalPaise?: number;
+    itemCount?: number;
+    prepStatus: 'placed' | 'partially_confirmed' | 'confirmed' | 'preparing' | 'ready_for_pickup' | 'picked_up' | 'cancelled' | string;
+    confirmationDeadlineAt?: string;
+    confirmedAt?: string;
+    readyAt?: string;
+    pickedUpAt?: string;
+  }>;
   cityAdminDetails?: {
     id?: string;
     _id?: string;
@@ -787,6 +1224,9 @@ export interface Order {
   };
   preDispatchInspection?: PreDispatchInspection;
   returnRequest?: OrderReturnRequest;
+  returnRequests?: OrderReturnRequest[];
+  activeReturnRequest?: OrderReturnRequest;
+  taskKey?: string;
   paymentEvents?: Array<{
     status: 'confirmed' | 'rejected' | 'pending_verification' | 'refunded';
     note: string;
@@ -809,26 +1249,51 @@ export interface SellerOrder {
   orderReference: string;
   fulfilmentMethod: 'delivery' | 'pickup';
   fulfilmentStatus: string;
+  parentFulfilmentStatus?: string;
   paymentMethod?: string;
   paymentStatus: 'pending_verification' | 'confirmed' | 'rejected' | 'refunded';
   totalPaise?: number;
+  originalSubtotalPaise?: number;
+  rejectedItemsSubtotalPaise?: number;
   deliveryFeePaise?: number;
+  confirmationDeadlineAt?: string;
+  itemSummary?: {
+    totalCount: number;
+    activeCount: number;
+    pendingConfirmationCount: number;
+    confirmedCount: number;
+    rejectedCount: number;
+  };
   customerName?: string;
   customerPhoneE164?: string;
   address?: OrderAddressSnapshot;
-  sellerPickup?: { sellerName?: string; phoneE164?: string; address?: string; city?: string; latitude?: number; longitude?: number; enrolmentId?: string; panNumber?: string };
+  sellerPickup?: { sellerName?: string; ownerName?: string; phoneE164?: string; address?: string; city?: string; latitude?: number; longitude?: number; enrolmentId?: string; panNumber?: string };
   deliveryOtp?: string;
   items: Array<{
+    _id?: string;
+    productId?: string;
+    variantId?: string;
     sku?: string;
+    imageUrl?: string | null;
     productName: string;
     quantity: number;
     unitPricePaise?: number;
     lineTotalPaise: number;
+    commissionCategoryKey?: string;
+    commissionRatePercent?: number;
+    commissionPaise?: number;
     variantAttributes?: Record<string, string>;
+    itemStatus?: OrderItemStatus;
+    confirmedAt?: string;
+    rejection?: OrderItemRejection;
+    refund?: OrderItemRefund;
   }>;
   deliveryPartner?: { name: string; phoneE164?: string; distanceKm?: number; estimatedPickupEtaMinutes?: number; assignedAt?: string };
   preDispatchInspection?: PreDispatchInspection;
   returnRequest?: OrderReturnRequest;
+  returnRequests?: OrderReturnRequest[];
+  rtoSellerReceiptConfirmed?: boolean;
+  rtoSellerRefused?: boolean;
   readyForPickupAt?: string;
   partnerAssignedAt?: string;
   outForPickupAt?: string;
@@ -990,6 +1455,33 @@ export interface Settings {
   lowStockThreshold: number;
 }
 
+export interface CommissionCategoryRate {
+  key: string;
+  label: string;
+  aliases: string[];
+  ratePercent: number;
+}
+
+export interface CommissionRatesResponse {
+  version: number;
+  effectiveFrom: string | null;
+  rates: Record<string, number>;
+  ratesByCategory: Record<string, number>;
+  categories: CommissionCategoryRate[];
+}
+
+export interface AdminCommissionRatesResponse extends CommissionRatesResponse {
+  draftRates: Record<string, number>;
+  nextVersion: number;
+  versions: Array<{
+    version: number;
+    rates: Record<string, number>;
+    effectiveFrom: string;
+    updatedBy: string | null;
+    createdAt: string | null;
+  }>;
+}
+
 export interface ServiceArea extends Partial<Settings> {
   configured: boolean;
   deliveryUnavailableReason?: string;
@@ -1035,6 +1527,18 @@ export interface SuperAdminOrder {
   address?: { city: string };
   sellerPickup?: SellerPickupSnapshot;
   pickupStops?: PickupStop[];
+  subOrders?: Array<{
+    _id?: string;
+    sellerId?: string;
+    sellerName: string;
+    shopAddress?: string;
+    subtotalPaise?: number;
+    itemCount?: number;
+    prepStatus: 'placed' | 'confirmed' | 'preparing' | 'ready_for_pickup' | 'picked_up' | 'cancelled' | string;
+    confirmedAt?: string;
+    readyAt?: string;
+    pickedUpAt?: string;
+  }>;
   sellerDetails?: {
     sellerId?: string;
     sellerName: string;
@@ -1330,6 +1834,18 @@ export interface CityAdminOrder {
   address?: OrderAddressSnapshot;
   sellerPickup?: SellerPickupSnapshot;
   pickupStops?: PickupStop[];
+  subOrders?: Array<{
+    _id?: string;
+    sellerId?: string;
+    sellerName: string;
+    shopAddress?: string;
+    subtotalPaise?: number;
+    itemCount?: number;
+    prepStatus: 'placed' | 'confirmed' | 'preparing' | 'ready_for_pickup' | 'picked_up' | 'cancelled' | string;
+    confirmedAt?: string;
+    readyAt?: string;
+    pickedUpAt?: string;
+  }>;
   deliveryPartner?: {
     userId?: string;
     name: string;
@@ -1521,6 +2037,7 @@ export interface SellerRecord {
 }
 
 export interface SellerOnboardingPayload {
+  commissionPolicyAccepted: true;
   phone?: string;
   taxDetails: {
     hasGst: boolean;
@@ -1743,18 +2260,21 @@ export interface CityAdminSettlementItem {
   city: string;
   ordersHandledCount: number;
   grossCitySalesPaise: number;
+  dailyRatePaise?: number;
+  eligibleDays?: number;
+  baseRemunerationPaise?: number;
+  ratingStars?: number | null;
+  ratingLocked?: boolean;
+  incentivePercent?: number;
+  incentivePaise?: number;
+  totalRemunerationPaise?: number;
+  cycleStart?: string;
+  cycleEnd?: string;
   commissionPaise: number;
   penaltyDeductionsPaise: number;
   alreadyDisbursedPaise: number;
   netLockedPayablePaise: number;
-  bankAccount: {
-    accountHolderName: string;
-    accountNumberMasked: string;
-    ifscCode: string;
-    bankName: string;
-    upiId?: string;
-    isPending?: boolean;
-  };
+  bankAccount: SuperAdminBankAccountDetails;
   recentDisbursements: Array<{
     payoutReference: string;
     netPaidPaise: number;
@@ -1780,6 +2300,8 @@ export interface SellerPayoutSettlementItem {
   unitsSold: number;
   grossSalesPaise: number;
   commissionDeductionsPaise: number;
+  returnAdjustmentsPaise?: number;
+  negativeCarryForwardPaise?: number;
   tcsDeductionPaise?: number;
   tdsDeductionPaise?: number;
   statutoryTax?: SellerStatutoryTaxSummary;
@@ -1787,14 +2309,7 @@ export interface SellerPayoutSettlementItem {
   penaltyDeductionsPaise: number;
   alreadyDisbursedPaise: number;
   netLockedPayablePaise: number;
-  bankAccount: {
-    accountHolderName: string;
-    accountNumberMasked: string;
-    ifscCode: string;
-    bankName: string;
-    upiId?: string;
-    isPending?: boolean;
-  };
+  bankAccount: SuperAdminBankAccountDetails;
   recentDisbursements: Array<{
     payoutReference: string;
     netPaidPaise: number;
@@ -1818,14 +2333,7 @@ export interface PartnerPayoutSettlementItem {
   penaltyDeductionsPaise: number;
   alreadyDisbursedPaise: number;
   netLockedPayablePaise: number;
-  bankAccount: {
-    accountHolderName: string;
-    accountNumberMasked: string;
-    ifscCode: string;
-    bankName: string;
-    upiId?: string;
-    isPending?: boolean;
-  };
+  bankAccount: SuperAdminBankAccountDetails;
   recentDisbursements: Array<{
     payoutReference: string;
     netPaidPaise: number;

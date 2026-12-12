@@ -10,6 +10,8 @@
  * - Strict Product Scope (Packaged non-perishable goods with defined shelf life only)
  */
 
+import { resolveCategoryCommissionRate } from './commissionRates.js';
+
 export type SellerTaxProfile = 'GST_REGISTERED' | 'NON_GST_ENROLMENT';
 
 export const PERMITTED_CATEGORIES = [
@@ -80,6 +82,7 @@ export interface ProductFinancialsInput {
   sellerBasePrice: number; // in Rupees
   printedUnitMrp: number; // in Rupees
   category: string;
+  categoryCommissionRate?: number | undefined;
   productGstRate: number; // 0, 5, 12, 18, 28
   sellerTaxProfile: SellerTaxProfile;
   minOrderQuantity?: number | undefined;
@@ -322,11 +325,10 @@ export function calculateProductFinancials(input: ProductFinancialsInput): Produ
   const sellerPackBaseValue = round2(sellerBasePrice * effectiveMoq);
 
   // 4. Commission Rate by Category
-  const normalizedCat = (input.category || '').trim().toLowerCase();
-  const categoryCommissionRate =
-    CATEGORY_COMMISSION_RATES[normalizedCat] ??
-    Object.entries(CATEGORY_COMMISSION_RATES).find(([key]) => normalizedCat.includes(key))?.[1] ??
-    10; // Default 10% if unknown
+  const categoryCommissionRate = input.categoryCommissionRate ?? resolveCategoryCommissionRate(input.category);
+  if (categoryCommissionRate === undefined) {
+    throw new Error(`No commission rate is configured for category "${input.category}".`);
+  }
 
   // 5. Product GST & Taxable Value Breakdown
   let taxableValue = packSellingPrice;
@@ -359,8 +361,9 @@ export function calculateProductFinancials(input: ProductFinancialsInput): Produ
   }
 
   // 6. Deductions from Seller Pack Payout
-  // a) Category Commission Slab on taxable_value
-  const commissionAmount = round2(taxableValue * (categoryCommissionRate / 100));
+  // GST-registered commission is calculated on taxable value; non-GST sellers use the full pack price.
+  const commissionBaseValue = sellerTaxProfile === 'GST_REGISTERED' ? taxableValue : packSellingPrice;
+  const commissionAmount = round2(commissionBaseValue * (categoryCommissionRate / 100));
 
   // b) 18% GST on Commission (CGST 9% + SGST 9% or IGST 18%)
   const gstOnCommission = round2(commissionAmount * 0.18);

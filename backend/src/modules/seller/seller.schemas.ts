@@ -1,7 +1,9 @@
 import { z } from 'zod';
+import { SELLER_ITEM_REJECTION_REASON_CODES } from '../orders/order.model.js';
 
 export const sellerOnboardingSchema = z.object({
   phone: z.string().trim().optional(),
+  commissionPolicyAccepted: z.literal(true),
   taxDetails: z.object({
     hasGst: z.boolean().default(false),
     gstin: z.string().trim().toUpperCase().optional().or(z.literal('')),
@@ -113,7 +115,22 @@ export const sellerProfileUpdateSchema = z.object({
     weeklyOffDays: z.array(z.string().trim()).optional(),
     isClosedOverride: z.boolean().optional(),
   }).optional(),
-}).strict();
+}).strict().superRefine((data, ctx) => {
+  const fssai = data.supplierDetails?.fssaiNumber?.trim() || '';
+  if (data.supplierDetails?.category === 'FOOD' && !/^\d{14}$/.test(fssai)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['supplierDetails', 'fssaiNumber'],
+      message: 'A valid 14-digit FSSAI license number is mandatory for Food & Grocery sellers.',
+    });
+  } else if (fssai && !/^\d{14}$/.test(fssai)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['supplierDetails', 'fssaiNumber'],
+      message: 'FSSAI license number must be exactly 14 digits.',
+    });
+  }
+});
 
 export const sellerInventoryHistoryQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -122,6 +139,20 @@ export const sellerInventoryHistoryQuerySchema = z.object({
 
 export const sellerOrderParamsSchema = z.object({
   orderId: z.string().regex(/^[a-f\d]{24}$/i, 'Invalid order ID.'),
+}).strict();
+
+export const sellerOrderItemParamsSchema = z.object({
+  orderId: z.string().regex(/^[a-f\d]{24}$/i, 'Invalid order ID.'),
+  itemId: z.string().trim().min(1, 'Invalid order item ID.').max(64),
+}).strict();
+
+export const sellerRejectOrderItemSchema = z.object({
+  reasonCode: z.enum(SELLER_ITEM_REJECTION_REASON_CODES),
+  explanation: z
+    .string()
+    .trim()
+    .min(1, 'Please explain why you cannot fulfil this product.')
+    .max(1000, 'Explanation must be 1000 characters or fewer.'),
 }).strict();
 
 export const sellerOrderStatusUpdateSchema = z.object({

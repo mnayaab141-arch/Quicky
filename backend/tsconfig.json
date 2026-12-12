@@ -14,5 +14,7 @@
     "declaration": true,
     "sourceMap": true
   },
-  "include": ["src/**/*.ts", "tests/**/*.ts"]
+  "include": ["src/**/*.ts", "tests/**/*.ts"],
+  // shortcut: Vitest runs this cross-project test, reinclude it when backend and frontend share a TypeScript root.
+  "exclude": ["tests/productVariantUtils.test.ts"]
 }

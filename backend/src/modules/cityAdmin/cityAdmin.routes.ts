@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { requireAuth } from '../../middleware/requireAuth.js';
 import { requireRole } from '../../middleware/requireRole.js';
-import { createCityAdminSeller, createCityAdminServiceZoneChangeRequest, listCityAdminRemittanceSummary, settleCityAdminCashRemittance, flagCityAdminProduct, getCityAdminDashboard, getCityAdminProfile, getCityAdminServiceZones, listCityAdminOrders, listCityAdminProducts, listCityAdminSellers, reviewCityAdminProduct, updateCityAdminDeliveryPartnerStatus, getCityAdminDailyClosing, submitCityAdminDailyClosing, listCityAdminAuditLogs, getCityAdminRemuneration, listCityAdminNotifications } from './cityAdmin.controller.js';
+import { createCityAdminSeller, createCityAdminServiceZoneChangeRequest, listCityAdminRemittanceSummary, settleCityAdminCashRemittance, flagCityAdminProduct, getCityAdminDashboard, getCityAdminProfile, getCityAdminServiceZones, listCityAdminOrders, listCityAdminProducts, listCityAdminSellers, reviewCityAdminProduct, updateCityAdminProductReturnPolicy, startCityAdminSellerEditSession, endCityAdminSellerEditSession, cityAdminAuthorizedUpdateSellerProduct, updateCityAdminDeliveryPartnerStatus, getCityAdminDailyClosing, submitCityAdminDailyClosing, listCityAdminAuditLogs, getCityAdminRemuneration, listCityAdminNotifications } from './cityAdmin.controller.js';
 import { getCityAdminDeliveryPartnerDetails, listCityAdminDeliveryPartnerApplications, listCityAdminDeliveryPartners, registerCityAdminDeliveryPartner, reviewCityAdminDeliveryPartnerApplication, updateCityAdminDeliveryPartnerDetails } from './deliveryPartnerApplication.controller.js';
 import {
   arbitrateCityAdminReturnDispute,
@@ -46,6 +46,10 @@ cityAdminRoutes.get('/product-changes', listCityAdminProductChanges);
 cityAdminRoutes.get('/seller-activity', listCityAdminSellerActivity);
 cityAdminRoutes.post('/products/:productId/flags', flagCityAdminProduct);
 cityAdminRoutes.patch('/products/:productId/review', reviewCityAdminProduct);
+cityAdminRoutes.post('/products/:productId/return-policy', updateCityAdminProductReturnPolicy);
+cityAdminRoutes.post('/sellers/:sellerId/edit-session', startCityAdminSellerEditSession);
+cityAdminRoutes.post('/sellers/:sellerId/edit-session/end', endCityAdminSellerEditSession);
+cityAdminRoutes.patch('/sellers/:sellerId/products/:productId', cityAdminAuthorizedUpdateSellerProduct);
 cityAdminRoutes.get('/delivery-partners', listCityAdminDeliveryPartners);
 cityAdminRoutes.post('/delivery-partners/register', registerCityAdminDeliveryPartner);
 cityAdminRoutes.get('/delivery-partners/:partnerId/details', getCityAdminDeliveryPartnerDetails);

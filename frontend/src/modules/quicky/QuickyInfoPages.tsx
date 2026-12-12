@@ -175,67 +175,329 @@ export function QuickyPrivacyPage() {
 export function QuickyReturnsPolicyPage() {
   return (
     <InfoPageShell
-      eyebrow="Returns & Refunds · PRD v1.1"
+      eyebrow="Returns & Refunds · PRD v1.5"
       title="Return and Refund Policy"
-      subtitle="Confirmed Quicky rules for 2-day return eligibility, two-stage product authentication, 5-attempt online return limit, and T+2 refund processing."
+      subtitle="Confirmed Quicky rules for the 48-hour return & complaint window, product-level Return ON/OFF, pickup charges, Hub custody, and T+2 refunds."
     >
       <section className="q-card" style={{ padding: '1.35rem', display: 'grid', gap: '0.9rem', fontSize: '0.9rem', color: 'var(--q-text-body)', lineHeight: 1.65 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--q-purple)', fontWeight: 800 }}>
-          <RotateCcw size={17} /> 1. Return Window &amp; Category Eligibility
+          <RotateCcw size={17} /> 1. Fixed 48-Hour Window &amp; Product-Level Return ON/OFF
         </div>
         <div>
-          <strong>Maximum Return Window:</strong> Return requests can be submitted within <strong>2 days after delivery</strong>, subject to product category and return reason.
+          <strong>Return &amp; Refund Only (No Replacement):</strong> Quicky supports Return and Refund only. Product replacement is not available.
+        </div>
+        <div>
+          <strong>Fixed 48-Hour Window:</strong> Every eligible Return Request or Product Complaint must be submitted within <strong>48 hours (2 days)</strong> of actual delivery. Ordinary return requests close automatically after 48 hours.
         </div>
         <ul style={{ margin: 0, paddingLeft: '1.2rem', display: 'grid', gap: '0.4rem' }}>
-          <li><strong>Fashion &amp; Clothing:</strong> Change of mind, size, or fit may be accepted if unused, unwashed, and with original tags and packaging.</li>
-          <li><strong>Innerwear:</strong> Non-returnable under confirmed category rules.</li>
-          <li><strong>Packaged Grocery:</strong> Normally no change-of-mind returns; opened or used items are generally non-returnable. Wrong, damaged, or expired products can be reported.</li>
-          <li><strong>Electronics &amp; Accessories:</strong> Defective, damaged, or wrong products are eligible; change-of-mind depends on product eligibility.</li>
-          <li><strong>Beauty &amp; Personal Care:</strong> Opened, used, or seal-broken products are generally non-returnable. Wrong, damaged, or leaking products can be reported.</li>
+          <li><strong>Return ON (Available):</strong> City Admin approves product-level Return ON/OFF before publication. When Return is ON, you may request an ordinary return or report a product problem within 48 hours.</li>
+          <li><strong>Return OFF (Non-Returnable):</strong> Ordinary change-of-mind returns are disabled, but <strong>Report a Problem</strong> remains available for 48 hours for damaged, defective, wrong, expired, missing quantity, or materially different products.</li>
+          <li><strong>Immutable Order Snapshot:</strong> Each product&apos;s Return ON/OFF status is saved at checkout; later changes apply only to future orders.</li>
         </ul>
-        <div>
-          <strong>Legitimate Issue Protection:</strong> Non-returnable status never prevents you from reporting genuine issues such as a <strong>damaged, wrong, defective, expired, or missing product/quantity</strong>.
-        </div>
       </section>
 
       <section className="q-card" style={{ padding: '1.35rem', display: 'grid', gap: '0.85rem', fontSize: '0.9rem', color: 'var(--q-text-body)', lineHeight: 1.65 }}>
-        <strong style={{ color: 'var(--q-text-heading)', fontSize: '0.96rem' }}>2. Seller-Wise &amp; Full-Quantity Return Rules</strong>
-        <div><strong>Separate by Seller:</strong> Returns cannot be combined across different sellers. Each seller&apos;s product return creates a separate return request with its own Return ID and delivery partner assignment.</div>
-        <div><strong>Full-Quantity Rule:</strong> If you ordered multiple units of the same product from one seller (for example, 5 units), all units of that product must be returned together or none. Partial quantity returns of the same product line are not permitted.</div>
-        <div><strong>Mandatory Refund Details:</strong> Before submitting a return, complete your Full Name, verified Registered Mobile Number, and Bank Account details (holder name, account number, IFSC) or UPI ID in your <Link to="/account" style={{ color: 'var(--q-purple)', fontWeight: 700 }}>Profile</Link>.</div>
+        <strong style={{ color: 'var(--q-text-heading)', fontSize: '0.96rem' }}>2. Separate Return per Product &amp; Full-Quantity Rule</strong>
+        <div><strong>One Request per Distinct Product:</strong> Every distinct product in an order has its own Return Request and pickup assignment, even when bought from the same seller. Returning one product never affects other products or sellers.</div>
+        <div><strong>Full-Quantity Return Only:</strong> Partial quantity return is not allowed. If you ordered 5 units of a product, all 5 units must be returned together.</div>
+        <div><strong>Customer Cancellation of Return Request:</strong> You may cancel a Return Request before a Delivery Partner is assigned.</div>
+        <div><strong>Mandatory Refund Details:</strong> Before continuing a Quicky return/refund request, save your Full Name, Registered Mobile Number, and Bank Account details (holder name, account number, IFSC) or UPI ID in your <Link to="/account" style={{ color: 'var(--q-purple)', fontWeight: 700 }}>Profile</Link>.</div>
       </section>
 
       <section className="q-card" style={{ padding: '1.35rem', display: 'grid', gap: '0.85rem', fontSize: '0.9rem', color: 'var(--q-text-body)', lineHeight: 1.65 }}>
-        <strong style={{ color: 'var(--q-text-heading)', fontSize: '0.96rem' }}>3. Two-Stage Product Authentication &amp; 5-Attempt Limit</strong>
-        <div><strong>Original Seller Evidence:</strong> Before packing, sellers upload clear photographs of the actual product, logo/brand/identifying marks, variant/model/size/colour, and condition. These original dispatch photos are preserved permanently for return comparison.</div>
-        <div><strong>Authentication 1 — City Admin Verification:</strong> When you submit a return request with full product details and clear photographs (actual product, logo/brand/marks, and current condition), City Admin compares your evidence side by side with the seller&apos;s original dispatch photos. If disapproved, City Admin shares the exact reason and correction instructions so you can update and resubmit.</div>
-        <div><strong>Authentication 2 — Delivery Partner Doorstep Verification:</strong> City Admin approval alone does not guarantee collection. At your doorstep, the Delivery Partner physically inspects the product against the original dispatch photos and approved return details (identity, logo/marks, variant/model/size/colour, quantity, condition, packaging/tags/accessories). If a mismatch is found, pickup is refused (<em>Unable to Collect Return</em>) with the specific reason recorded.</div>
-        <div><strong>Maximum 5 Online Return Attempts per Product:</strong> Each product in an order allows up to <strong>5 online return attempts</strong> (counting both City Admin disapprovals and doorstep pickup refusals). After 5 unsuccessful online attempts, online return pickup is disabled for that product and you must visit the original seller&apos;s shop for a manual return.</div>
+        <strong style={{ color: 'var(--q-text-heading)', fontSize: '0.96rem' }}>3. Return Pickup Timing &amp; Hub Operations (9:00 AM – 9:00 PM)</strong>
+        <div><strong>Before 8:00 PM:</strong> Normal same-day pickup attempt is made, subject to Delivery Partner availability.</div>
+        <div><strong>8:00 PM to before 9:00 PM:</strong> Same-day pickup may be attempted by 9:00 PM if an eligible Partner is available; otherwise pickup is scheduled for the next day.</div>
+        <div><strong>At or after 9:00 PM:</strong> Return Request is accepted if eligible, and pickup is scheduled for the next day during Hub hours (9:00 AM – 9:00 PM).</div>
+        <div><strong>Hub Custody &amp; 4-Day Retry Limit:</strong> Uncompleted parcels are handed to Quicky Hub at 9:00 PM with a separate Handshake PIN per parcel and retried for up to 4 days before manual escalation to City Admin &amp; Quicky Support.</div>
       </section>
 
       <section className="q-card" style={{ padding: '1.35rem', display: 'grid', gap: '0.85rem', fontSize: '0.9rem', color: 'var(--q-text-body)', lineHeight: 1.65 }}>
         <strong style={{ color: 'var(--q-text-heading)', fontSize: '0.96rem' }}>4. Return Charges &amp; Refund Calculation</strong>
-        <div><strong>Return Pickup Charges:</strong> ₹10 up to 3 km, plus ₹5 per started additional kilometre beyond 3 km. Quicky charges a ₹5 commission per return request on customer-fault returns.</div>
-        <div><strong>Seller-Fault Returns:</strong> You receive a <strong>100% full eligible product refund</strong> with zero pickup fee deduction. The seller bears the return pickup charge.</div>
-        <div><strong>Customer-Fault Returns:</strong> Your refund is calculated as <em>Eligible Product Refund − Return Pickup Fee − ₹5 Quicky commission</em>.</div>
-        <div><strong>Direct Return to Shop:</strong> No return pickup fee is charged; refund is based on approved return and fault determination.</div>
+        <div><strong>Return Pickup Fee:</strong> ₹10 up to 3 km, plus ₹5 per started kilometre beyond 3 km. Delivery fees from the original completed delivery are non-refundable.</div>
+        <div><strong>Seller-Fault Returns:</strong> Customer receives <strong>100% of the eligible product amount paid</strong>. Seller bears the return pickup fee.</div>
+        <div><strong>Customer-Fault Returns:</strong> Customer refund is <em>Eligible Product Amount Paid − Return Pickup Fee − ₹5 Quicky commission</em>.</div>
+        <div><strong>Direct Physical Shop Returns (Outside Quicky):</strong> Customers may return a product directly at the Seller&apos;s physical shop with the Quicky bill. If accepted, the Seller must refund the <strong>full actual amount paid by the Customer (including Quicky commission)</strong> directly outside Quicky (see Section 6 below).</div>
+        <div><strong>Lost or Damaged Parcel at Hub:</strong> Quicky bears responsibility—paying the Customer for prepaid orders or compensating the Seller for unpaid/COD orders via Quicky Support.</div>
       </section>
 
       <section className="q-card" style={{ padding: '1.35rem', display: 'grid', gap: '0.85rem', fontSize: '0.9rem', color: 'var(--q-text-body)', lineHeight: 1.65 }}>
-        <strong style={{ color: 'var(--q-text-heading)', fontSize: '0.96rem' }}>5. Verification Sequence &amp; T+2 Refund Timeline</strong>
+        <strong style={{ color: 'var(--q-text-heading)', fontSize: '0.96rem' }}>5. Verification Sequence &amp; T+2 Refund Target</strong>
         <ol style={{ margin: 0, paddingLeft: '1.2rem', display: 'grid', gap: '0.35rem' }}>
-          <li>Submit your return request with complete product details and photographs from <Link to="/orders" style={{ color: 'var(--q-purple)', fontWeight: 700 }}>My Orders</Link>.</li>
-          <li><strong>Authentication 1:</strong> City Admin verifies your evidence against the seller&apos;s original dispatch photos, determines responsibility, and approves or disapproves (with correction instructions).</li>
-          <li><strong>Authentication 2:</strong> Upon approval, an assigned Quicky Delivery Partner physically verifies the product at your doorstep before collection (1 additional pickup attempt is allowed if unavailable; otherwise the return is cancelled).</li>
-          <li>The Delivery Partner returns the verified item to the original seller, and the seller confirms <strong>Received</strong>.</li>
-          <li>City Admin completes final verification and approves the refund, and Super Admin executes payout to your saved Bank Account or UPI ID.</li>
+          <li>Submit your Return Request or Report a Problem within 48 hours from <Link to="/orders" style={{ color: 'var(--q-purple)', fontWeight: 700 }}>My Orders</Link>.</li>
+          <li>City Admin reviews evidence and original Seller dispatch photos, determines Seller or Customer fault, and approves or rejects with a recorded reason.</li>
+          <li>Delivery Partner verifies product identity, variant, full quantity, and condition at pickup and returns it to the original Seller.</li>
+          <li>Seller confirms physical receipt (<strong>Received</strong>) in Seller Dashboard.</li>
+          <li>City Admin completes final verification and approves the refund; Super Admin executes the refund to your verified Bank Account or UPI ID (PayU gateway refund fees, when applicable, are borne by Quicky).</li>
         </ol>
-        <div><strong>Refund Target:</strong> <strong>T+2 days</strong> after required verification and approval, subject to bank or payment-gateway processing.</div>
-        <div><strong>Seller Pickup Failure (Unable to Deliver):</strong> If a seller cannot hand over a confirmed product to our delivery partner, that product is marked <em>Unable to Deliver</em>—prepaid orders initiate a full refund automatically, and no payment is collected on COD or Doorstep UPI for the cancelled order.</div>
+        <div><strong>Target Refund Time:</strong> <strong>T+2 days</strong> after final verification and approval, subject to bank or payment gateway processing.</div>
+      </section>
+
+      <section id="direct-shop-return" className="q-card" style={{ padding: '1.35rem', display: 'grid', gap: '0.9rem', fontSize: '0.9rem', color: 'var(--q-text-body)', lineHeight: 1.65 }}>
+        <strong style={{ color: 'var(--q-text-heading)', fontSize: '0.98rem' }}>
+          6. Direct Physical Shop Return &amp; Product-wise Commission Disclosure
+        </strong>
+        <div>
+          When a Customer visits the Seller&apos;s physical shop to return a product purchased through Quicky:
+        </div>
+        <ol style={{ margin: 0, paddingLeft: '1.25rem', display: 'grid', gap: '0.35rem' }}>
+          <li>The Customer presents the product and Quicky order bill/details to the Seller.</li>
+          <li>The Seller physically verifies the product, selected variant, full purchased quantity, and condition.</li>
+          <li>The Seller handles the return directly with the Customer.</li>
+          <li>
+            If the Seller accepts the return, the Seller must refund the <strong>full actual amount paid by the Customer for that product through Quicky</strong>.
+          </li>
+          <li>
+            <strong>Commission Inclusion Rule:</strong> The refund must include the Quicky commission charged on that product. The Seller must <strong>not</strong> calculate the refund using only the net amount received after commission deduction.
+          </li>
+        </ol>
+
+        <div style={{ overflowX: 'auto' }}>
+          <table style={{ width: '100%', maxWidth: '460px', borderCollapse: 'collapse', fontSize: '0.86rem', border: '1px solid var(--q-border)' }}>
+            <thead>
+              <tr style={{ background: 'var(--q-surface-muted)' }}>
+                <th style={{ padding: '0.5rem 0.75rem', textAlign: 'left', color: 'var(--q-text-heading)', borderBottom: '1px solid var(--q-border)' }}>Particular</th>
+                <th style={{ padding: '0.5rem 0.75rem', textAlign: 'right', color: 'var(--q-text-heading)', borderBottom: '1px solid var(--q-border)' }}>Amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td style={{ padding: '0.45rem 0.75rem', borderBottom: '1px solid var(--q-border)' }}>Product amount before Quicky commission</td>
+                <td style={{ padding: '0.45rem 0.75rem', textAlign: 'right', borderBottom: '1px solid var(--q-border)' }}>₹100</td>
+              </tr>
+              <tr>
+                <td style={{ padding: '0.45rem 0.75rem', borderBottom: '1px solid var(--q-border)' }}>Quicky commission charged</td>
+                <td style={{ padding: '0.45rem 0.75rem', textAlign: 'right', borderBottom: '1px solid var(--q-border)' }}>₹12</td>
+              </tr>
+              <tr>
+                <td style={{ padding: '0.45rem 0.75rem', borderBottom: '1px solid var(--q-border)' }}>Actual amount paid by Customer</td>
+                <td style={{ padding: '0.45rem 0.75rem', textAlign: 'right', borderBottom: '1px solid var(--q-border)' }}>₹112</td>
+              </tr>
+              <tr style={{ background: 'var(--q-surface-muted)', fontWeight: 800, color: 'var(--q-text-heading)' }}>
+                <td style={{ padding: '0.5rem 0.75rem' }}>Amount Seller must refund</td>
+                <td style={{ padding: '0.5rem 0.75rem', textAlign: 'right' }}>₹112</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div>
+          <strong>Product-wise Commission Disclosure on Bills:</strong>
+          <ul style={{ margin: '0.35rem 0 0', paddingLeft: '1.2rem', display: 'grid', gap: '0.3rem' }}>
+            <li>
+              <strong>Customer Bill:</strong> Displays product name, selected variant, quantity, product amount before Quicky commission, Quicky commission charged on that product, and final amount paid by the Customer. Commission is shown separately for transparency — it is <strong>already included</strong> in the final amount payable and is <strong>not</strong> collected a second time.
+            </li>
+            <li>
+              <strong>Seller Bill:</strong> Displays product name, selected variant, quantity, product amount before commission, applicable Quicky commission rate, exact Quicky commission amount charged, and net amount payable to the Seller.
+            </li>
+          </ul>
+        </div>
+
+        <div>
+          <strong>Important Separation of Responsibilities:</strong> Quicky displays commission transparently on Customer and Seller bills and deducts commission according to its commission policy. For a Direct Physical Shop Return, the Customer and Seller handle the entire physical return and refund directly outside Quicky — there is <strong>no Quicky app entry, return request, status update, recordkeeping, City Admin intervention, Delivery Partner pickup, Quicky refund execution, or commission reimbursement to the Seller</strong>.
+        </div>
       </section>
 
       <div>
         <Link to="/orders" className="q-btn q-btn-primary">Go to My Orders</Link>
+      </div>
+    </InfoPageShell>
+  );
+}
+
+const SELLER_POLICY_SECTIONS: Array<{ title: string; bullets: string[] }> = [
+  {
+    title: '1. Seller Registration and Account Policy',
+    bullets: [
+      'Sellers can register through self-registration or City Admin onboarding.',
+      'Self-registered Sellers must be approved by City Admin before activation.',
+      'One registered mobile number can have one Seller account/shop.',
+      'A unified Quicky account can have both Customer and Seller roles.',
+      'Sellers must provide accurate personal, shop and business information.',
+      'Sellers cannot directly delete their accounts; they must request City Admin.',
+      'Registered mobile and email changes must follow the approved verification process.',
+    ],
+  },
+  {
+    title: '2. Product Listing Policy',
+    bullets: [
+      'Sellers can add products after completing onboarding.',
+      'Products remain unpublished until City Admin approval.',
+      'Each product requires at least three actual product photos.',
+      'Product descriptions, prices, images and specifications must be accurate.',
+      'Sellers must select the correct category and subcategory.',
+      'Sellers can list products in multiple categories.',
+      'Product variants can have separate designs, colours, sizes, prices and stock.',
+      'Minimum selling subtotal is ₹30 per purchasable item/variant.',
+      'Sellers cannot publish products without a configured category commission rate.',
+      'Important product-detail changes require City Admin approval.',
+    ],
+  },
+  {
+    title: '3. Stock and Availability Policy',
+    bullets: [
+      'Sellers must maintain accurate stock.',
+      'Zero-stock products automatically become Out of Stock.',
+      'Out-of-stock products cannot be purchased.',
+      'Low-stock notifications are provided.',
+      'If an ordered product is unavailable, Seller must reject that individual product with a mandatory reason and explanation.',
+      'Rejecting one product does not cancel the other products.',
+      'If all products in the Parent Order become unavailable, the Parent Order is cancelled.',
+    ],
+  },
+  {
+    title: '4. Order Confirmation and Preparation Policy',
+    bullets: [
+      'Seller must confirm or reject products within 10 minutes.',
+      'Rejection requires a reason and written explanation.',
+      'Unconfirmed products are automatically treated as unavailable after 10 minutes.',
+      'Confirmed products follow the 30-minute preparation workflow: First 10 minutes Confirmation · Next 10 minutes Preparing · Final 10 minutes Ready for Pickup.',
+      'Delivery Partner assignment starts only after Seller confirmation is complete and remaining eligible products are ready.',
+      'Sellers must provide confirmed products to the Delivery Partner.',
+    ],
+  },
+  {
+    title: '5. Seller Rejection and Failure Policy',
+    bullets: [
+      'Sellers must not confirm products they cannot supply.',
+      'Rejection must be recorded at individual product level.',
+      'If a Seller confirms availability and the Delivery Partner reaches the shop but the product is unavailable, the Seller is responsible under Quicky’s failure policy.',
+      'Confirmed penalty: 50% deduction as a penalty in the specified Seller-failure situation.',
+      'Shop rating decreases.',
+      'Delivery Partner still receives the applicable per-order payment.',
+      'Repeated mistakes: warning first, followed by increased penalties.',
+    ],
+  },
+  {
+    title: '6. Shop Operating Policy',
+    bullets: [
+      'Sellers can temporarily close and reopen their shops.',
+      'Closed shops cannot accept new orders.',
+      'Products remain visible with Shop Closed status.',
+      'Already accepted orders continue through the existing workflow.',
+    ],
+  },
+  {
+    title: '7. Pricing and Commission Policy',
+    bullets: [
+      'Super Admin manages category commission rates.',
+      'Seller cannot change commission rates.',
+      'City Admin can view rates but cannot modify them.',
+      'Commission is calculated product-wise using the applicable category commission rate and the product’s discounted selling price.',
+      'Commission rate is snapshotted at order time.',
+      'Both Customer and Seller bills display product-wise commission disclosure: Seller bills clearly show product name & variant, quantity, product amount before commission, applicable Quicky commission rate, exact Quicky commission charged, and net amount payable to the Seller.',
+      'On Customer bills, Quicky commission is displayed separately for transparency and is already included in the final amount paid (never charged a second time).',
+      'Applicable commission GST is calculated according to the existing finance rules.',
+    ],
+  },
+  {
+    title: '8. Returns and Refunds Policy',
+    bullets: [
+      'Ordinary return eligibility is controlled by City Admin through product-level Return ON/OFF.',
+      'Sellers cannot independently change the Return ON/OFF setting.',
+      'Customer has 48 hours from actual delivery to submit an eligible return or product complaint.',
+      'Return OFF does not prevent complaints about wrong, damaged, defective, expired, missing or materially different products.',
+      'City Admin investigates and decides fault.',
+      'Seller must receive and verify an approved return parcel.',
+      'Refund is processed after Seller receipt and City Admin final verification.',
+      'Seller-fault returns are charged to the Seller under the confirmed return policy.',
+      'Customer-fault returns have the confirmed pickup-fee and ₹5 Quicky commission deductions.',
+      'Direct Physical Shop Return (Outside Quicky): When a Customer returns a product directly at the Seller’s physical shop and the Seller accepts it, the Seller must independently refund the full actual amount paid by the Customer for that product through Quicky (including Quicky commission — e.g., ₹100 before commission + ₹12 commission = ₹112 refund), not merely the net amount received after commission. Quicky does not participate in, record, execute, or reimburse Seller commission for Direct Physical Shop Returns.',
+    ],
+  },
+  {
+    title: '9. Food Safety and Compliance Policy',
+    bullets: [
+      'Applicable food products require valid 14-digit FSSAI registration/licence.',
+      'Sellers must submit the required compliance documents.',
+      'City Admin verifies documents and validity.',
+      'Packaged foods such as oats and chocolates are within the initial permitted product direction.',
+      'Prepared ready-to-eat foods such as roti/chapati are excluded from the initial scope.',
+      'Expired food batches cannot be sold.',
+      'Expired FSSAI compliance suspends affected food-product selling.',
+    ],
+  },
+  {
+    title: '10. Seller Settlement Policy',
+    bullets: [
+      'Seller commission and applicable adjustments are calculated at item level.',
+      'Returned or cancelled items reverse applicable commission and commission GST.',
+      'Retained products keep their commission.',
+      'If a Seller has already received payment for a returned item, the net payout becomes a negative adjustment against future settlements.',
+      'Seller settlement timing is T+3; the exact settlement trigger is pending final specification.',
+    ],
+  },
+  {
+    title: '11. Seller Access and Permissions Policy',
+    bullets: [
+      'City Admin may add or edit products only with Seller authorization.',
+      'Temporary Seller-authorized access requires OTP/PIN authorization.',
+      'Access has a defined duration, maximum 24 hours.',
+      'Access expires immediately if City Admin exits the authorized page/session or logs out.',
+      'Fresh authorization is required for another session.',
+    ],
+  },
+];
+
+export function SellerPoliciesContent() {
+  return (
+    <div style={{ display: 'grid', gap: '1rem' }}>
+      {SELLER_POLICY_SECTIONS.map((sec) => (
+        <section
+          key={sec.title}
+          className="q-card"
+          style={{ padding: '1.25rem 1.35rem', display: 'grid', gap: '0.65rem', fontSize: '0.9rem', color: 'var(--q-text-body)', lineHeight: 1.6 }}
+        >
+          <strong style={{ color: 'var(--q-text-heading)', fontSize: '0.98rem' }}>{sec.title}</strong>
+          <ul style={{ margin: 0, paddingLeft: '1.2rem', display: 'grid', gap: '0.35rem' }}>
+            {sec.bullets.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        </section>
+      ))}
+
+      <section className="q-card" style={{ padding: '1.25rem 1.35rem', display: 'grid', gap: '0.6rem', fontSize: '0.88rem', color: 'var(--q-text-body)', lineHeight: 1.6, borderStyle: 'dashed' }}>
+        <strong style={{ color: 'var(--q-text-heading)', fontSize: '0.95rem' }}>
+          Policies Not Yet Finalized in PRD (Pending Finalization)
+        </strong>
+        <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--q-text-muted)' }}>
+          These items are tracked for future specification and should not be treated as confirmed Seller rules yet:
+        </p>
+        <ul style={{ margin: 0, paddingLeft: '1.2rem', display: 'grid', gap: '0.3rem' }}>
+          <li>Seller minimum age.</li>
+          <li>Exact mandatory Seller document checklist.</li>
+          <li>Seller account suspension and appeal procedure.</li>
+          <li>Seller settlement exceptions and exact T+3 trigger.</li>
+          <li>Exact penalty base, maximum penalty and appeal process.</li>
+          <li>Seller grievance escalation timeline.</li>
+          <li>Seller performance thresholds.</li>
+          <li>Seller responsibility for packaging costs and packaging standards.</li>
+        </ul>
+      </section>
+
+      <section className="q-card" style={{ padding: '1.25rem 1.35rem', display: 'grid', gap: '0.5rem', fontSize: '0.88rem', color: 'var(--q-text-body)', lineHeight: 1.6 }}>
+        <strong style={{ color: 'var(--q-text-heading)', fontSize: '0.95rem' }}>Legal Compliance Reference</strong>
+        <p style={{ margin: 0 }}>
+          Quicky&apos;s Seller Agreement and customer-facing policies align with applicable Indian marketplace requirements, including the <strong>Consumer Protection (E-Commerce) Rules</strong> covering accurate product information, seller details, grievance handling, returns, refunds, and defective or misrepresented products (<code>consumeraffairs.gov.in</code>).
+        </p>
+      </section>
+    </div>
+  );
+}
+
+export function QuickySellerPoliciesPage() {
+  return (
+    <InfoPageShell
+      eyebrow="Quicky Seller Policies"
+      title="Quicky — Seller Policies"
+      subtitle="Official marketplace policies governing Seller onboarding, product listings, order fulfilment, food safety (FSSAI), returns, settlements, and authorized City Admin access."
+    >
+      <SellerPoliciesContent />
+
+      <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
+        <Link to="/seller/apply" className="q-btn q-btn-primary">Register as a Seller</Link>
+        <Link to="/seller" className="q-btn q-btn-secondary">Open Seller Portal</Link>
       </div>
     </InfoPageShell>
   );

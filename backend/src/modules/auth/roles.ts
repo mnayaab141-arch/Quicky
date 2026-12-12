@@ -9,3 +9,25 @@ export function isRoleAllowed(role: UserRole | undefined, allowedRoles: readonly
   if (role === 'customer' && allowedRoles.includes('buyer')) return true;
   return false;
 }
+
+export function isDeliveryPartnerSuspended(user: {
+  role?: string | null | undefined;
+  status?: string | null | undefined;
+  adminStatusLock?: { state?: string | null | undefined } | null | undefined;
+} | null | undefined): boolean {
+  if (!user || user.role !== 'delivery_partner') return false;
+  return (
+    user.status === 'disabled' ||
+    user.adminStatusLock?.state === 'suspended' ||
+    user.adminStatusLock?.state === 'deactivated'
+  );
+}
+
+export function canAccountSignIn(user: {
+  role?: string | null | undefined;
+  status?: string | null | undefined;
+  adminStatusLock?: { state?: string | null | undefined } | null | undefined;
+} | null | undefined): boolean {
+  if (!user) return false;
+  return user.status === 'active' || isDeliveryPartnerSuspended(user);
+}

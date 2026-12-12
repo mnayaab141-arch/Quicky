@@ -1,10 +1,15 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Link } from 'react-router-dom';
 import { api } from './api';
+import { SuperAdminCashSettlementsPanel } from './modules/superAdmin/SuperAdminCashSettlementsPanel';
 import type {
   SupportTicketItem,
   CityAdminSettlementItem,
   SellerPayoutSettlementItem,
   PartnerPayoutSettlementItem,
+  SuperAdminBankAccountDetails,
+  SuperAdminOrder,
+  SuperAdminSettlementsLedgerResponse,
 } from './types';
 
 function formatRupees(paise: number): string {
@@ -671,10 +676,17 @@ export const SuperAdminSupportDeskPage: React.FC = () => {
 };
 
 // ----------------------------------------------------------------------
-// 2. Super Admin Assisted Payout Desk (5% City Admin, 90% Seller, ₹29 Rider)
+// 2. Super Admin Assisted Payout Desk (Customer Refunds, City Admins, Sellers, Delivery Partners)
 // ----------------------------------------------------------------------
 
-type BeneficiaryChannel = 'city_admins' | 'sellers' | 'partners' | 'govt_tax_register';
+type BeneficiaryChannel =
+  | 'customer_refunds'
+  | 'sellers'
+  | 'partners'
+  | 'city_admins'
+  | 'cash_deposits'
+  | 'order_payments'
+  | 'govt_tax_register';
 
 interface PayoutBeneficiaryModalData {
   beneficiaryType: 'city_admin' | 'seller' | 'delivery_partner';
@@ -683,24 +695,62 @@ interface PayoutBeneficiaryModalData {
   phone: string;
   city: string;
   netLockedPayablePaise: number;
-  bankAccount: {
-    accountHolderName: string;
-    accountNumberMasked: string;
-    ifscCode: string;
-    bankName: string;
-    upiId?: string;
-  };
+  bankAccount: SuperAdminBankAccountDetails;
 }
 
-export const SuperAdminAssistedPayoutDeskPage: React.FC<{ initialTab?: BeneficiaryChannel }> = ({ initialTab = 'city_admins' }) => {
+export const SuperAdminAssistedPayoutDeskPage: React.FC<{ initialTab?: BeneficiaryChannel }> = ({ initialTab = 'customer_refunds' }) => {
   const [activeTab, setActiveTab] = useState<BeneficiaryChannel>(initialTab);
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
   const [cityAdmins, setCityAdmins] = useState<CityAdminSettlementItem[]>([]);
   const [sellers, setSellers] = useState<SellerPayoutSettlementItem[]>([]);
   const [partners, setPartners] = useState<PartnerPayoutSettlementItem[]>([]);
+  const [refundLedger, setRefundLedger] = useState<SuperAdminSettlementsLedgerResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCity, setSelectedCity] = useState('all');
+
+  // Order Payments tab (lazy-loaded on tab click so initial Finance Hub load stays fast)
+  const [orderPayments, setOrderPayments] = useState<SuperAdminOrder[]>([]);
+  const [orderPaymentsPage, setOrderPaymentsPage] = useState(1);
+  const [orderPaymentsTotalPages, setOrderPaymentsTotalPages] = useState(1);
+  const [orderPaymentStatusFilter, setOrderPaymentStatusFilter] = useState('');
+  const [orderPaymentsLoading, setOrderPaymentsLoading] = useState(false);
+  const [orderPaymentsError, setOrderPaymentsError] = useState('');
+
+  const loadOrderPayments = useCallback(async () => {
+    setOrderPaymentsLoading(true);
+    setOrderPaymentsError('');
+    try {
+      const q = new URLSearchParams({ page: String(orderPaymentsPage), limit: '20' });
+      if (orderPaymentStatusFilter) q.set('paymentStatus', orderPaymentStatusFilter);
+      const res = await api.superAdminOrders(q);
+      setOrderPayments(res.data ?? []);
+      setOrderPaymentsTotalPages(res.pagination?.totalPages ?? 1);
+    } catch (err) {
+      setOrderPaymentsError(err instanceof Error ? err.message : 'Unable to load order payment records.');
+    } finally {
+      setOrderPaymentsLoading(false);
+    }
+  }, [orderPaymentsPage, orderPaymentStatusFilter]);
+
+  useEffect(() => {
+    if (activeTab === 'order_payments') {
+      void loadOrderPayments();
+    }
+  }, [activeTab, loadOrderPayments]);
+
+  // Inline City Admin remuneration editor (PRD ₹100/eligible day + locked 1–5★ rating)
+  const [remunerationEdits, setRemunerationEdits] = useState<Record<string, { eligibleDays: string; ratingStars: string }>>({});
+  const [savingRemunerationId, setSavingRemunerationId] = useState<string | null>(null);
+  const [markingPaidKey, setMarkingPaidKey] = useState<string | null>(null);
+
+  // Inline customer refund disbursement state
+  const [refundUtrByOrder, setRefundUtrByOrder] = useState<Record<string, string>>({});
+  const [refundMethodByOrder, setRefundMethodByOrder] = useState<Record<string, 'upi' | 'bank_transfer' | 'payu'>>({});
+  const [processingRefundId, setProcessingRefundId] = useState<string | null>(null);
 
   // Assisted Payout Drawer / Modal
   const [payoutModalData, setPayoutModalData] = useState<PayoutBeneficiaryModalData | null>(null);
@@ -811,18 +861,157 @@ export const SuperAdminAssistedPayoutDeskPage: React.FC<{ initialTab?: Beneficia
     setLoading(true);
     setError('');
     try {
-      const [adminsRes, sellersRes, partnersRes] = await Promise.all([
+      const [adminsSettled, sellersSettled, partnersSettled, ledgerSettled] = await Promise.allSettled([
         api.superAdminCityAdminSettlements(),
         api.superAdminSellerSettlements(),
         api.superAdminPartnerSettlements(),
+        api.superAdminSettlements(),
       ]);
-      setCityAdmins(adminsRes);
-      setSellers(sellersRes);
-      setPartners(partnersRes);
+
+      const errors: string[] = [];
+      if (adminsSettled.status === 'fulfilled') {
+        const adminsRes = adminsSettled.value;
+        setCityAdmins(adminsRes);
+        setRemunerationEdits((prev) => {
+          const next = { ...prev };
+          for (const a of adminsRes) {
+            if (!next[a.cityAdminId]) {
+              next[a.cityAdminId] = {
+                eligibleDays: String(a.eligibleDays ?? 0),
+                ratingStars: a.ratingStars ? String(a.ratingStars) : '',
+              };
+            }
+          }
+          return next;
+        });
+      } else {
+        errors.push(`City Admins: ${adminsSettled.reason instanceof Error ? adminsSettled.reason.message : 'Failed to load'}`);
+      }
+
+      if (sellersSettled.status === 'fulfilled') {
+        setSellers(sellersSettled.value);
+      } else {
+        errors.push(`Sellers: ${sellersSettled.reason instanceof Error ? sellersSettled.reason.message : 'Failed to load'}`);
+      }
+
+      if (partnersSettled.status === 'fulfilled') {
+        setPartners(partnersSettled.value);
+      } else {
+        errors.push(`Delivery Partners: ${partnersSettled.reason instanceof Error ? partnersSettled.reason.message : 'Failed to load'}`);
+      }
+
+      if (ledgerSettled.status === 'fulfilled') {
+        setRefundLedger(ledgerSettled.value);
+      } else {
+        errors.push(`Customer Refunds: ${ledgerSettled.reason instanceof Error ? ledgerSettled.reason.message : 'Failed to load'}`);
+      }
+
+      if (errors.length === 4) {
+        setError(
+          adminsSettled.status === 'rejected' && adminsSettled.reason instanceof Error
+            ? adminsSettled.reason.message
+            : 'Failed to load settlement ledgers.',
+        );
+      } else if (errors.length > 0) {
+        setError(errors.join(' · '));
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load settlement ledgers.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleSaveCityAdminRemuneration = async (admin: CityAdminSettlementItem, lockRating: boolean) => {
+    const draft = remunerationEdits[admin.cityAdminId];
+    const eligibleDays = Number(draft?.eligibleDays ?? admin.eligibleDays ?? 0);
+    const ratingVal = draft?.ratingStars ? Number(draft.ratingStars) : undefined;
+    if (lockRating && (!ratingVal || ratingVal < 1 || ratingVal > 5)) {
+      alert('Select a 1–5★ rating before finalizing and locking.');
+      return;
+    }
+    setSavingRemunerationId(admin.cityAdminId);
+    try {
+      await api.updateSuperAdminCityAdminRemuneration(admin.cityAdminId, {
+        ...(Number.isFinite(eligibleDays) ? { eligibleDays } : {}),
+        ...(ratingVal && !admin.ratingLocked ? { ratingStars: ratingVal } : {}),
+        ...(lockRating ? { lockRating: true } : {}),
+      });
+      setDisbursementSuccess(
+        `Updated remuneration for ${admin.cityAdminName}${lockRating ? ' (rating finalized & locked)' : ''}.`,
+      );
+      await loadSettlementData();
+      setTimeout(() => setDisbursementSuccess(null), 5000);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Failed to update City Admin remuneration.');
+    } finally {
+      setSavingRemunerationId(null);
+    }
+  };
+
+  const handleQuickRefundDisburse = async (
+    orderId: string,
+    orderReference: string,
+    fallbackMethod: 'upi' | 'bank_transfer' | 'payu',
+    rowKey: string,
+    returnId?: string,
+    returnRequestId?: string,
+  ) => {
+    setProcessingRefundId(rowKey);
+    try {
+      const utr = (refundUtrByOrder[rowKey] || '').trim();
+      const method = refundMethodByOrder[rowKey] || fallbackMethod;
+      await api.processSuperAdminRefund(orderId, {
+        paymentMethod: method,
+        markPaidDirect: true,
+        ...(returnId ? { returnId } : {}),
+        ...(utr.length >= 6 ? { utrReference: utr } : {}),
+      });
+      setDisbursementSuccess(
+        `Customer return refund marked paid for ${returnRequestId ? `${returnRequestId} (` : ''}Order #${orderReference}${returnRequestId ? ')' : ''}! Pending balance is now ₹0.00.`,
+      );
+      setRefundUtrByOrder((prev) => ({ ...prev, [rowKey]: '' }));
+      await loadSettlementData();
+      setTimeout(() => setDisbursementSuccess(null), 6000);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Failed to disburse customer refund.');
+    } finally {
+      setProcessingRefundId(null);
+    }
+  };
+
+  const handleOneTapMarkPaid = async (params: {
+    beneficiaryType: 'city_admin' | 'seller' | 'delivery_partner';
+    beneficiaryId: string;
+    name: string;
+    netLockedPayablePaise: number;
+    upiId?: string;
+  }) => {
+    const key = `${params.beneficiaryType}:${params.beneficiaryId}`;
+    const amtText = formatRupees(params.netLockedPayablePaise);
+    const confirmed = window.confirm(
+      `Confirm you have paid ${amtText} to ${params.name}?\n\nThis will immediately zero out their payable balance to ₹0.00 on BOTH Super Admin and ${params.name}'s portal.`,
+    );
+    if (!confirmed) return;
+
+    setMarkingPaidKey(key);
+    try {
+      const res = await api.recordSuperAdminDisbursement({
+        beneficiaryType: params.beneficiaryType,
+        beneficiaryId: params.beneficiaryId,
+        paymentMethod: params.upiId ? 'upi_intent' : 'bank_transfer',
+        markPaidDirect: true,
+        notes: `Marked Paid directly by Super Admin (${amtText})`,
+      });
+      setDisbursementSuccess(
+        `Paid ${formatRupees(res.netPaidPaise)} to ${params.name} (Ref: ${res.utrReference}). Balance is now ₹0.00 on both Super Admin and ${params.name}'s dashboard.`,
+      );
+      await loadSettlementData();
+      setTimeout(() => setDisbursementSuccess(null), 7000);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Could not mark payout as paid.');
+    } finally {
+      setMarkingPaidKey(null);
     }
   };
 
@@ -866,11 +1055,16 @@ export const SuperAdminAssistedPayoutDeskPage: React.FC<{ initialTab?: Beneficia
     }
   };
 
-  // Grand totals across channels
+  // Grand totals across all 4 channels (Customer Refunds + City Admins + Sellers + Delivery Partners)
+  const pendingRefundOrders = refundLedger?.pendingRefundOrders ?? [];
+  const totalCustomerRefundPending = pendingRefundOrders.reduce(
+    (sum, o) => sum + (o.refundCalculation?.refundAmountPaise ?? o.returnRequest?.eligibleAmountPaise ?? o.totalPaise ?? 0),
+    0,
+  );
   const totalCityAdminPending = cityAdmins.reduce((sum, a) => sum + (a.netLockedPayablePaise || 0), 0);
   const totalSellerPending = sellers.reduce((sum, s) => sum + (s.netLockedPayablePaise || 0), 0);
   const totalPartnerPending = partners.reduce((sum, p) => sum + (p.netLockedPayablePaise || 0), 0);
-  const grandTotalPending = totalCityAdminPending + totalSellerPending + totalPartnerPending;
+  const grandTotalPending = totalCustomerRefundPending + totalCityAdminPending + totalSellerPending + totalPartnerPending;
 
   // Filtered lists
   const filterPredicate = (city: string, name: string, phone: string) => {
@@ -887,110 +1081,128 @@ export const SuperAdminAssistedPayoutDeskPage: React.FC<{ initialTab?: Beneficia
   const filteredPartners = partners.filter((p) => filterPredicate(p.city, p.partnerName, p.phoneE164));
 
   return (
-    <div style={{ padding: '24px', maxWidth: '1280px', margin: '0 auto', fontFamily: 'inherit' }}>
-      {/* Top Banner */}
-      <div
-        style={{
-          background: 'linear-gradient(135deg, #064e3b 0%, #065f46 60%, #047857 100%)',
-          color: '#ffffff',
-          borderRadius: '16px',
-          padding: '28px 32px',
-          marginBottom: '28px',
-          boxShadow: '0 10px 25px -5px rgba(6, 78, 59, 0.25)',
-        }}
-      >
+    <div style={{ padding: '20px clamp(12px, 3vw, 24px)', maxWidth: '1280px', margin: '0 auto', fontFamily: 'inherit' }}>
+      {/* Top Banner — Quicky Brand Royal Plum & Mint */}
+      <div className="sa-payout-banner">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '16px' }}>
           <div>
             <span
               style={{
                 display: 'inline-block',
-                background: 'rgba(255, 255, 255, 0.15)',
-                color: '#a7f3d0',
+                background: 'rgba(111, 220, 226, 0.16)',
+                color: '#8EE3B6',
+                border: '1px solid rgba(142, 227, 182, 0.3)',
                 padding: '4px 12px',
                 borderRadius: '9999px',
-                fontSize: '12px',
-                fontWeight: 600,
+                fontSize: '11.5px',
+                fontWeight: 700,
                 marginBottom: '8px',
-                letterSpacing: '0.05em',
+                letterSpacing: '0.06em',
               }}
             >
-              RAZORPAY INDIVIDUAL · ASSISTED PAYOUT DESK
+              QUICKY UNIFIED FINANCE HUB
             </span>
-            <h1 style={{ fontSize: '26px', fontWeight: 800, margin: '4px 0 8px 0', color: '#ffffff' }}>
-              Financial Settlements & Salary Payouts
+            <h1 style={{ fontSize: 'clamp(20px, 3vw, 26px)', fontWeight: 800, margin: '4px 0 8px 0', color: '#ffffff' }}>
+              Finance, Refunds &amp; Payouts
             </h1>
-            <p style={{ margin: 0, fontSize: '14px', color: '#d1fae5', maxWidth: '780px', lineHeight: 1.5 }}>
-              100% of customer collections arrive into your bank account. Disburse strictly computed and <strong>locked balances</strong> to City Admins (5% fee), Artisan Sellers (90% product earnings), and Delivery Partners (₹29/order) with 1-click UPI, auto-fetched bank details, and dynamic QR codes.
+            <p style={{ margin: 0, fontSize: '13.5px', color: '#E2DCF5', maxWidth: '820px', lineHeight: 1.5 }}>
+              Everything finance-related in one simple place: Customer Refunds, Seller Settlements, Delivery Partner Payouts, City Admin Pay, Cash Deposits, and Order Payments.
             </p>
           </div>
           <button
-            onClick={() => void loadSettlementData()}
+            onClick={() => {
+              void loadSettlementData();
+              if (activeTab === 'order_payments') void loadOrderPayments();
+            }}
             style={{
-              backgroundColor: 'rgba(255, 255, 255, 0.2)',
+              backgroundColor: 'rgba(255, 255, 255, 0.14)',
               color: '#ffffff',
-              border: '1px solid rgba(255, 255, 255, 0.3)',
-              borderRadius: '8px',
+              border: '1px solid rgba(255, 255, 255, 0.28)',
+              borderRadius: '10px',
               padding: '10px 18px',
-              fontWeight: 600,
+              fontWeight: 700,
               fontSize: '13px',
               cursor: 'pointer',
             }}
           >
-            ↻ Refresh Ledgers
+            ↻ Refresh All
           </button>
         </div>
 
-        {/* Global Pending KPI Strip */}
+        {/* Global Pending KPI Strip (Click any tile to jump straight to that tab) */}
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-            gap: '16px',
-            marginTop: '24px',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(195px, 1fr))',
+            gap: '14px',
+            marginTop: '20px',
           }}
         >
-          <div style={{ background: 'rgba(255, 255, 255, 0.1)', padding: '16px', borderRadius: '12px' }}>
-            <span style={{ fontSize: '12px', color: '#cbd5e1' }}>Total Outstanding Payouts</span>
-            <div style={{ fontSize: '28px', fontWeight: 800, color: '#fef08a', marginTop: '4px' }}>
+          <div style={{ background: 'rgba(255, 255, 255, 0.1)', padding: '14px 16px', borderRadius: '12px', border: '1px solid rgba(255,255,255,0.12)' }}>
+            <span style={{ fontSize: '11.5px', color: '#cbd5e1', fontWeight: 600 }}>Total Pending to Pay</span>
+            <div style={{ fontSize: '24px', fontWeight: 800, color: '#fef08a', marginTop: '4px' }}>
               {formatRupees(grandTotalPending)}
             </div>
-            <span style={{ fontSize: '11px', color: '#e2e8f0' }}>Locked non-editable net sum</span>
+            <span style={{ fontSize: '11px', color: '#e2e8f0' }}>All refunds &amp; payouts combined</span>
           </div>
-          <div style={{ background: 'rgba(255, 255, 255, 0.1)', padding: '16px', borderRadius: '12px' }}>
-            <span style={{ fontSize: '12px', color: '#cbd5e1' }}>City Admins (5% Commission)</span>
-            <div style={{ fontSize: '24px', fontWeight: 800, color: '#ffffff', marginTop: '4px' }}>
+          <button
+            type="button"
+            onClick={() => setActiveTab('customer_refunds')}
+            style={{ textAlign: 'left', cursor: 'pointer', background: activeTab === 'customer_refunds' ? 'rgba(239, 68, 68, 0.24)' : 'rgba(255, 255, 255, 0.1)', padding: '14px 16px', borderRadius: '12px', border: activeTab === 'customer_refunds' ? '1px solid rgba(252,165,165,0.65)' : '1px solid rgba(255,255,255,0.12)' }}
+          >
+            <span style={{ fontSize: '11.5px', color: '#cbd5e1', fontWeight: 600 }}>Customer Refunds</span>
+            <div style={{ fontSize: '22px', fontWeight: 800, color: '#fca5a5', marginTop: '4px' }}>
+              {formatRupees(totalCustomerRefundPending)}
+            </div>
+            <span style={{ fontSize: '11px', color: '#fecaca' }}>{pendingRefundOrders.length} pending refund(s)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('sellers')}
+            style={{ textAlign: 'left', cursor: 'pointer', background: activeTab === 'sellers' ? 'rgba(139, 111, 240, 0.3)' : 'rgba(255, 255, 255, 0.1)', padding: '14px 16px', borderRadius: '12px', border: activeTab === 'sellers' ? '1px solid rgba(167,146,232,0.75)' : '1px solid rgba(255,255,255,0.12)' }}
+          >
+            <span style={{ fontSize: '11.5px', color: '#cbd5e1', fontWeight: 600 }}>Sellers Payable</span>
+            <div style={{ fontSize: '22px', fontWeight: 800, color: '#ffffff', marginTop: '4px' }}>
+              {formatRupees(totalSellerPending)}
+            </div>
+            <span style={{ fontSize: '11px', color: '#a7f3d0' }}>{sellers.length} seller account(s)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('partners')}
+            style={{ textAlign: 'left', cursor: 'pointer', background: activeTab === 'partners' ? 'rgba(139, 111, 240, 0.3)' : 'rgba(255, 255, 255, 0.1)', padding: '14px 16px', borderRadius: '12px', border: activeTab === 'partners' ? '1px solid rgba(167,146,232,0.75)' : '1px solid rgba(255,255,255,0.12)' }}
+          >
+            <span style={{ fontSize: '11.5px', color: '#cbd5e1', fontWeight: 600 }}>Delivery Partners</span>
+            <div style={{ fontSize: '22px', fontWeight: 800, color: '#ffffff', marginTop: '4px' }}>
+              {formatRupees(totalPartnerPending)}
+            </div>
+            <span style={{ fontSize: '11px', color: '#a7f3d0' }}>{partners.length} partner(s) · trip payouts</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('city_admins')}
+            style={{ textAlign: 'left', cursor: 'pointer', background: activeTab === 'city_admins' ? 'rgba(139, 111, 240, 0.3)' : 'rgba(255, 255, 255, 0.1)', padding: '14px 16px', borderRadius: '12px', border: activeTab === 'city_admins' ? '1px solid rgba(167,146,232,0.75)' : '1px solid rgba(255,255,255,0.12)' }}
+          >
+            <span style={{ fontSize: '11.5px', color: '#cbd5e1', fontWeight: 600 }}>City Admins</span>
+            <div style={{ fontSize: '22px', fontWeight: 800, color: '#ffffff', marginTop: '4px' }}>
               {formatRupees(totalCityAdminPending)}
             </div>
             <span style={{ fontSize: '11px', color: '#a7f3d0' }}>{cityAdmins.length} active City Admin(s)</span>
-          </div>
-          <div style={{ background: 'rgba(255, 255, 255, 0.1)', padding: '16px', borderRadius: '12px' }}>
-            <span style={{ fontSize: '12px', color: '#cbd5e1' }}>Artisan Sellers (90% Share)</span>
-            <div style={{ fontSize: '24px', fontWeight: 800, color: '#ffffff', marginTop: '4px' }}>
-              {formatRupees(totalSellerPending)}
-            </div>
-            <span style={{ fontSize: '11px', color: '#a7f3d0' }}>Net of 10% retention & penalties</span>
-          </div>
-          <div style={{ background: 'rgba(255, 255, 255, 0.1)', padding: '16px', borderRadius: '12px' }}>
-            <span style={{ fontSize: '12px', color: '#cbd5e1' }}>Delivery Partners (₹29/trip)</span>
-            <div style={{ fontSize: '24px', fontWeight: 800, color: '#ffffff', marginTop: '4px' }}>
-              {formatRupees(totalPartnerPending)}
-            </div>
-            <span style={{ fontSize: '11px', color: '#a7f3d0' }}>100% Guaranteed Trip Payouts</span>
-          </div>
+          </button>
         </div>
       </div>
 
       {disbursementSuccess && (
         <div
           style={{
-            backgroundColor: '#f0fdf4',
-            border: '1px solid #86efac',
-            color: '#166534',
+            backgroundColor: 'var(--sa-green-soft, #f0fdf4)',
+            border: '1px solid var(--sa-green-border, #86efac)',
+            color: 'var(--sa-green-text, #166534)',
             padding: '14px 18px',
-            borderRadius: '10px',
+            borderRadius: '12px',
             marginBottom: '20px',
-            fontSize: '14px',
-            fontWeight: 600,
+            fontSize: '13.5px',
+            fontWeight: 700,
           }}
         >
           ✓ {disbursementSuccess}
@@ -1008,221 +1220,616 @@ export const SuperAdminAssistedPayoutDeskPage: React.FC<{ initialTab?: Beneficia
           marginBottom: '20px',
         }}
       >
-        {/* Beneficiary Switcher */}
-        <div
-          style={{
-            display: 'inline-flex',
-            backgroundColor: '#f1f5f9',
-            padding: '4px',
-            borderRadius: '10px',
-            gap: '4px',
-          }}
-        >
+        {/* Beneficiary Switcher — All Finance Sections Under One Hood */}
+        <div className="sa-tabs-bar">
           <button
-            onClick={() => setActiveTab('city_admins')}
-            style={{
-              padding: '8px 18px',
-              borderRadius: '8px',
-              fontSize: '13px',
-              fontWeight: 700,
-              cursor: 'pointer',
-              border: 'none',
-              backgroundColor: activeTab === 'city_admins' ? '#ffffff' : 'transparent',
-              color: activeTab === 'city_admins' ? '#0f172a' : '#64748b',
-              boxShadow: activeTab === 'city_admins' ? '0 1px 3px rgba(0,0,0,0.1)' : 'none',
-            }}
+            type="button"
+            onClick={() => setActiveTab('customer_refunds')}
+            className={`sa-tab-btn${activeTab === 'customer_refunds' ? ' is-active is-danger' : ''}`}
           >
-            🏛️ City Admins ({cityAdmins.length})
+            💸 Refunds ({pendingRefundOrders.length})
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('sellers')}
-            style={{
-              padding: '8px 18px',
-              borderRadius: '8px',
-              fontSize: '13px',
-              fontWeight: 700,
-              cursor: 'pointer',
-              border: 'none',
-              backgroundColor: activeTab === 'sellers' ? '#ffffff' : 'transparent',
-              color: activeTab === 'sellers' ? '#0f172a' : '#64748b',
-              boxShadow: activeTab === 'sellers' ? '0 1px 3px rgba(0,0,0,0.1)' : 'none',
-            }}
+            className={`sa-tab-btn${activeTab === 'sellers' ? ' is-active' : ''}`}
           >
-            🧵 Artisan Sellers ({sellers.length})
+            🛍️ Sellers ({sellers.length})
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('partners')}
-            style={{
-              padding: '8px 18px',
-              borderRadius: '8px',
-              fontSize: '13px',
-              fontWeight: 700,
-              cursor: 'pointer',
-              border: 'none',
-              backgroundColor: activeTab === 'partners' ? '#ffffff' : 'transparent',
-              color: activeTab === 'partners' ? '#0f172a' : '#64748b',
-              boxShadow: activeTab === 'partners' ? '0 1px 3px rgba(0,0,0,0.1)' : 'none',
-            }}
+            className={`sa-tab-btn${activeTab === 'partners' ? ' is-active' : ''}`}
           >
             🚴 Delivery Partners ({partners.length})
           </button>
           <button
-            onClick={() => setActiveTab('govt_tax_register')}
-            style={{
-              padding: '8px 18px',
-              borderRadius: '8px',
-              fontSize: '13px',
-              fontWeight: 700,
-              cursor: 'pointer',
-              border: 'none',
-              backgroundColor: activeTab === 'govt_tax_register' ? '#4338ca' : 'transparent',
-              color: activeTab === 'govt_tax_register' ? '#ffffff' : '#4338ca',
-              boxShadow: activeTab === 'govt_tax_register' ? '0 1px 3px rgba(67,56,202,0.3)' : 'none',
-            }}
+            type="button"
+            onClick={() => setActiveTab('city_admins')}
+            className={`sa-tab-btn${activeTab === 'city_admins' ? ' is-active' : ''}`}
           >
-            ⚖️ Govt. Tax & Enrolment Register (TCS / TDS)
+            🏛️ City Admins ({cityAdmins.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('cash_deposits')}
+            className={`sa-tab-btn${activeTab === 'cash_deposits' ? ' is-active' : ''}`}
+          >
+            🏦 Cash Deposits
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('order_payments')}
+            className={`sa-tab-btn${activeTab === 'order_payments' ? ' is-active' : ''}`}
+          >
+            📋 Order Payments
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('govt_tax_register')}
+            className={`sa-tab-btn${activeTab === 'govt_tax_register' ? ' is-active' : ''}`}
+          >
+            ⚖️ Tax &amp; Enrolment
           </button>
         </div>
 
-        {/* Search & City Filter */}
-        <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
-          <select
-            value={selectedCity}
-            onChange={(e) => setSelectedCity(e.target.value)}
-            style={{
-              padding: '8px 12px',
-              borderRadius: '8px',
-              border: '1px solid #cbd5e1',
-              fontSize: '13px',
-              fontWeight: 600,
-            }}
-          >
-            <option value="all">All Cities</option>
-            <option value="Damoh">Damoh</option>
-          </select>
-          <input
-            type="text"
-            placeholder="Search name or phone…"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            style={{
-              padding: '8px 12px',
-              borderRadius: '8px',
-              border: '1px solid #cbd5e1',
-              fontSize: '13px',
-              minWidth: '200px',
-            }}
-          />
-        </div>
+        {/* Search & City Filter (for payout tabs) */}
+        {['sellers', 'partners', 'city_admins'].includes(activeTab) && (
+          <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <select
+              value={selectedCity}
+              onChange={(e) => setSelectedCity(e.target.value)}
+              style={{
+                padding: '8px 12px',
+                borderRadius: '8px',
+                fontSize: '13px',
+                fontWeight: 600,
+              }}
+            >
+              <option value="all">All Cities</option>
+              <option value="Damoh">Damoh</option>
+              <option value="Saugor">Saugor</option>
+            </select>
+            <input
+              type="text"
+              placeholder="Search name or phone…"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              style={{
+                padding: '8px 12px',
+                borderRadius: '8px',
+                fontSize: '13px',
+                minWidth: '200px',
+              }}
+            />
+          </div>
+        )}
       </div>
 
       {loading ? (
-        <div style={{ textAlign: 'center', padding: '60px 0', color: '#64748b' }}>
+        <div style={{ textAlign: 'center', padding: '60px 0', color: 'var(--sa-muted, #64748b)' }}>
           <div style={{ fontSize: '24px', marginBottom: '8px' }}>⏳</div>
           <strong>Calculating financial ledgers and bank records…</strong>
         </div>
-      ) : error ? (
-        <div style={{ padding: '24px', backgroundColor: '#fef2f2', border: '1px solid #fecaca', borderRadius: '12px', color: '#991b1b' }}>
-          {error}
-        </div>
       ) : (
         <>
+          {error && (
+            <div
+              style={{
+                padding: '16px 20px',
+                marginBottom: '16px',
+                backgroundColor: 'var(--sa-red-soft, #fef2f2)',
+                border: '1px solid var(--sa-red-border, #fecaca)',
+                borderRadius: '12px',
+                color: 'var(--sa-red-text, #991b1b)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '12px',
+                fontWeight: 600,
+              }}
+            >
+              <span>{error}</span>
+              <button
+                type="button"
+                onClick={() => void loadSettlementData()}
+                className="sa-btn-outline"
+                style={{ padding: '7px 14px', fontSize: '12.5px', fontWeight: 700 }}
+              >
+                ↻ Retry Now
+              </button>
+            </div>
+          )}
+          {/* TAB 0: CUSTOMER RETURN REFUNDS */}
+          {activeTab === 'customer_refunds' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              {pendingRefundOrders.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: '40px', backgroundColor: 'var(--sa-surface, #ffffff)', borderRadius: '12px', border: '1px dashed var(--sa-border-strong, #cbd5e1)', color: 'var(--sa-muted, #64748b)' }}>
+                  ✓ No pending customer return refunds awaiting execution.
+                </div>
+              ) : (
+                pendingRefundOrders.map((order, idx) => {
+                  const rowReturnId = order.returnId || order.returnRequest?._id;
+                  const rowRrCode = order.returnRequestId || order.returnRequest?.returnRequestId;
+                  const rowKey = rowReturnId ? `${order._id}:${rowReturnId}` : `${order._id}:${idx}`;
+                  const calc = order.refundCalculation;
+                  const refundAmt = calc?.refundAmountPaise ?? order.returnRequest?.eligibleAmountPaise ?? order.totalPaise;
+                  const bank = order.bankAccount;
+                  const bankMissing = !bank || bank.isPending;
+                  const accDisplay = bank?.accountNumber || bank?.accountNumberMasked || 'PENDING_REGISTRATION';
+                  const defaultMethod: 'upi' | 'bank_transfer' | 'payu' = bank?.upiId && !bank?.accountNumber ? 'upi' : 'bank_transfer';
+                  const upiString = bank?.upiId
+                    ? `upi://pay?pa=${encodeURIComponent(bank.upiId)}&pn=${encodeURIComponent(bank.accountHolderName || order.customerName)}&am=${(refundAmt / 100).toFixed(2)}&cu=INR&tn=${encodeURIComponent(`Quicky-Refund-${rowRrCode || order.orderReference}`)}`
+                    : '';
+                  return (
+                    <div
+                      key={rowKey}
+                      className="sa-payout-card"
+                      style={{
+                        borderColor: 'var(--sa-red-border, #fca5a5)',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '16px' }}>
+                        <div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '4px' }}>
+                            <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--sa-red-text, #991b1b)', backgroundColor: 'var(--sa-red-soft, #fee2e2)', border: '1px solid var(--sa-red-border, #fecaca)', padding: '2px 8px', borderRadius: '6px' }}>
+                              CUSTOMER RETURN REFUND
+                            </span>
+                            {rowRrCode && (
+                              <code style={{ fontWeight: 800, fontSize: '12.5px', padding: '2px 8px', borderRadius: '6px', backgroundColor: 'var(--sa-plum-soft, #eef2ff)', color: 'var(--sa-plum, #5B3FD9)' }}>
+                                {rowRrCode}
+                              </code>
+                            )}
+                            <code style={{ fontWeight: 800, fontSize: '13px', color: 'var(--sa-text, #0f172a)' }}>Parent #{order.orderReference}</code>
+                            <span style={{ fontSize: '11px', fontWeight: 700, padding: '2px 8px', borderRadius: '6px', backgroundColor: calc?.fault === 'customer' ? 'var(--sa-amber-soft, #fef3c7)' : 'var(--sa-blue-soft, #dbeafe)', color: calc?.fault === 'customer' ? 'var(--sa-amber-text, #92400e)' : 'var(--sa-blue-text, #1e40af)' }}>
+                              {calc?.fault === 'customer' ? 'Customer Fault (Pickup + ₹5 Deducted)' : 'Seller Fault (100% Refund)'}
+                            </span>
+                          </div>
+                          <h3 style={{ fontSize: '18px', fontWeight: 800, color: 'var(--sa-text, #0f172a)', margin: '2px 0 6px 0' }}>
+                            {order.customerName}
+                          </h3>
+                          <div style={{ fontSize: '13px', color: 'var(--sa-muted, #64748b)' }}>
+                            Phone: <strong>{order.customerPhoneE164 || '—'}</strong> · Paid via <strong>{order.paymentMethod.toUpperCase()}</strong>
+                            {order.returnRequest?.productName ? <> · Item: <strong>{order.returnRequest.productName}</strong> (Full Qty {order.returnRequest.quantity ?? 1})</> : null}
+                          </div>
+                        </div>
+
+                        <div style={{ textAlign: 'right' }}>
+                          <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--sa-green-text, #047857)', textTransform: 'uppercase' }}>
+                            🔒 Exact Payable Refund Amount
+                          </span>
+                          <div style={{ fontSize: '24px', fontWeight: 900, color: 'var(--sa-green-text, #065f46)', marginTop: '2px' }}>
+                            {formatRupees(refundAmt)}
+                          </div>
+                          <div style={{ fontSize: '11px', color: 'var(--sa-muted, #64748b)', marginTop: '2px' }}>
+                            Eligible Paid: {formatRupees(calc?.eligibleAmountPaise ?? order.totalPaise)}
+                            {(calc?.deductionAmountPaise ?? 0) > 0
+                              ? ` · Deducted: −${formatRupees(calc?.deductionAmountPaise ?? 0)}`
+                              : ' · ₹0 Deductions'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div
+                        style={{
+                          marginTop: '14px',
+                          padding: '12px 16px',
+                          backgroundColor: 'var(--sa-surface-subtle, #f8fafc)',
+                          borderRadius: '10px',
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: '16px',
+                          fontSize: '12.5px',
+                          color: 'var(--sa-text, #334155)',
+                          border: '1px solid var(--sa-border-strong, #e2e8f0)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '18px', flex: '1 1 320px' }}>
+                          <div><small style={{ display: 'block', color: 'var(--sa-muted, #64748b)' }}>Holder</small><strong>{bank?.accountHolderName || order.customerName}</strong></div>
+                          <div><small style={{ display: 'block', color: 'var(--sa-muted, #64748b)' }}>Bank</small><strong>{bank?.bankName || 'Bank Details Pending'}</strong></div>
+                          <div>
+                            <small style={{ display: 'block', color: 'var(--sa-muted, #64748b)' }}>Account No</small>
+                            <code>{accDisplay}</code>
+                            {bank?.accountNumber && (
+                              <button type="button" onClick={() => copyToClipboard(bank.accountNumber!, `rf-acc-${rowKey}`)} style={{ marginLeft: 6, fontSize: 11, padding: '2px 7px', borderRadius: 5, border: '1px solid var(--sa-border-strong, #cbd5e1)', background: 'var(--sa-surface, #fff)', color: 'var(--sa-text, #0f172a)', cursor: 'pointer' }}>
+                                {copiedField === `rf-acc-${rowKey}` ? '✓' : 'Copy'}
+                              </button>
+                            )}
+                          </div>
+                          <div>
+                            <small style={{ display: 'block', color: 'var(--sa-muted, #64748b)' }}>IFSC</small>
+                            <code>{bank?.ifscCode || 'PENDING'}</code>
+                            {bank?.ifscCode && bank.ifscCode !== 'PENDING' && bank.ifscCode !== 'UPI_ONLY' && (
+                              <button type="button" onClick={() => copyToClipboard(bank.ifscCode, `rf-ifsc-${rowKey}`)} style={{ marginLeft: 6, fontSize: 11, padding: '2px 7px', borderRadius: 5, border: '1px solid var(--sa-border-strong, #cbd5e1)', background: 'var(--sa-surface, #fff)', color: 'var(--sa-text, #0f172a)', cursor: 'pointer' }}>
+                                {copiedField === `rf-ifsc-${rowKey}` ? '✓' : 'Copy'}
+                              </button>
+                            )}
+                          </div>
+                          <div>
+                            <small style={{ display: 'block', color: 'var(--sa-muted, #64748b)' }}>UPI ID</small>
+                            <code style={{ color: bank?.upiId ? 'var(--sa-blue-text, #1d4ed8)' : undefined, fontWeight: 700 }}>{bank?.upiId || '—'}</code>
+                            {bank?.upiId && (
+                              <button type="button" onClick={() => copyToClipboard(bank.upiId!, `rf-upi-${rowKey}`)} style={{ marginLeft: 6, fontSize: 11, padding: '2px 7px', borderRadius: 5, border: '1px solid var(--sa-blue-border, #bfdbfe)', background: 'var(--sa-blue-soft, #eff6ff)', color: 'var(--sa-blue-text, #1d4ed8)', cursor: 'pointer' }}>
+                                {copiedField === `rf-upi-${rowKey}` ? '✓' : 'Copy'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        {upiString && (
+                          <div style={{ textAlign: 'center', flexShrink: 0 }}>
+                            <img
+                              src={`https://api.qrserver.com/v1/create-qr-code/?size=88x88&data=${encodeURIComponent(upiString)}`}
+                              alt="Scan UPI QR to pay customer refund"
+                              style={{ width: 78, height: 78, borderRadius: 8, background: '#ffffff', padding: 4, border: '1px solid var(--sa-border-strong, #cbd5e1)', display: 'block' }}
+                            />
+                            <small style={{ display: 'block', marginTop: 3, fontSize: 10, color: 'var(--sa-muted, #64748b)', fontWeight: 700 }}>
+                              Scan UPI
+                            </small>
+                          </div>
+                        )}
+                      </div>
+
+                      <div style={{ marginTop: '12px', display: 'flex', flexWrap: 'wrap', gap: '10px', justifyContent: 'flex-end', alignItems: 'center' }}>
+                        <select
+                          value={refundMethodByOrder[rowKey] || defaultMethod}
+                          onChange={(e) => setRefundMethodByOrder((p) => ({ ...p, [rowKey]: e.target.value as 'upi' | 'bank_transfer' | 'payu' }))}
+                          style={{ padding: '8px 10px', borderRadius: '8px', border: '1px solid var(--sa-border-strong, #cbd5e1)', background: 'var(--sa-input-bg, #ffffff)', color: 'var(--sa-text, #0f172a)', fontSize: '12.5px', fontWeight: 600 }}
+                        >
+                          <option value="bank_transfer">Bank Transfer (IMPS/NEFT)</option>
+                          <option value="upi">UPI Transfer</option>
+                          <option value="payu">PayU Gateway Refund</option>
+                        </select>
+                        <input
+                          type="text"
+                          placeholder="Enter Bank UTR / UPI Ref (optional)"
+                          value={refundUtrByOrder[rowKey] || ''}
+                          onChange={(e) => setRefundUtrByOrder((p) => ({ ...p, [rowKey]: e.target.value.trim() }))}
+                          style={{ padding: '8px 10px', borderRadius: '8px', border: '1px solid var(--sa-border-strong, #cbd5e1)', background: 'var(--sa-input-bg, #ffffff)', color: 'var(--sa-text, #0f172a)', fontSize: '12.5px', fontFamily: 'monospace', minWidth: '250px' }}
+                        />
+                        <button
+                          type="button"
+                          disabled={processingRefundId === rowKey}
+                          onClick={() => void handleQuickRefundDisburse(order._id, order.orderReference, defaultMethod, rowKey, rowReturnId, rowRrCode)}
+                          className="sa-btn-mark-paid"
+                        >
+                          {processingRefundId === rowKey
+                            ? 'Marking Paid…'
+                            : `✓ Mark Refund Paid (${formatRupees(refundAmt)})${bankMissing ? ' · Direct' : ''}`}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+              {(refundLedger?.completedRefundOrders?.length ?? 0) > 0 && (
+                <div className="sa-payout-card" style={{ marginTop: 4 }}>
+                  <h4 style={{ margin: '0 0 12px', fontSize: 15, fontWeight: 800, color: 'var(--sa-text, #0f172a)' }}>
+                    ✓ Completed Customer Refunds ({refundLedger!.completedRefundOrders.length})
+                  </h4>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {refundLedger!.completedRefundOrders.slice(0, 12).map((r, rIdx) => (
+                      <div
+                        key={`${r._id}:${r.returnId || rIdx}`}
+                        style={{
+                          padding: '10px 14px',
+                          borderRadius: 10,
+                          background: 'var(--sa-green-soft, #ecfdf5)',
+                          border: '1px solid var(--sa-green-border, #a7f3d0)',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          flexWrap: 'wrap',
+                          gap: 8,
+                          fontSize: 12.5,
+                        }}
+                      >
+                        <div>
+                          {r.returnRequestId && <strong style={{ fontFamily: 'monospace', color: 'var(--sa-green-text, #15803d)' }}>{r.returnRequestId} · </strong>}
+                          <strong style={{ fontFamily: 'monospace', color: 'var(--sa-text, #0f172a)' }}>#{r.orderReference}</strong> · {r.customerName}
+                          {r.returnRequest?.productName && <> · {r.returnRequest.productName} (×{r.returnRequest.quantity ?? 1})</>}
+                          {r.refund?.bankName && <> · {r.refund.bankName} ({r.refund.upiId || r.refund.bankAccountNumberMasked})</>}
+                          {r.refund?.deductionNote && <div style={{ fontSize: 11.5, color: 'var(--sa-green-text, #15803d)', marginTop: 2 }}>{r.refund.deductionNote}</div>}
+                        </div>
+                        <div style={{ textAlign: 'right' }}>
+                          <strong style={{ color: 'var(--sa-green-text, #15803d)', fontSize: 13.5 }}>
+                            {formatRupees(r.refund?.refundAmountPaise ?? r.refundCalculation?.refundAmountPaise ?? r.totalPaise)}
+                          </strong>
+                          {r.refund?.transactionReference && (
+                            <div style={{ fontSize: 11, fontFamily: 'monospace', color: 'var(--sa-muted, #64748b)' }}>
+                              Ref: {r.refund.transactionReference}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB: CITY ADMIN CASH DEPOSITS (Embedded under One Finance Hub) */}
+          {activeTab === 'cash_deposits' && <SuperAdminCashSettlementsPanel />}
+
+          {/* TAB: ORDER PAYMENTS & RECONCILIATION (Embedded under One Finance Hub) */}
+          {activeTab === 'order_payments' && (
+            <section className="super-admin-panel super-admin-order-directory">
+              <div className="super-admin-panel-heading" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+                <div>
+                  <h2>Order Payments &amp; Reconciliation</h2>
+                  <p>Payment method, verification status, and order state across all orders.</p>
+                </div>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <select
+                    aria-label="Filter by payment status"
+                    value={orderPaymentStatusFilter}
+                    onChange={(event) => { setOrderPaymentsPage(1); setOrderPaymentStatusFilter(event.target.value); }}
+                    style={{ padding: '8px 12px', borderRadius: 8, fontSize: 13 }}
+                  >
+                    <option value="">All payment states</option>
+                    <option value="confirmed">Confirmed</option>
+                    <option value="pending_verification">Pending Verification</option>
+                    <option value="refunded">Refunded</option>
+                    <option value="rejected">Rejected</option>
+                  </select>
+                  <button type="button" className="sa-btn-outline" onClick={() => void loadOrderPayments()}>
+                    ↻ Refresh
+                  </button>
+                </div>
+              </div>
+              {orderPaymentsError && (
+                <div className="super-admin-error" role="alert">
+                  {orderPaymentsError}
+                  <button type="button" onClick={() => void loadOrderPayments()}>Retry</button>
+                </div>
+              )}
+              {orderPaymentsLoading ? (
+                <div style={{ padding: 36, textAlign: 'center', color: 'var(--sa-muted, #64748b)' }}>
+                  Loading order payments…
+                </div>
+              ) : orderPayments.length > 0 ? (
+                <div className="super-admin-table-wrap">
+                  <table className="super-admin-table">
+                    <thead>
+                      <tr>
+                        <th>Order</th>
+                        <th>Customer</th>
+                        <th>Method</th>
+                        <th>Amount</th>
+                        <th>Payment Status</th>
+                        <th>Order Status</th>
+                        <th>City</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {orderPayments.map((order) => (
+                        <tr key={order._id}>
+                          <td><Link to={`/super-admin/orders/${order._id}`}><code>{order.orderReference}</code></Link></td>
+                          <td>{order.customerId ? <Link to={`/super-admin/customers/${order.customerId}`}>{order.customerName}</Link> : order.customerName}</td>
+                          <td><strong>{order.paymentMethod.toUpperCase()}</strong></td>
+                          <td><strong>{formatRupees(order.totalPaise)}</strong></td>
+                          <td><span className={`status-badge status-${order.paymentStatus}`}>{order.paymentStatus.replaceAll('_', ' ')}</span></td>
+                          <td><span className={`status-badge status-${order.fulfilmentStatus}`}>{order.fulfilmentStatus.replaceAll('_', ' ')}</span></td>
+                          <td>{order.address?.city ? <Link to={`/super-admin/cities/${encodeURIComponent(order.address.city)}`}>{order.address.city}</Link> : 'Pickup'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="super-admin-empty">No order payment records match this filter.</div>
+              )}
+              {orderPaymentsTotalPages > 1 && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 18px', borderTop: '1px solid var(--sa-border)' }}>
+                  <button
+                    type="button"
+                    className="sa-btn-outline"
+                    disabled={orderPaymentsPage <= 1}
+                    onClick={() => setOrderPaymentsPage((p) => Math.max(1, p - 1))}
+                  >
+                    ← Previous
+                  </button>
+                  <span style={{ fontSize: 12.5, color: 'var(--sa-muted)' }}>
+                    Page {orderPaymentsPage} of {orderPaymentsTotalPages}
+                  </span>
+                  <button
+                    type="button"
+                    className="sa-btn-outline"
+                    disabled={orderPaymentsPage >= orderPaymentsTotalPages}
+                    onClick={() => setOrderPaymentsPage((p) => Math.min(orderPaymentsTotalPages, p + 1))}
+                  >
+                    Next →
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
+
           {/* TAB 1: CITY ADMINS */}
           {activeTab === 'city_admins' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
               {filteredAdmins.length === 0 ? (
-                <div style={{ textAlign: 'center', padding: '40px', backgroundColor: '#ffffff', borderRadius: '12px', border: '1px dashed #cbd5e1', color: '#64748b' }}>
+                <div style={{ textAlign: 'center', padding: '40px', backgroundColor: 'var(--sa-surface, #ffffff)', borderRadius: '12px', border: '1px dashed var(--sa-border-strong, #cbd5e1)', color: 'var(--sa-muted, #64748b)' }}>
                   No City Admins found matching criteria.
                 </div>
               ) : (
                 filteredAdmins.map((admin) => (
-                  <div
-                    key={admin.cityAdminId}
-                    style={{
-                      backgroundColor: '#ffffff',
-                      borderRadius: '14px',
-                      border: '1px solid #e2e8f0',
-                      padding: '20px 24px',
-                      boxShadow: '0 2px 6px -2px rgba(0, 0, 0, 0.05)',
-                    }}
-                  >
+                  <div key={admin.cityAdminId} className="sa-payout-card">
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '16px' }}>
                       <div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-                          <span style={{ fontSize: '12px', fontWeight: 700, color: '#4338ca', backgroundColor: '#eef2ff', padding: '2px 8px', borderRadius: '6px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px', flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--sa-plum, #5B3FD9)', backgroundColor: 'var(--sa-plum-soft, #eef2ff)', padding: '2px 8px', borderRadius: '6px' }}>
                             CITY ADMINISTRATOR
                           </span>
-                          <span style={{ fontSize: '13px', fontWeight: 700, color: '#0f172a' }}>
+                          <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--sa-text, #0f172a)' }}>
                             📍 {admin.city} City Hub
                           </span>
                         </div>
-                        <h3 style={{ fontSize: '18px', fontWeight: 800, color: '#0f172a', margin: '2px 0 6px 0' }}>
+                        <h3 style={{ fontSize: '18px', fontWeight: 800, color: 'var(--sa-text, #0f172a)', margin: '2px 0 6px 0' }}>
                           {admin.cityAdminName}
                         </h3>
-                        <div style={{ fontSize: '13px', color: '#64748b' }}>
+                        <div style={{ fontSize: '13px', color: 'var(--sa-muted, #64748b)' }}>
                           Phone: <strong>{admin.phoneE164}</strong> {admin.email && `· Email: ${admin.email}`} · Completed Orders: <strong>{admin.ordersHandledCount}</strong>
                         </div>
                       </div>
 
                       {/* Locked Payout Card */}
                       <div style={{ textAlign: 'right' }}>
-                        <span style={{ fontSize: '11px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>
-                          🔒 Net Locked Payable (5% Commission)
+                        <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--sa-muted, #64748b)', textTransform: 'uppercase' }}>
+                          🔒 Pending Payable (₹100/day + {admin.incentivePercent ?? 0}% Bonus)
                         </span>
-                        <div style={{ fontSize: '24px', fontWeight: 800, color: admin.netLockedPayablePaise > 0 ? '#047857' : '#64748b', marginTop: '2px' }}>
+                        <div style={{ fontSize: '24px', fontWeight: 800, color: admin.netLockedPayablePaise > 0 ? 'var(--sa-green-text, #047857)' : 'var(--sa-muted, #64748b)', marginTop: '2px' }}>
                           {formatRupees(admin.netLockedPayablePaise)}
                         </div>
-                        <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
-                          Gross Sales: {formatRupees(admin.grossCitySalesPaise)} · Already Disbursed: {formatRupees(admin.alreadyDisbursedPaise)}
+                        <div style={{ fontSize: '11.5px', color: 'var(--sa-muted, #64748b)', marginTop: '2px' }}>
+                          {admin.eligibleDays ?? 0}d × ₹100 = {formatRupees(admin.baseRemunerationPaise ?? 0)} · Bonus: +{formatRupees(admin.incentivePaise ?? 0)} · Paid: {formatRupees(admin.alreadyDisbursedPaise)}
                         </div>
-                        <button
-                          disabled={admin.netLockedPayablePaise <= 0}
-                          onClick={() => {
-                            setPayoutModalData({
+                        <div className="sa-action-row">
+                          <button
+                            type="button"
+                            className="sa-btn-mark-paid"
+                            disabled={admin.netLockedPayablePaise <= 0 || markingPaidKey === `city_admin:${admin.cityAdminId}`}
+                            onClick={() => void handleOneTapMarkPaid({
                               beneficiaryType: 'city_admin',
                               beneficiaryId: admin.cityAdminId,
                               name: admin.cityAdminName,
-                              phone: admin.phoneE164,
-                              city: admin.city,
                               netLockedPayablePaise: admin.netLockedPayablePaise,
-                              bankAccount: admin.bankAccount,
-                            });
-                          }}
-                          style={{
-                            marginTop: '10px',
-                            backgroundColor: admin.netLockedPayablePaise > 0 ? '#059669' : '#cbd5e1',
-                            color: '#ffffff',
-                            border: 'none',
-                            borderRadius: '8px',
-                            padding: '9px 18px',
-                            fontSize: '13px',
-                            fontWeight: 700,
-                            cursor: admin.netLockedPayablePaise > 0 ? 'pointer' : 'not-allowed',
-                          }}
-                        >
-                          {admin.netLockedPayablePaise > 0 ? 'Proceed to Disburse ➔' : '✓ All Settled'}
-                        </button>
+                              upiId: admin.bankAccount.upiId,
+                            })}
+                          >
+                            {markingPaidKey === `city_admin:${admin.cityAdminId}`
+                              ? 'Updating…'
+                              : admin.netLockedPayablePaise > 0
+                                ? `✓ Mark Paid (${formatRupees(admin.netLockedPayablePaise)})`
+                                : '✓ All Settled (₹0)'}
+                          </button>
+                          {admin.netLockedPayablePaise > 0 && (
+                            <button
+                              type="button"
+                              className="sa-btn-outline"
+                              onClick={() => {
+                                setPayoutModalData({
+                                  beneficiaryType: 'city_admin',
+                                  beneficiaryId: admin.cityAdminId,
+                                  name: admin.cityAdminName,
+                                  phone: admin.phoneE164,
+                                  city: admin.city,
+                                  netLockedPayablePaise: admin.netLockedPayablePaise,
+                                  bankAccount: admin.bankAccount,
+                                });
+                              }}
+                            >
+                              Pay via QR / UTR
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
 
-                    {/* Linked Bank Snapshot */}
+                    {/* PRD City Admin Eligible Days & Performance Rating Controls (1–5★, Locked on Finalization) */}
                     <div
                       style={{
-                        marginTop: '16px',
+                        marginTop: '14px',
                         padding: '12px 16px',
-                        backgroundColor: '#f8fafc',
+                        backgroundColor: 'var(--sa-plum-soft, #eef2ff)',
                         borderRadius: '10px',
+                        border: '1px solid var(--sa-border-strong, #c7d2fe)',
                         display: 'flex',
                         flexWrap: 'wrap',
-                        gap: '20px',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '12px',
                         fontSize: '12px',
-                        color: '#475569',
-                        border: '1px solid #f1f5f9',
                       }}
                     >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 700, color: 'var(--sa-text, #312e81)' }}>
+                          Eligible Days:
+                          <input
+                            type="number"
+                            min={0}
+                            max={31}
+                            value={remunerationEdits[admin.cityAdminId]?.eligibleDays ?? String(admin.eligibleDays ?? 0)}
+                            onChange={(e) =>
+                              setRemunerationEdits((prev) => ({
+                                ...prev,
+                                [admin.cityAdminId]: {
+                                  eligibleDays: e.target.value,
+                                  ratingStars: prev[admin.cityAdminId]?.ratingStars ?? (admin.ratingStars ? String(admin.ratingStars) : ''),
+                                },
+                              }))
+                            }
+                            style={{ width: '62px', padding: '4px 6px', borderRadius: '6px', fontWeight: 700 }}
+                          />
+                        </label>
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 700, color: 'var(--sa-text, #312e81)' }}>
+                          Rating:
+                          <select
+                            disabled={Boolean(admin.ratingLocked)}
+                            value={remunerationEdits[admin.cityAdminId]?.ratingStars ?? (admin.ratingStars ? String(admin.ratingStars) : '')}
+                            onChange={(e) =>
+                              setRemunerationEdits((prev) => ({
+                                ...prev,
+                                [admin.cityAdminId]: {
+                                  eligibleDays: prev[admin.cityAdminId]?.eligibleDays ?? String(admin.eligibleDays ?? 0),
+                                  ratingStars: e.target.value,
+                                },
+                              }))
+                            }
+                            style={{ padding: '4px 8px', borderRadius: '6px', fontWeight: 700 }}
+                          >
+                            <option value="">Pending</option>
+                            <option value="1">1★ (0%)</option>
+                            <option value="2">2★ (0%)</option>
+                            <option value="3">3★ (+2%)</option>
+                            <option value="4">4★ (+4%)</option>
+                            <option value="5">5★ (+5%)</option>
+                          </select>
+                        </label>
+                        {admin.ratingLocked && (
+                          <span style={{ padding: '2px 8px', borderRadius: '999px', backgroundColor: 'var(--sa-green-soft, #dcfce7)', color: 'var(--sa-green-text, #166534)', fontWeight: 800, fontSize: '11px' }}>
+                            🔒 Rating Finalized &amp; Locked ({admin.ratingStars}★)
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          disabled={savingRemunerationId === admin.cityAdminId}
+                          onClick={() => void handleSaveCityAdminRemuneration(admin, false)}
+                          className="sa-btn-outline"
+                          style={{ padding: '6px 12px', fontSize: '12px' }}
+                        >
+                          Save Days / Draft
+                        </button>
+                        {!admin.ratingLocked && (
+                          <button
+                            type="button"
+                            disabled={savingRemunerationId === admin.cityAdminId}
+                            onClick={() => void handleSaveCityAdminRemuneration(admin, true)}
+                            className="super-admin-primary-button"
+                            style={{ padding: '6px 12px', fontSize: '12px' }}
+                          >
+                            Finalize &amp; Lock Rating
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Linked Bank Snapshot (Full Account Details for Super Admin Transfer) */}
+                    <div className="sa-bank-strip">
                       <div><strong>Bank:</strong> {admin.bankAccount.bankName}</div>
-                      <div><strong>Account:</strong> {admin.bankAccount.accountNumberMasked}</div>
-                      <div><strong>IFSC:</strong> {admin.bankAccount.ifscCode}</div>
+                      <div>
+                        <strong>Account:</strong> <code>{admin.bankAccount.accountNumber || admin.bankAccount.accountNumberMasked}</code>
+                        {admin.bankAccount.accountNumber && (
+                          <button type="button" onClick={() => copyToClipboard(admin.bankAccount.accountNumber!, `ca-acc-${admin.cityAdminId}`)} className="sa-btn-outline" style={{ marginLeft: 6, fontSize: 10.5, padding: '2px 7px' }}>
+                            {copiedField === `ca-acc-${admin.cityAdminId}` ? '✓' : 'Copy'}
+                          </button>
+                        )}
+                      </div>
+                      <div><strong>IFSC:</strong> <code>{admin.bankAccount.ifscCode}</code></div>
                       <div><strong>UPI ID:</strong> {admin.bankAccount.upiId || '—'}</div>
                       <div><strong>Holder:</strong> {admin.bankAccount.accountHolderName}</div>
                     </div>
@@ -1236,7 +1843,7 @@ export const SuperAdminAssistedPayoutDeskPage: React.FC<{ initialTab?: Beneficia
           {activeTab === 'sellers' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
               {filteredSellers.length === 0 ? (
-                <div style={{ textAlign: 'center', padding: '40px', backgroundColor: '#ffffff', borderRadius: '12px', border: '1px dashed #cbd5e1', color: '#64748b' }}>
+                <div style={{ textAlign: 'center', padding: '40px', backgroundColor: 'var(--sa-surface, #ffffff)', borderRadius: '12px', border: '1px dashed var(--sa-border-strong, #cbd5e1)', color: 'var(--sa-muted, #64748b)' }}>
                   No Artisan Sellers found matching criteria.
                 </div>
               ) : (
@@ -1253,21 +1860,12 @@ export const SuperAdminAssistedPayoutDeskPage: React.FC<{ initialTab?: Beneficia
                   const tdsPaise = seller.tdsDeductionPaise ?? st?.tds194OPaise ?? 0;
 
                   return (
-                    <div
-                      key={seller.sellerId}
-                      style={{
-                        backgroundColor: '#ffffff',
-                        borderRadius: '14px',
-                        border: '1px solid #e2e8f0',
-                        padding: '20px 24px',
-                        boxShadow: '0 2px 6px -2px rgba(0, 0, 0, 0.05)',
-                      }}
-                    >
+                    <div key={seller.sellerId} className="sa-payout-card">
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '16px' }}>
                         <div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px', flexWrap: 'wrap' }}>
-                            <span style={{ fontSize: '12px', fontWeight: 700, color: '#b45309', backgroundColor: '#fef3c7', padding: '2px 8px', borderRadius: '6px' }}>
-                              ARTISAN / SHG SELLER
+                            <span style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--sa-amber-text, #b45309)', backgroundColor: 'var(--sa-amber-soft, #fef3c7)', padding: '2px 8px', borderRadius: '6px' }}>
+                              QUICKY SELLER
                             </span>
                             <span
                               style={{
@@ -1275,65 +1873,79 @@ export const SuperAdminAssistedPayoutDeskPage: React.FC<{ initialTab?: Beneficia
                                 fontWeight: 800,
                                 padding: '2px 8px',
                                 borderRadius: '6px',
-                                backgroundColor: isGst ? '#dbeafe' : '#dcfce7',
-                                color: isGst ? '#1e40af' : '#166534',
+                                backgroundColor: isGst ? 'var(--sa-blue-soft, #dbeafe)' : 'var(--sa-green-soft, #dcfce7)',
+                                color: isGst ? 'var(--sa-blue-text, #1e40af)' : 'var(--sa-green-text, #166534)',
                               }}
                             >
                               {isGst ? `GSTIN: ${taxIdValue}` : `Enrolment ID: ${taxIdValue}`}
                             </span>
-                            <span style={{ fontSize: '11px', fontWeight: 700, fontFamily: 'monospace', backgroundColor: '#f1f5f9', color: '#334155', padding: '2px 8px', borderRadius: '6px' }}>
+                            <span style={{ fontSize: '11px', fontWeight: 700, fontFamily: 'monospace', backgroundColor: 'var(--sa-surface-subtle, #f1f5f9)', color: 'var(--sa-text-soft, #334155)', padding: '2px 8px', borderRadius: '6px' }}>
                               PAN: {panVal}
                             </span>
-                            <span style={{ fontSize: '13px', fontWeight: 700, color: '#0f172a' }}>
+                            <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--sa-text, #0f172a)' }}>
                               📍 {seller.city}
                             </span>
                           </div>
-                          <h3 style={{ fontSize: '18px', fontWeight: 800, color: '#0f172a', margin: '2px 0 6px 0' }}>
+                          <h3 style={{ fontSize: '18px', fontWeight: 800, color: 'var(--sa-text, #0f172a)', margin: '2px 0 6px 0' }}>
                             {seller.sellerName}
                           </h3>
-                          <div style={{ fontSize: '13px', color: '#64748b' }}>
-                            Lead: <strong>{seller.representative}</strong> · Phone: <strong>{seller.phoneE164}</strong> · Handcrafted Units Sold: <strong>{seller.unitsSold}</strong>
+                          <div style={{ fontSize: '13px', color: 'var(--sa-muted, #64748b)' }}>
+                            Owner: <strong>{seller.representative}</strong> · Phone: <strong>{seller.phoneE164}</strong> · Units Sold: <strong>{seller.unitsSold}</strong>
                           </div>
                         </div>
 
                         {/* Locked Payout Card */}
                         <div style={{ textAlign: 'right' }}>
-                          <span style={{ fontSize: '11px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>
-                            🔒 Net Locked Payable (After Commission, TCS & TDS)
+                          <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--sa-muted, #64748b)', textTransform: 'uppercase' }}>
+                            🔒 Pending Payable (After Commission, TCS &amp; TDS)
                           </span>
-                          <div style={{ fontSize: '24px', fontWeight: 800, color: seller.netLockedPayablePaise > 0 ? '#047857' : '#64748b', marginTop: '2px' }}>
+                          <div style={{ fontSize: '24px', fontWeight: 800, color: seller.netLockedPayablePaise > 0 ? 'var(--sa-green-text, #047857)' : 'var(--sa-muted, #64748b)', marginTop: '2px' }}>
                             {formatRupees(seller.netLockedPayablePaise)}
                           </div>
-                          <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
-                            Gross: {formatRupees(seller.grossSalesPaise)} · 10% Comm: −{formatRupees(seller.commissionDeductionsPaise)} · TCS: −{formatRupees(tcsPaise)} · TDS: −{formatRupees(tdsPaise)} · Penalties: −{formatRupees(seller.penaltyDeductionsPaise)}
+                          <div style={{ fontSize: '11.5px', color: 'var(--sa-muted, #64748b)', marginTop: '2px' }}>
+                            Gross: {formatRupees(seller.grossSalesPaise)} · Comm: −{formatRupees(seller.commissionDeductionsPaise)}
+                            {(seller.returnAdjustmentsPaise ?? 0) > 0 ? ` · Returns: −${formatRupees(seller.returnAdjustmentsPaise ?? 0)}` : ''} · TCS: −{formatRupees(tcsPaise)} · TDS: −{formatRupees(tdsPaise)} · Paid: {formatRupees(seller.alreadyDisbursedPaise)}
+                            {(seller.negativeCarryForwardPaise ?? 0) > 0 ? ` · Debit: −${formatRupees(seller.negativeCarryForwardPaise ?? 0)}` : ''}
                           </div>
-                          <button
-                            disabled={seller.netLockedPayablePaise <= 0}
-                            onClick={() => {
-                              setPayoutModalData({
+                          <div className="sa-action-row">
+                            <button
+                              type="button"
+                              className="sa-btn-mark-paid"
+                              disabled={seller.netLockedPayablePaise <= 0 || markingPaidKey === `seller:${seller.sellerId}`}
+                              onClick={() => void handleOneTapMarkPaid({
                                 beneficiaryType: 'seller',
                                 beneficiaryId: seller.sellerId,
                                 name: seller.sellerName,
-                                phone: seller.phoneE164,
-                                city: seller.city,
                                 netLockedPayablePaise: seller.netLockedPayablePaise,
-                                bankAccount: seller.bankAccount,
-                              });
-                            }}
-                            style={{
-                              marginTop: '10px',
-                              backgroundColor: seller.netLockedPayablePaise > 0 ? '#059669' : '#cbd5e1',
-                              color: '#ffffff',
-                              border: 'none',
-                              borderRadius: '8px',
-                              padding: '9px 18px',
-                              fontSize: '13px',
-                              fontWeight: 700,
-                              cursor: seller.netLockedPayablePaise > 0 ? 'pointer' : 'not-allowed',
-                            }}
-                          >
-                            {seller.netLockedPayablePaise > 0 ? 'Proceed to Disburse ➔' : '✓ All Settled'}
-                          </button>
+                                upiId: seller.bankAccount.upiId,
+                              })}
+                            >
+                              {markingPaidKey === `seller:${seller.sellerId}`
+                                ? 'Updating…'
+                                : seller.netLockedPayablePaise > 0
+                                  ? `✓ Mark Paid (${formatRupees(seller.netLockedPayablePaise)})`
+                                  : '✓ All Settled (₹0)'}
+                            </button>
+                            {seller.netLockedPayablePaise > 0 && (
+                              <button
+                                type="button"
+                                className="sa-btn-outline"
+                                onClick={() => {
+                                  setPayoutModalData({
+                                    beneficiaryType: 'seller',
+                                    beneficiaryId: seller.sellerId,
+                                    name: seller.sellerName,
+                                    phone: seller.phoneE164,
+                                    city: seller.city,
+                                    netLockedPayablePaise: seller.netLockedPayablePaise,
+                                    bankAccount: seller.bankAccount,
+                                  });
+                                }}
+                              >
+                                Pay via QR / UTR
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
 
@@ -1386,23 +1998,17 @@ export const SuperAdminAssistedPayoutDeskPage: React.FC<{ initialTab?: Beneficia
                       </div>
 
                       {/* Linked Bank Snapshot */}
-                      <div
-                        style={{
-                          marginTop: '12px',
-                          padding: '12px 16px',
-                          backgroundColor: '#f8fafc',
-                          borderRadius: '10px',
-                          display: 'flex',
-                          flexWrap: 'wrap',
-                          gap: '20px',
-                          fontSize: '12px',
-                          color: '#475569',
-                          border: '1px solid #f1f5f9',
-                        }}
-                      >
+                      <div className="sa-bank-strip">
                         <div><strong>Bank:</strong> {seller.bankAccount.bankName}</div>
-                        <div><strong>Account:</strong> {seller.bankAccount.accountNumberMasked}</div>
-                        <div><strong>IFSC:</strong> {seller.bankAccount.ifscCode}</div>
+                        <div>
+                          <strong>Account:</strong> <code>{seller.bankAccount.accountNumber || seller.bankAccount.accountNumberMasked}</code>
+                          {seller.bankAccount.accountNumber && (
+                            <button type="button" onClick={() => copyToClipboard(seller.bankAccount.accountNumber!, `sl-acc-${seller.sellerId}`)} className="sa-btn-outline" style={{ marginLeft: 6, fontSize: 10.5, padding: '2px 7px' }}>
+                              {copiedField === `sl-acc-${seller.sellerId}` ? '✓' : 'Copy'}
+                            </button>
+                          )}
+                        </div>
+                        <div><strong>IFSC:</strong> <code>{seller.bankAccount.ifscCode}</code></div>
                         <div><strong>UPI ID:</strong> {seller.bankAccount.upiId || '—'}</div>
                         <div><strong>Holder:</strong> {seller.bankAccount.accountHolderName}</div>
                         <div><strong>{taxIdLabel}:</strong> {taxIdValue}</div>
@@ -1418,98 +2024,95 @@ export const SuperAdminAssistedPayoutDeskPage: React.FC<{ initialTab?: Beneficia
           {activeTab === 'partners' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
               {filteredPartners.length === 0 ? (
-                <div style={{ textAlign: 'center', padding: '40px', backgroundColor: '#ffffff', borderRadius: '12px', border: '1px dashed #cbd5e1', color: '#64748b' }}>
+                <div style={{ textAlign: 'center', padding: '40px', backgroundColor: 'var(--sa-surface, #ffffff)', borderRadius: '12px', border: '1px dashed var(--sa-border-strong, #cbd5e1)', color: 'var(--sa-muted, #64748b)' }}>
                   No Delivery Partners found matching criteria.
                 </div>
               ) : (
                 filteredPartners.map((partner) => (
-                  <div
-                    key={partner.partnerId}
-                    style={{
-                      backgroundColor: '#ffffff',
-                      borderRadius: '14px',
-                      border: '1px solid #e2e8f0',
-                      padding: '20px 24px',
-                      boxShadow: '0 2px 6px -2px rgba(0, 0, 0, 0.05)',
-                    }}
-                  >
+                  <div key={partner.partnerId} className="sa-payout-card">
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '16px' }}>
                       <div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-                          <span style={{ fontSize: '12px', fontWeight: 700, color: '#0369a1', backgroundColor: '#e0f2fe', padding: '2px 8px', borderRadius: '6px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px', flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--sa-blue-text, #0369a1)', backgroundColor: 'var(--sa-blue-soft, #e0f2fe)', padding: '2px 8px', borderRadius: '6px' }}>
                             DELIVERY PARTNER
                           </span>
-                          <span style={{ fontSize: '13px', fontWeight: 700, color: '#0f172a' }}>
+                          <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--sa-text, #0f172a)' }}>
                             📍 {partner.city} City Fleet
                           </span>
                         </div>
-                        <h3 style={{ fontSize: '18px', fontWeight: 800, color: '#0f172a', margin: '2px 0 6px 0' }}>
+                        <h3 style={{ fontSize: '18px', fontWeight: 800, color: 'var(--sa-text, #0f172a)', margin: '2px 0 6px 0' }}>
                           {partner.partnerName}
                         </h3>
-                        <div style={{ fontSize: '13px', color: '#64748b' }}>
-                          Phone: <strong>{partner.phoneE164}</strong> · Completed Deliveries: <strong>{partner.tripsCompleted}</strong> (at ₹29.00/trip)
+                        <div style={{ fontSize: '13px', color: 'var(--sa-muted, #64748b)' }}>
+                          Phone: <strong>{partner.phoneE164}</strong> · Completed Deliveries: <strong>{partner.tripsCompleted}</strong> (₹15 up to 3 km + ₹5/started km)
                         </div>
                       </div>
 
                       {/* Locked Payout Card */}
                       <div style={{ textAlign: 'right' }}>
-                        <span style={{ fontSize: '11px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>
-                          🔒 Net Locked Payable (₹29 × Trips)
+                        <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--sa-muted, #64748b)', textTransform: 'uppercase' }}>
+                          🔒 Pending Payable (Distance Payouts)
                         </span>
-                        <div style={{ fontSize: '24px', fontWeight: 800, color: partner.netLockedPayablePaise > 0 ? '#047857' : '#64748b', marginTop: '2px' }}>
+                        <div style={{ fontSize: '24px', fontWeight: 800, color: partner.netLockedPayablePaise > 0 ? 'var(--sa-green-text, #047857)' : 'var(--sa-muted, #64748b)', marginTop: '2px' }}>
                           {formatRupees(partner.netLockedPayablePaise)}
                         </div>
-                        <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
-                          Gross Trips: {formatRupees(partner.grossEarningsPaise)} · Disbursed: {formatRupees(partner.alreadyDisbursedPaise)}
+                        <div style={{ fontSize: '11.5px', color: 'var(--sa-muted, #64748b)', marginTop: '2px' }}>
+                          Gross Trips: {formatRupees(partner.grossEarningsPaise)} · Paid: {formatRupees(partner.alreadyDisbursedPaise)}
                         </div>
-                        <button
-                          disabled={partner.netLockedPayablePaise <= 0}
-                          onClick={() => {
-                            setPayoutModalData({
+                        <div className="sa-action-row">
+                          <button
+                            type="button"
+                            className="sa-btn-mark-paid"
+                            disabled={partner.netLockedPayablePaise <= 0 || markingPaidKey === `delivery_partner:${partner.partnerId}`}
+                            onClick={() => void handleOneTapMarkPaid({
                               beneficiaryType: 'delivery_partner',
                               beneficiaryId: partner.partnerId,
                               name: partner.partnerName,
-                              phone: partner.phoneE164,
-                              city: partner.city,
                               netLockedPayablePaise: partner.netLockedPayablePaise,
-                              bankAccount: partner.bankAccount,
-                            });
-                          }}
-                          style={{
-                            marginTop: '10px',
-                            backgroundColor: partner.netLockedPayablePaise > 0 ? '#059669' : '#cbd5e1',
-                            color: '#ffffff',
-                            border: 'none',
-                            borderRadius: '8px',
-                            padding: '9px 18px',
-                            fontSize: '13px',
-                            fontWeight: 700,
-                            cursor: partner.netLockedPayablePaise > 0 ? 'pointer' : 'not-allowed',
-                          }}
-                        >
-                          {partner.netLockedPayablePaise > 0 ? 'Proceed to Disburse ➔' : '✓ All Settled'}
-                        </button>
+                              upiId: partner.bankAccount.upiId,
+                            })}
+                          >
+                            {markingPaidKey === `delivery_partner:${partner.partnerId}`
+                              ? 'Updating…'
+                              : partner.netLockedPayablePaise > 0
+                                ? `✓ Mark Paid (${formatRupees(partner.netLockedPayablePaise)})`
+                                : '✓ All Settled (₹0)'}
+                          </button>
+                          {partner.netLockedPayablePaise > 0 && (
+                            <button
+                              type="button"
+                              className="sa-btn-outline"
+                              onClick={() => {
+                                setPayoutModalData({
+                                  beneficiaryType: 'delivery_partner',
+                                  beneficiaryId: partner.partnerId,
+                                  name: partner.partnerName,
+                                  phone: partner.phoneE164,
+                                  city: partner.city,
+                                  netLockedPayablePaise: partner.netLockedPayablePaise,
+                                  bankAccount: partner.bankAccount,
+                                });
+                              }}
+                            >
+                              Pay via QR / UTR
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
 
                     {/* Linked Bank Snapshot */}
-                    <div
-                      style={{
-                        marginTop: '16px',
-                        padding: '12px 16px',
-                        backgroundColor: '#f8fafc',
-                        borderRadius: '10px',
-                        display: 'flex',
-                        flexWrap: 'wrap',
-                        gap: '20px',
-                        fontSize: '12px',
-                        color: '#475569',
-                        border: '1px solid #f1f5f9',
-                      }}
-                    >
+                    <div className="sa-bank-strip">
                       <div><strong>Bank:</strong> {partner.bankAccount.bankName}</div>
-                      <div><strong>Account:</strong> {partner.bankAccount.accountNumberMasked}</div>
-                      <div><strong>IFSC:</strong> {partner.bankAccount.ifscCode}</div>
+                      <div>
+                        <strong>Account:</strong> <code>{partner.bankAccount.accountNumber || partner.bankAccount.accountNumberMasked}</code>
+                        {partner.bankAccount.accountNumber && (
+                          <button type="button" onClick={() => copyToClipboard(partner.bankAccount.accountNumber!, `dp-acc-${partner.partnerId}`)} style={{ marginLeft: 6, fontSize: 10.5, padding: '2px 6px', borderRadius: 4, border: '1px solid #cbd5e1', background: '#fff', cursor: 'pointer' }}>
+                            {copiedField === `dp-acc-${partner.partnerId}` ? '✓' : 'Copy'}
+                          </button>
+                        )}
+                      </div>
+                      <div><strong>IFSC:</strong> <code>{partner.bankAccount.ifscCode}</code></div>
                       <div><strong>UPI ID:</strong> {partner.bankAccount.upiId || '—'}</div>
                       <div><strong>Holder:</strong> {partner.bankAccount.accountHolderName}</div>
                     </div>
@@ -1921,11 +2524,11 @@ export const SuperAdminAssistedPayoutDeskPage: React.FC<{ initialTab?: Beneficia
                 <div style={{ background: '#ffffff', padding: '10px 14px', borderRadius: '8px', border: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <div>
                     <span style={{ fontSize: '11px', color: '#64748b', display: 'block' }}>Account Number</span>
-                    <strong style={{ fontSize: '13px', color: '#0f172a' }}>{payoutModalData.bankAccount.accountNumberMasked}</strong>
+                    <strong style={{ fontSize: '13px', color: '#0f172a', fontFamily: 'monospace' }}>{payoutModalData.bankAccount.accountNumber || payoutModalData.bankAccount.accountNumberMasked}</strong>
                   </div>
                   <button
                     type="button"
-                    onClick={() => copyToClipboard(payoutModalData.bankAccount.accountNumberMasked, 'acct')}
+                    onClick={() => copyToClipboard(payoutModalData.bankAccount.accountNumber || payoutModalData.bankAccount.accountNumberMasked, 'acct')}
                     style={{ background: '#f1f5f9', border: 'none', padding: '4px 8px', borderRadius: '6px', fontSize: '11px', cursor: 'pointer', fontWeight: 600 }}
                   >
                     {copiedField === 'acct' ? '✓' : 'Copy'}
@@ -2386,7 +2989,7 @@ export const CityAdminRaiseTicketModal: React.FC<{ isOpen: boolean; onClose: () 
               </div>
 
               <div>
-                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '6px' }}>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: 'var(--ca-text-soft, #334155)', marginBottom: '6px' }}>
                   Urgency / Priority *
                 </label>
                 <select
@@ -2396,7 +2999,9 @@ export const CityAdminRaiseTicketModal: React.FC<{ isOpen: boolean; onClose: () 
                     width: '100%',
                     padding: '10px 12px',
                     borderRadius: '8px',
-                    border: '1px solid #cbd5e1',
+                    border: '1px solid var(--ca-border-strong, #cbd5e1)',
+                    background: 'var(--ca-input-bg, #fff)',
+                    color: 'var(--ca-text, #0f172a)',
                     fontSize: '13px',
                     fontWeight: 600,
                   }}
@@ -2410,7 +3015,7 @@ export const CityAdminRaiseTicketModal: React.FC<{ isOpen: boolean; onClose: () 
             </div>
 
             <div style={{ marginBottom: '14px' }}>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '6px' }}>
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: 'var(--ca-text-soft, #334155)', marginBottom: '6px' }}>
                 Subject / Brief Title *
               </label>
               <input
@@ -2423,14 +3028,16 @@ export const CityAdminRaiseTicketModal: React.FC<{ isOpen: boolean; onClose: () 
                   width: '100%',
                   padding: '10px 12px',
                   borderRadius: '8px',
-                  border: '1px solid #cbd5e1',
+                  border: '1px solid var(--ca-border-strong, #cbd5e1)',
+                  background: 'var(--ca-input-bg, #fff)',
+                  color: 'var(--ca-text, #0f172a)',
                   fontSize: '13px',
                 }}
               />
             </div>
 
             <div style={{ marginBottom: '14px' }}>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '6px' }}>
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: 'var(--ca-text-soft, #334155)', marginBottom: '6px' }}>
                 Detailed Description & Context *
               </label>
               <textarea
@@ -2443,7 +3050,9 @@ export const CityAdminRaiseTicketModal: React.FC<{ isOpen: boolean; onClose: () 
                   width: '100%',
                   padding: '12px',
                   borderRadius: '8px',
-                  border: '1px solid #cbd5e1',
+                  border: '1px solid var(--ca-border-strong, #cbd5e1)',
+                  background: 'var(--ca-input-bg, #fff)',
+                  color: 'var(--ca-text, #0f172a)',
                   fontSize: '13px',
                   lineHeight: 1.5,
                   fontFamily: 'inherit',
@@ -2453,26 +3062,28 @@ export const CityAdminRaiseTicketModal: React.FC<{ isOpen: boolean; onClose: () 
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '12px', marginBottom: '20px' }}>
               <div>
-                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '6px' }}>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: 'var(--ca-text-soft, #334155)', marginBottom: '6px' }}>
                   Related Order Ref
                 </label>
                 <input
                   type="text"
                   value={relatedOrderReference}
                   onChange={(e) => setRelatedOrderReference(e.target.value)}
-                  placeholder="e.g. ES-202611..."
+                  placeholder="e.g. QKY-202612..."
                   style={{
                     width: '100%',
                     padding: '10px 12px',
                     borderRadius: '8px',
-                    border: '1px solid #cbd5e1',
+                    border: '1px solid var(--ca-border-strong, #cbd5e1)',
+                    background: 'var(--ca-input-bg, #fff)',
+                    color: 'var(--ca-text, #0f172a)',
                     fontSize: '13px',
                   }}
                 />
               </div>
 
               <div>
-                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '6px' }}>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: 'var(--ca-text-soft, #334155)', marginBottom: '6px' }}>
                   Involved Party Role
                 </label>
                 <select
@@ -2482,7 +3093,9 @@ export const CityAdminRaiseTicketModal: React.FC<{ isOpen: boolean; onClose: () 
                     width: '100%',
                     padding: '10px 12px',
                     borderRadius: '8px',
-                    border: '1px solid #cbd5e1',
+                    border: '1px solid var(--ca-border-strong, #cbd5e1)',
+                    background: 'var(--ca-input-bg, #fff)',
+                    color: 'var(--ca-text, #0f172a)',
                     fontSize: '13px',
                   }}
                 >
@@ -2493,7 +3106,7 @@ export const CityAdminRaiseTicketModal: React.FC<{ isOpen: boolean; onClose: () 
               </div>
 
               <div>
-                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', marginBottom: '6px' }}>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: 'var(--ca-text-soft, #334155)', marginBottom: '6px' }}>
                   Party Name / Phone
                 </label>
                 <input
@@ -2508,7 +3121,9 @@ export const CityAdminRaiseTicketModal: React.FC<{ isOpen: boolean; onClose: () 
                     width: '100%',
                     padding: '10px 12px',
                     borderRadius: '8px',
-                    border: '1px solid #cbd5e1',
+                    border: '1px solid var(--ca-border-strong, #cbd5e1)',
+                    background: 'var(--ca-input-bg, #fff)',
+                    color: 'var(--ca-text, #0f172a)',
                     fontSize: '13px',
                   }}
                 />

@@ -5,6 +5,10 @@ import type {
   RiderRequestedAction,
   AddressSuggestion,
   AuditLogEntry,
+  BulkConfirmResponse,
+  BulkImportRecord,
+  BulkInventoryPreviewResponse,
+  BulkProductPreviewResponse,
   CityAdminDashboard,
   CityAdminDeliveryPartner,
   CityAdminOrder,
@@ -13,6 +17,8 @@ import type {
   CityAdminProfileData,
   CityAdminServiceZones,
   CustomerBankAccount,
+  AdminCommissionRatesResponse,
+  CommissionRatesResponse,
   DeliveryPartnerApplication,
   DeliveryPartnerRecord,
   DamohDeliveryPartnerOnboardingPayload,
@@ -61,8 +67,18 @@ export function getAccessToken(): string | null {
   return accessToken;
 }
 
+const LEGACY_PRODUCT_IMAGE_FALLBACKS: Record<string, string> = {
+  '/images/products/chanderi-silk-saree.jpg': 'https://images.unsplash.com/photo-1610030469983-98e550d6193c?auto=format&fit=crop&w=600&q=80',
+  '/images/products/terracotta-diya.jpg': 'https://images.unsplash.com/photo-1605651202774-7d573fd3f12d?auto=format&fit=crop&w=600&q=80',
+  '/images/products/multani-mitti-soap.jpg': 'https://images.unsplash.com/photo-1596040033229-a9821ebd058d?auto=format&fit=crop&w=600&q=80',
+  '/images/products/zardozi-clutch.jpg': 'https://images.unsplash.com/photo-1594223274512-ad4803739b7c?auto=format&fit=crop&w=600&q=80',
+  '/images/products/bamboo-tokri.jpg': 'https://images.unsplash.com/photo-1586023492125-27b2c045efd7?auto=format&fit=crop&w=600&q=80',
+};
+
 export function resolveProductImageUrl(imageUrl: string): string {
   if (!imageUrl) return '';
+  const mapped = LEGACY_PRODUCT_IMAGE_FALLBACKS[imageUrl.trim()];
+  if (mapped) return mapped;
   if (imageUrl.startsWith('data:') || imageUrl.startsWith('http://') || imageUrl.startsWith('https://')) {
     return imageUrl;
   }
@@ -93,12 +109,13 @@ export function setAccessToken(token: string | null): void {
 
 type Envelope<T> = { success: boolean; data?: T; error?: { code?: string; message?: string; fields?: Record<string, string[]> }; pagination?: PageResult<unknown>['pagination'] };
 
-async function request<T>(path: string, init: RequestInit = {}, retry = true): Promise<T> {
+async function request<T>(path: string, init: RequestInit = {}, retry = true, transientAttempt = 0): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`);
+  const method = (init.method || 'GET').toUpperCase();
   let response: Response;
-  const timeoutSignal = AbortSignal.timeout(12000);
+  const timeoutSignal = AbortSignal.timeout(25000);
   const signal = init.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;
   try {
     response = await fetch(`${baseUrl}${path}`, {
@@ -121,15 +138,32 @@ async function request<T>(path: string, init: RequestInit = {}, retry = true): P
 
   if (response.status === 401 && retry && !path.endsWith('/auth/refresh') && !path.includes('/auth/otp/')) {
     const refreshed = await refreshSession().catch(() => false);
-    if (refreshed) return request<T>(path, init, false);
+    if (refreshed) return request<T>(path, init, false, transientAttempt);
   }
 
   const payload = await response.json().catch(() => null) as Envelope<T> | null;
+
+  // When backend hot-reloads (tsx watch), Vite dev proxy briefly returns an empty-body 500/502/503.
+  // Automatically retry idempotent GET requests up to 2 times so pages recover seamlessly.
+  if (
+    method === 'GET' &&
+    !payload &&
+    (response.status === 500 || response.status === 502 || response.status === 503) &&
+    transientAttempt < 2
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 900 * (transientAttempt + 1)));
+    return request<T>(path, init, retry, transientAttempt + 1);
+  }
+
   if (!response.ok || payload?.success === false) {
+    const fallbackMessage =
+      !payload && (response.status === 500 || response.status === 502 || response.status === 503)
+        ? `Quicky backend is restarting or temporarily unreachable (${response.status}). Please wait a moment and click Retry.`
+        : `Request failed (${response.status}).`;
     throw new ApiError(
       response.status,
       payload?.error?.code ?? 'REQUEST_FAILED',
-      payload?.error?.message ?? `Request failed (${response.status}).`,
+      payload?.error?.message ?? fallbackMessage,
       payload?.error?.fields,
     );
   }
@@ -377,21 +411,53 @@ export const api = {
   submitReturnRequest: (
     orderId: string,
     payload: {
+      orderItemId?: string;
+      productId?: string;
+      variantId?: string;
+      quantity?: number;
+      requestType?: 'return' | 'complaint';
       reasonCode: ReturnReasonCode;
       reasonText: string;
       boxConditionImages: string[];
       productFaultImages: string[];
     },
   ) => request<Order>(`/api/v1/orders/${encodeURIComponent(orderId)}/return-request`, { method: 'POST', body: JSON.stringify(payload) }),
+  cancelReturnRequest: (orderId: string, payload?: { returnId?: string; reason?: string }) =>
+    request<Order>(`/api/v1/orders/${encodeURIComponent(orderId)}/return-request/cancel`, {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    }),
   registerPushToken: (token: string) => request<{ registered: boolean }>('/api/v1/notifications/push-token', { method: 'POST', body: JSON.stringify({ token }) }),
   removePushToken: (token: string) => request<{ removed: boolean }>('/api/v1/notifications/push-token', { method: 'DELETE', body: JSON.stringify({ token }) }),
   dashboard: () => request<Dashboard>('/api/v1/admin/dashboard'),
   superAdminOverview: (days = 30) => request<SuperAdminOverview>(`/api/v1/super-admin/overview?days=${days}`),
   superAdminSettlements: () => request<SuperAdminSettlementsLedgerResponse>('/api/v1/super-admin/settlements'),
-  processSuperAdminRefund: (orderId: string, note?: string) =>
-    request<SuperAdminOrder>(`/api/v1/super-admin/orders/${encodeURIComponent(orderId)}/process-refund`, {
+  processSuperAdminRefund: (
+    orderId: string,
+    payload?: string | { note?: string; utrReference?: string; paymentMethod?: 'upi' | 'bank_transfer' | 'payu'; markPaidDirect?: boolean; returnId?: string },
+  ) => {
+    const body = typeof payload === 'string' ? { note: payload } : (payload ?? {});
+    return request<SuperAdminOrder>(`/api/v1/super-admin/orders/${encodeURIComponent(orderId)}/process-refund`, {
       method: 'POST',
-      body: JSON.stringify(note ? { note } : {}),
+      body: JSON.stringify(body),
+    });
+  },
+  updateSuperAdminCityAdminRemuneration: (
+    userId: string,
+    payload: { eligibleDays?: number; ratingStars?: number; lockRating?: boolean },
+  ) =>
+    request<{
+      cityAdminId: string;
+      eligibleDays: number;
+      baseRemunerationPaise: number;
+      ratingStars: number | null;
+      ratingLocked: boolean;
+      incentivePercent: number;
+      incentivePaise: number;
+      totalRemunerationPaise: number;
+    }>(`/api/v1/super-admin/city-admins/${encodeURIComponent(userId)}/remuneration`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
     }),
   settleSuperAdminPenalty: (penaltyId: string) =>
     request<PenaltyLedgerEntry>(`/api/v1/super-admin/penalties/${encodeURIComponent(penaltyId)}/settle`, { method: 'PATCH' }),
@@ -466,8 +532,9 @@ export const api = {
   recordSuperAdminDisbursement: (payload: {
     beneficiaryType: 'city_admin' | 'seller' | 'delivery_partner';
     beneficiaryId: string;
-    paymentMethod: 'upi_intent' | 'bank_transfer' | 'razorpay_manual';
-    utrReference: string;
+    paymentMethod?: 'upi_intent' | 'bank_transfer' | 'razorpay_manual';
+    utrReference?: string;
+    markPaidDirect?: boolean;
     notes?: string;
   }) => request<PayoutRecordItem>('/api/v1/super-admin/settlements/disburse', {
     method: 'POST',
@@ -540,6 +607,7 @@ export const api = {
       incentivePercent: number;
       incentiveRupees: number;
       totalApprovedRupees: number;
+      pendingRupees: number;
       paymentStatus: string;
       performance: {
         dailyReportsSubmitted: number;
@@ -558,12 +626,25 @@ export const api = {
     request<{
       city: string;
       totalUnread: number;
+      countsByCategory?: {
+        rider_assignment: number;
+        delivery_failure: number;
+        product_activation: number;
+        seller_activation: number;
+        partner_activation: number;
+        return_refund: number;
+        payment_cash: number;
+        support_ticket: number;
+      };
+      countsByRoute?: Record<string, number>;
       items: Array<{
         id: string;
         priority: 'critical' | 'high' | 'medium';
+        categoryKey?: string;
         category: string;
         title: string;
         detail: string;
+        actionLabel?: string;
         link: string;
         createdAt: string;
       }>;
@@ -598,7 +679,7 @@ export const api = {
     operatingHours?: Record<string, unknown>;
   }) => request<{ message: string; seller: User }>('/api/v1/city-admin/sellers', { method: 'POST', body: JSON.stringify(payload) }),
   cityAdminProducts: (query: URLSearchParams = new URLSearchParams()) => request<PageResult<CityAdminProduct>>(`/api/v1/city-admin/products${query.size ? `?${query}` : ''}`),
-  reviewCityAdminProduct: (productId: string, payload: { decision: 'approved' | 'rejected'; note?: string; categoryId?: string; subcategoryId?: string; productType?: string }) => request<{ productId: string; approvalStatus: 'approved' | 'rejected'; isActive: boolean }>(`/api/v1/city-admin/products/${encodeURIComponent(productId)}/review`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  reviewCityAdminProduct: (productId: string, payload: { decision: 'approved' | 'rejected'; returnAllowed?: boolean; note?: string; categoryId?: string; subcategoryId?: string; productType?: string }) => request<{ productId: string; approvalStatus: 'approved' | 'rejected'; isActive: boolean }>(`/api/v1/city-admin/products/${encodeURIComponent(productId)}/review`, { method: 'PATCH', body: JSON.stringify(payload) }),
   flagCityAdminProduct: (productId: string, reason: string) => request<{ id: string; productId: string; status: string; createdAt: string }>(`/api/v1/city-admin/products/${encodeURIComponent(productId)}/flags`, { method: 'POST', body: JSON.stringify({ reason }) }),
   cityAdminRemittanceSummary: () =>
     request<import('./types').CityAdminRemittanceSummary>('/api/v1/city-admin/remittance/summary'),
@@ -753,16 +834,24 @@ export const api = {
   arbitrateCityAdminReturnDispute: (
     orderId: string,
     payload: {
+      returnId?: string;
       decision: 'approved' | 'rejected';
       faultAttribution?: ReturnFaultAttribution;
       penaltyAmountRupees?: number;
       reviewNote: string;
     },
   ) => request<Order>(`/api/v1/city-admin/orders/${encodeURIComponent(orderId)}/return-arbitration`, { method: 'POST', body: JSON.stringify(payload) }),
-  assignCityAdminReversePartner: (orderId: string, payload: { partnerId: string; note?: string }) =>
+  assignCityAdminReversePartner: (orderId: string, payload: { partnerId: string; returnId?: string; note?: string }) =>
     request<Order>(`/api/v1/city-admin/orders/${encodeURIComponent(orderId)}/reverse-partner`, { method: 'PUT', body: JSON.stringify(payload) }),
-  escalateCityAdminOrderRefund: (orderId: string, note?: string) =>
-    request<Order>(`/api/v1/city-admin/orders/${encodeURIComponent(orderId)}/escalate-refund`, { method: 'POST', body: JSON.stringify(note ? { note } : {}) }),
+  escalateCityAdminOrderRefund: (orderId: string, note?: string, exceptionalResolution?: boolean, returnId?: string) =>
+    request<Order>(`/api/v1/city-admin/orders/${encodeURIComponent(orderId)}/escalate-refund`, {
+      method: 'POST',
+      body: JSON.stringify({
+        ...(note ? { note } : {}),
+        ...(exceptionalResolution ? { exceptionalResolution: true } : {}),
+        ...(returnId ? { returnId } : {}),
+      }),
+    }),
   cityAdminOrders: (query: URLSearchParams = new URLSearchParams()) => request<PageResult<CityAdminOrder>>(`/api/v1/city-admin/orders${query.size ? `?${query}` : ''}`),
   cityAdminEscalatedOrders: (query: URLSearchParams = new URLSearchParams()) =>
     request<PageResult<CityAdminOrder>>(`/api/v1/city-admin/orders/escalations${query.size ? `?${query}` : ''}`),
@@ -804,6 +893,8 @@ export const api = {
     request<{
       seller: SellerRecord;
       user: User;
+      pendingApproval?: boolean;
+      applicationStatus?: string;
       accessToken: string;
       token: string;
       message: string;
@@ -1016,9 +1107,17 @@ export const api = {
   getMasterCatalogue: (q?: string) => request<{ items: any[]; count: number }>(`/api/merchant/master-catalogue${q ? `?q=${encodeURIComponent(q)}` : ''}`),
   getSimilarProductsByMasterSku: (masterSku: string) => request<{ masterSku: string; alternatives: Array<Product & { sellerName?: string }> }>(`/api/merchant/products/similar/${encodeURIComponent(masterSku)}`),
   createSellerProduct: (payload: {
+    productGroupId?: string;
     name: string;
     slug?: string;
+    brand?: string;
     description: string;
+    specifications?: Record<string, string>;
+    variationAttributes?: Array<{ name: string; values: string[] }>;
+    useVariantPricing?: boolean;
+    shippingWeightGrams?: number | null;
+    shippingDimensionsCm?: { length?: number | null; width?: number | null; height?: number | null } | null;
+    status?: 'draft' | 'active' | 'inactive';
     categoryId: string;
     subcategoryId: string;
     productType: string;
@@ -1027,7 +1126,20 @@ export const api = {
     imageUrls?: string[];
     stock: number;
     lowStockThreshold?: number;
-    variants?: Array<{ sku?: string; attributes?: Record<string, string>; stock: number }>;
+    variants?: Array<{
+      _id?: string;
+      colorGroupId?: string;
+      colorGroupName?: string;
+      optionLabel?: string;
+      optionValue?: string;
+      sku?: string;
+      attributes?: Record<string, string>;
+      stock: number;
+      pricePaise?: number | null;
+      mrpPaise?: number | null;
+      imageUrls?: string[];
+      isAvailable?: boolean;
+    }>;
     masterSku?: string;
     barcode?: string;
     hsnCode?: string;
@@ -1037,12 +1149,151 @@ export const api = {
     minOrderQuantity?: number;
     productGstRate?: number;
     bestBeforeDate?: string;
+    fssaiNumber?: string;
     isActive?: boolean;
   }) => request<Product>('/api/v1/seller/products', { method: 'POST', body: JSON.stringify(payload) }),
-  seedSellerSampleProducts: () => request<{ count: number; message: string }>('/api/v1/seller/seed-sample-products', { method: 'POST' }),
+  sellerProduct: (productId: string) =>
+    request<Product>(`/api/v1/seller/products/${encodeURIComponent(productId)}`),
+  updateSellerProduct: (
+    productId: string,
+    payload: {
+      productGroupId?: string | null;
+      name?: string;
+      slug?: string;
+      brand?: string;
+      description?: string;
+      specifications?: Record<string, string>;
+      variationAttributes?: Array<{ name: string; values: string[] }>;
+      useVariantPricing?: boolean;
+      shippingWeightGrams?: number | null;
+      shippingDimensionsCm?: { length?: number | null; width?: number | null; height?: number | null } | null;
+      status?: 'draft' | 'active' | 'inactive';
+      categoryId?: string;
+      subcategoryId?: string;
+      productType?: string;
+      pricePaise?: number;
+      printedUnitMrpPaise?: number;
+      imageUrls?: string[];
+      variants?: Array<{
+        _id?: string;
+        colorGroupId?: string;
+        colorGroupName?: string;
+        optionLabel?: string;
+        optionValue?: string;
+        sku?: string;
+        attributes?: Record<string, string>;
+        stock: number;
+        pricePaise?: number | null;
+        mrpPaise?: number | null;
+        imageUrls?: string[];
+        isAvailable?: boolean;
+      }>;
+      lowStockThreshold?: number;
+      isActive?: boolean;
+      stock?: number;
+      masterSku?: string;
+      barcode?: string;
+      hsnCode?: string;
+      productGstRate?: number;
+      bestBeforeDate?: string;
+      fssaiNumber?: string;
+    },
+  ) => request<Product>(`/api/v1/seller/products/${encodeURIComponent(productId)}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  duplicateSellerProduct: (productId: string) =>
+    request<Product>(`/api/v1/seller/products/${encodeURIComponent(productId)}/duplicate`, { method: 'POST', body: JSON.stringify({}) }),
+  archiveSellerProduct: (productId: string) =>
+    request<{ id: string; isArchived: boolean }>(`/api/v1/seller/products/${encodeURIComponent(productId)}/archive`, { method: 'PATCH', body: JSON.stringify({}) }),
+  deleteSellerProduct: (productId: string) =>
+    request<{ id: string; deleted: boolean; name?: string }>(`/api/v1/seller/products/${encodeURIComponent(productId)}`, { method: 'DELETE' }),
+  bulkSellerProductAction: (payload: { productIds: string[]; action: 'archive' | 'delete' | 'activate' | 'deactivate' | 'publish_drafts' }) =>
+    request<{ action: string; affectedCount: number; skipped: Array<{ productId: string; name: string; reason: string }> }>(
+      '/api/v1/seller/products/bulk-action',
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  downloadSellerCatalogueExport: async (format: 'xlsx' | 'csv') => {
+    const token = getAccessToken();
+    const res = await fetch(`${baseUrl}/api/v1/seller/products/export?format=${format}`, {
+      credentials: 'include',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) throw new ApiError(res.status, 'EXPORT_FAILED', 'Could not export seller catalogue.');
+    return res.blob();
+  },
+  downloadBulkImportTemplate: async (type: 'products' | 'inventory' | 'images', format: 'xlsx' | 'csv' | 'zip') => {
+    const token = getAccessToken();
+    const res = await fetch(`${baseUrl}/api/v1/seller/bulk-imports/template?type=${type}&format=${format}`, {
+      credentials: 'include',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) throw new ApiError(res.status, 'TEMPLATE_DOWNLOAD_FAILED', 'Could not download template.');
+    return res.blob();
+  },
+  previewBulkProductImport: (file: File, imagesZip?: File | null) => {
+    const body = new FormData();
+    body.append('file', file);
+    if (imagesZip) body.append('imagesZip', imagesZip);
+    return request<BulkProductPreviewResponse>('/api/v1/seller/bulk-imports/products/preview', { method: 'POST', body });
+  },
+  previewBulkInventoryUpdate: (file: File, stockUpdateMode: 'replace' | 'add') => {
+    const body = new FormData();
+    body.append('file', file);
+    body.append('stockUpdateMode', stockUpdateMode);
+    return request<BulkInventoryPreviewResponse>('/api/v1/seller/bulk-imports/inventory/preview', { method: 'POST', body });
+  },
+  confirmBulkImport: (
+    importId: string,
+    payload: { publishMode?: 'draft' | 'submit_for_review'; stockUpdateMode?: 'replace' | 'add' },
+  ) =>
+    request<BulkConfirmResponse>(`/api/v1/seller/bulk-imports/${encodeURIComponent(importId)}/confirm`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  listSellerBulkImports: (page = 1, limit = 20, importType?: 'products' | 'inventory') => {
+    const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+    if (importType) params.set('importType', importType);
+    return request<PageResult<BulkImportRecord>>(`/api/v1/seller/bulk-imports?${params}`);
+  },
+  downloadBulkImportReport: async (importId: string, format: 'csv' | 'xlsx' = 'csv') => {
+    const token = getAccessToken();
+    const res = await fetch(
+      `${baseUrl}/api/v1/seller/bulk-imports/${encodeURIComponent(importId)}/report?format=${format}`,
+      {
+        credentials: 'include',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      },
+    );
+    if (!res.ok) throw new ApiError(res.status, 'REPORT_DOWNLOAD_FAILED', 'Could not download import report.');
+    return res.blob();
+  },
   adjustSellerInventory: (productId: string, payload: { quantityChange: number; reason: string; variantId?: string }) => request<Product>(`/api/v1/seller/products/${encodeURIComponent(productId)}/inventory-adjustments`, { method: 'POST', body: JSON.stringify(payload) }),
   sellerInventoryHistory: (productId: string, page = 1, limit = 20) => request<PageResult<SellerInventoryAdjustment>>(`/api/v1/seller/products/${encodeURIComponent(productId)}/inventory-adjustments?page=${page}&limit=${limit}`),
   sellerOrders: (page = 1, limit = 20, status: 'all' | 'new' | 'processing' | 'ready' | 'completed' | 'cancelled' = 'all') => request<PageResult<SellerOrder>>(`/api/v1/seller/orders?page=${page}&limit=${limit}&status=${status}`),
+  confirmSellerOrderItem: (orderId: string, itemId: string) =>
+    request<SellerOrder>(`/api/v1/seller/orders/${encodeURIComponent(orderId)}/items/${encodeURIComponent(itemId)}/confirm`, {
+      method: 'POST',
+    }),
+  rejectSellerOrderItem: (
+    orderId: string,
+    itemId: string,
+    payload: { reasonCode: string; explanation: string },
+  ) =>
+    request<SellerOrder>(`/api/v1/seller/orders/${encodeURIComponent(orderId)}/items/${encodeURIComponent(itemId)}/reject`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  rejectAllSellerOrderItems: (
+    orderId: string,
+    payload: { reasonCode: string; explanation: string },
+  ) =>
+    request<SellerOrder>(`/api/v1/seller/orders/${encodeURIComponent(orderId)}/reject-all`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  confirmSellerReturnReceipt: (orderId: string, payload: { action: 'received' | 'refused'; returnId?: string; note?: string }) =>
+    request<SellerOrder>(`/api/v1/seller/orders/${encodeURIComponent(orderId)}/return-receipt`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   uploadSellerOrderInspectionImages: (orderId: string, payload: { imageUrls: string[]; inspectionNote?: string }) =>
     request<SellerOrder>(`/api/v1/seller/orders/${encodeURIComponent(orderId)}/inspection-images`, { method: 'POST', body: JSON.stringify(payload) }),
   updateSellerOrderStatus: (orderId: string, status: 'accepted' | 'preparing' | 'ready_for_pickup' | 'completed', note?: string, inspectionImageUrls?: string[]) =>
@@ -1120,6 +1371,7 @@ export const api = {
     deliveryOtp?: string,
     paymentMode?: 'cash' | 'upi_qr' | 'prepaid_online',
     upiUtr?: string,
+    returnId?: string,
   ) => request<Order>(`/api/v1/delivery-partners/orders/${encodeURIComponent(id)}/status`, {
     method: 'PATCH',
     body: JSON.stringify({
@@ -1129,17 +1381,20 @@ export const api = {
       ...(deliveryOtp ? { deliveryOtp } : {}),
       ...(paymentMode ? { paymentMode } : {}),
       ...(upiUtr ? { upiUtr } : {}),
+      ...(returnId ? { returnId } : {}),
     }),
   }),
   updatePartnerReverseOrderStatus: (
     id: string,
     status: 'return_picked_up' | 'return_delivered_to_seller',
     note?: string,
+    returnId?: string,
   ) => request<Order>(`/api/v1/delivery-partners/orders/${encodeURIComponent(id)}/reverse-status`, {
     method: 'PATCH',
     body: JSON.stringify({
       status,
       ...(note ? { note } : {}),
+      ...(returnId ? { returnId } : {}),
     }),
   }),
   broadcastPartnerOrderLocation: (id: string, latitude: number, longitude: number) => request<{
@@ -1162,6 +1417,13 @@ export const api = {
   reviewPayment: (id: string, status: 'confirmed' | 'rejected', note: string) => request<Order>(`/api/v1/admin/orders/${encodeURIComponent(id)}/payment-review`, { method: 'POST', body: JSON.stringify({ status, note }) }),
   reviewCancellation: (id: string, decision: 'approved' | 'rejected', note?: string) => request<Order>(`/api/v1/admin/orders/${encodeURIComponent(id)}/cancellation-review`, { method: 'POST', body: JSON.stringify(note ? { decision, note } : { decision }) }),
   settings: () => request<Settings | null>('/api/v1/admin/settings'),
+  commissionRates: () => request<CommissionRatesResponse>('/api/v1/commission-rates'),
+  adminCommissionRates: () => request<AdminCommissionRatesResponse>('/api/v1/admin/settings/commission-rates'),
+  saveCommissionRates: (payload: { rates: Record<string, number>; effectiveFrom: string }) =>
+    request<AdminCommissionRatesResponse>('/api/v1/admin/settings/commission-rates', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
   deliveryPricing: () => request<import('./types').DeliveryPricingConfig>('/api/v1/admin/settings/delivery-pricing'),
   saveDeliveryPricing: (pricing: {
     baseDistanceKm: number;
@@ -1290,6 +1552,18 @@ export const api = {
           : '/api/v1/orders';
     return request<OrderDocumentsBundle>(`${prefix}/${encodeURIComponent(orderId)}/documents`);
   },
+  cityAdminProductChanges: (params?: URLSearchParams) => {
+    const suffix = params?.toString();
+    return request<PageResult<CityAdminProductChangeItem>>(
+      `/api/v1/city-admin/product-changes${suffix ? `?${suffix}` : ''}`,
+    );
+  },
+  cityAdminSellerActivity: (params?: URLSearchParams) => {
+    const suffix = params?.toString();
+    return request<PageResult<CityAdminSellerActivityItem>>(
+      `/api/v1/city-admin/seller-activity${suffix ? `?${suffix}` : ''}`,
+    );
+  },
   downloadOrderDocumentPdf: async (
     orderId: string,
     docId: string,
@@ -1305,7 +1579,7 @@ export const api = {
           : '/api/v1/orders';
     const token = getAccessToken();
     const res = await fetch(
-      `${API_BASE}${prefix}/${encodeURIComponent(orderId)}/documents/${encodeURIComponent(docId)}/pdf${inline ? '' : '?download=1'}`,
+      `${baseUrl}${prefix}/${encodeURIComponent(orderId)}/documents/${encodeURIComponent(docId)}/pdf${inline ? '' : '?download=1'}`,
       {
         credentials: 'include',
         headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -1342,6 +1616,10 @@ export interface OrderDocumentItemSnapshot {
   sgstPaise: number;
   igstPaise: number;
   lineTotalPaise: number;
+  amountBeforeCommissionPaise?: number;
+  commissionRatePercent?: number;
+  commissionPaise?: number;
+  sellerNetPayablePaise?: number;
 }
 
 export interface OrderDocumentSellerSnapshot {
@@ -1359,6 +1637,9 @@ export interface OrderDocumentSellerSnapshot {
   documentType?: string;
   subtotalPaise: number;
   taxPaise: number;
+  totalBeforeCommissionPaise?: number;
+  totalCommissionPaise?: number;
+  totalSellerNetPayablePaise?: number;
   items: OrderDocumentItemSnapshot[];
 }
 
@@ -1389,6 +1670,9 @@ export interface OrderDocumentSnapshot {
   sellers?: OrderDocumentSellerSnapshot[];
   summary: {
     subtotalPaise: number;
+    totalBeforeCommissionPaise?: number;
+    totalCommissionPaise?: number;
+    totalSellerNetPayablePaise?: number;
     totalDiscountPaise: number;
     totalTaxPaise: number;
     cgstPaise: number;
@@ -1444,6 +1728,34 @@ export interface OrderDocumentsBundle {
   paymentStatusNote: string;
   taxComplianceNotes: string[];
   documents: OrderDocumentRecord[];
+}
+
+export interface CityAdminProductChangeItem {
+  id: string;
+  productId: string;
+  productName: string;
+  productImage?: string;
+  sellerId: string;
+  sellerName: string;
+  field: string;
+  previousValue: string;
+  newValue: string;
+  updatedBy: string;
+  approvalStatus: string;
+  createdAt: string;
+}
+
+export interface CityAdminSellerActivityItem {
+  id: string;
+  sellerId: string;
+  sellerName: string;
+  category: 'orders' | 'products' | 'shop' | 'onboarding';
+  description: string;
+  relatedRef: string;
+  previousValue: string;
+  newValue: string;
+  status: string;
+  timestamp: string;
 }
 
 export interface QuickyMainBankDetails {
@@ -1562,6 +1874,20 @@ export interface FailedNotification {
   updatedAt: string;
 }
 
+function decodeJwtIdentity(token: string | null): { sub?: string; role?: string } | null {
+  if (!token) return null;
+  try {
+    const parts = token.split('.');
+    if (parts.length < 2) return null;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=');
+    const json = JSON.parse(atob(padded)) as { sub?: string; id?: string; role?: string };
+    return { sub: json.sub || json.id, role: json.role };
+  } catch {
+    return null;
+  }
+}
+
 let refreshPromise: Promise<boolean> | null = null;
 let sessionRefreshListeners: Array<(refreshed: boolean) => void> = [];
 
@@ -1574,9 +1900,24 @@ export function onSessionRefresh(listener: (refreshed: boolean) => void): () => 
 
 export function refreshSession(): Promise<boolean> {
   if (refreshPromise) return refreshPromise;
+  const previousIdentity = decodeJwtIdentity(accessToken);
   refreshPromise = (async () => {
     try {
       const data = await api.refresh();
+      const nextIdentity = decodeJwtIdentity(data.accessToken);
+      // Prevent cross-tab account hijacking: if this tab was already signed in as one account/role
+      // (e.g. Seller) and another tab overwrote the shared refresh cookie with a different account
+      // (e.g. City Admin or Customer), do NOT silently replace this tab's token with the wrong role.
+      if (
+        previousIdentity?.sub &&
+        nextIdentity?.sub &&
+        (nextIdentity.sub !== previousIdentity.sub ||
+          (previousIdentity.role && nextIdentity.role && nextIdentity.role !== previousIdentity.role))
+      ) {
+        setAccessToken(null);
+        for (const listener of sessionRefreshListeners) listener(false);
+        return false;
+      }
       setAccessToken(data.accessToken);
       for (const listener of sessionRefreshListeners) listener(true);
       return true;

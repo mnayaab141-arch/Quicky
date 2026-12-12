@@ -9,8 +9,13 @@ import { Order } from '../orders/order.model.js';
 import { Product } from '../catalog/product.model.js';
 import { User } from '../auth/user.model.js';
 import { DeliveryPartner } from '../../models/DeliveryPartner.js';
+import { DeliveryPartnerApplication } from '../cityAdmin/deliveryPartnerApplication.model.js';
 import { Seller } from '../../models/Seller.js';
 import { SellerApplication } from '../seller/sellerApplication.model.js';
+import { PayoutRecord } from '../superAdmin/payoutRecord.model.js';
+import { resolveSuperAdminBankAccount } from '../superAdmin/settlementPayout.controller.js';
+import { resolveOrderPartnerPayoutPaise } from '../orders/order.service.js';
+import { computeReturnRefund } from '../orders/returnPolicy.js';
 
 const pageSchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -62,10 +67,41 @@ export const listCustomerOrders: RequestHandler = async (req, res) => {
 export const getCustomer: RequestHandler = async (req, res) => {
   const { customerId } = z.object({ customerId: z.string().regex(/^[a-f\d]{24}$/i) }).parse(req.params);
   const customer = await User.findOne({ _id: customerId, role: 'customer' })
-    .select('phoneE164 name status createdAt').lean();
+    .select('phoneE164 name email status bankAccount createdAt').lean();
   if (!customer) throw new AppError(404, 'NOT_FOUND', 'Customer not found.');
-  const orderCount = await Order.countDocuments({ customerId });
-  sendData(res, { ...customer, orderCount });
+  const [orderCount, refundOrders] = await Promise.all([
+    Order.countDocuments({ customerId }),
+    Order.find({
+      customerId,
+      fulfilmentStatus: { $in: ['ready_for_refund', 'return_delivered_to_seller', 'refund_completed'] },
+    }).select('orderReference subtotalPaise deliveryDistanceKm fulfilmentStatus returnRequest').lean(),
+  ]);
+  let pendingRefundPaise = 0;
+  let completedRefundPaise = 0;
+  let pendingRefundCount = 0;
+  for (const o of refundOrders) {
+    const isCustomerFault =
+      o.returnRequest?.arbitration?.faultAttribution === 'customer_fault' ||
+      o.returnRequest?.reasonCode === 'changed_mind' ||
+      o.returnRequest?.reasonCode === 'size_fit' ||
+      o.returnRequest?.arbitration?.faultAttribution === 'no_fault';
+    const eligible = o.returnRequest?.eligibleAmountPaise ?? o.subtotalPaise ?? 0;
+    const calc = computeReturnRefund(eligible, o.deliveryDistanceKm ?? 0, isCustomerFault ? 'customer' : 'seller');
+    const amt = o.returnRequest?.refund?.refundAmountPaise ?? calc.refundPaise;
+    if (o.fulfilmentStatus === 'refund_completed') {
+      completedRefundPaise += amt;
+    } else {
+      pendingRefundPaise += amt;
+      pendingRefundCount += 1;
+    }
+  }
+  const resolvedBankAccount = resolveSuperAdminBankAccount([customer.bankAccount], customer.name || 'Customer');
+  sendData(res, {
+    ...customer,
+    orderCount,
+    resolvedBankAccount,
+    refundSummary: { pendingRefundCount, pendingRefundPaise, completedRefundPaise },
+  });
 };
 
 export const updateCustomerRole: RequestHandler = async (req, res) => {
@@ -262,10 +298,29 @@ export const getDeliveryPartner: RequestHandler = async (req, res) => {
   ]);
   if (!partner) throw new AppError(404, 'NOT_FOUND', 'Delivery partner not found.');
   const filter = { 'deliveryPartner.userId': partner._id };
-  const [orders, total] = await Promise.all([
+  const [orders, total, partnerApp, completedOrders, disbursedPayouts] = await Promise.all([
     Order.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
     Order.countDocuments(filter),
+    DeliveryPartnerApplication.findOne({ phoneE164: partner.phoneE164 })
+      .select('+bankDetails.accountNumberEncrypted')
+      .lean(),
+    Order.find({
+      'deliveryPartner.userId': partner._id,
+      fulfilmentStatus: { $in: ['delivered', 'completed', 'return_delivered_to_seller', 'ready_for_refund', 'refund_completed'] },
+    }).select('deliveryFeePaise deliveryDistanceKm deliveryPartnerPayoutPaise deliveryPricingSnapshot').lean(),
+    PayoutRecord.find({
+      beneficiaryId: partner._id,
+      beneficiaryType: 'delivery_partner',
+      status: { $in: ['disbursed', 'settled'] },
+    }).lean(),
   ]);
+  const grossEarningsPaise = completedOrders.reduce((sum, o) => sum + resolveOrderPartnerPayoutPaise(o), 0);
+  const alreadyDisbursedPaise = disbursedPayouts.reduce((sum, p) => sum + (p.netPaidPaise || 0), 0);
+  const netLockedPayablePaise = Math.max(0, grossEarningsPaise - alreadyDisbursedPaise);
+  const resolvedBankAccount = resolveSuperAdminBankAccount(
+    [partner.bankAccount, partnerProfile?.bankDetails, partnerApp?.bankDetails],
+    partner.name || 'Delivery Partner',
+  );
   sendData(res, {
     partner: {
       ...partner,
@@ -274,6 +329,13 @@ export const getDeliveryPartner: RequestHandler = async (req, res) => {
       vehicleDetails: partnerProfile?.vehicleDetails,
       kycDetails: partnerProfile?.kycDetails,
       bankDetails: partnerProfile?.bankDetails,
+      resolvedBankAccount,
+      earningsSummary: {
+        tripsCompleted: completedOrders.length,
+        grossEarningsPaise,
+        alreadyDisbursedPaise,
+        netLockedPayablePaise,
+      },
       partnerProfile,
     },
     orders: { data: orders, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } },

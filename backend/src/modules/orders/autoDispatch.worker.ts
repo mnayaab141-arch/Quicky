@@ -7,7 +7,26 @@ import { logger } from '../../utils/logger.js';
 import { haversineDistanceKm } from './order.transitions.js';
 import { resolveOrderSellerPickup } from './order.controller.js';
 import { calculateRiderPickupRoute, isValidCoordinatePair } from './deliveryPricing.service.js';
-import { evaluateParentOrderReadiness } from './orderReadiness.js';
+import {
+  CUSTOMER_PARTNER_REASSIGNING_MESSAGE,
+  evaluateParentOrderReadiness,
+  getExcludedUnassignPartnerIds,
+  PARTNER_UNASSIGN_REASON_PREFIX,
+  resolvePostUnassignPartnerAvailability,
+} from './orderReadiness.js';
+import { INACTIVE_ITEM_STATUSES } from './orderItemProcessing.js';
+import { processSellerConfirmationTimeouts } from './sellerConfirmation.worker.js';
+import {
+  deriveParentFulfilmentStatusFromReturns,
+  syncLegacyReturnRequestSnapshot,
+} from './returnPolicy.js';
+
+export {
+  CUSTOMER_PARTNER_REASSIGNING_MESSAGE,
+  getExcludedUnassignPartnerIds,
+  PARTNER_UNASSIGN_REASON_PREFIX,
+  resolvePostUnassignPartnerAvailability,
+};
 
 const PARTNER_REMINDER_MS = 5 * 60 * 1000; // 5 minutes acceptance reminder
 const CITY_ADMIN_ESCALATION_MS = 10 * 60 * 1000; // 10 minutes without acceptance -> notify City Admin (NO auto-reassignment)
@@ -17,10 +36,24 @@ const CITY_ADMIN_ESCALATION_MS = 10 * 60 * 1000; // 10 minutes without acceptanc
  * Finds the best on-duty delivery partner who is free and nearest to the pickup location.
  * Handles both Forward Deliveries (ready_for_pickup) and Reverse Pickups (return_accepted).
  */
-export async function autoAssignBestPartnerForOrder(order: any): Promise<boolean> {
-  const isReturn =
-    order.fulfilmentStatus === 'return_accepted' ||
-    Boolean(order.returnRequest && (order.returnRequest.status === 'accepted' || order.returnRequest.status === 'requested'));
+export async function autoAssignBestPartnerForOrder(
+  order: any,
+  options?: { excludePartnerIds?: string[] },
+): Promise<boolean> {
+  // PRD: Only City Admin–approved returns (`accepted`) may be dispatched for reverse pickup.
+  // Never auto-dispatch a `requested` return before City Admin approval.
+  // Each distinct approved product Return Request gets its own independent Return Pickup assignment.
+  const pendingAcceptedReturn = Array.isArray(order.returnRequests)
+    ? order.returnRequests.find(
+        (r: any) => r.status === 'accepted' && !r.reverseDeliveryPartner?.userId,
+      )
+    : undefined;
+  const hasLegacyPendingReturn =
+    !pendingAcceptedReturn &&
+    order.fulfilmentStatus === 'return_accepted' &&
+    !order.returnRequest?.reverseDeliveryPartner?.userId &&
+    (!Array.isArray(order.returnRequests) || order.returnRequests.length === 0);
+  const isReturn = Boolean(pendingAcceptedReturn) || hasLegacyPendingReturn;
 
   // Strict Quicky Rule: Forward assignment ONLY when ALL participating Sellers are Ready for Pickup and no active Partner is already assigned
   const readiness = evaluateParentOrderReadiness(order);
@@ -48,9 +81,10 @@ export async function autoAssignBestPartnerForOrder(order: any): Promise<boolean
     }
   }
 
-  // 2. Query all on-duty / active delivery partners
+  // 2. Query all on-duty / active delivery partners (excluding partners who unassigned this order)
   const orderCity = (order.address?.city || 'Damoh').toString().trim().toLowerCase();
-  const availablePartners = await User.find({
+  const excludedPartnerIds = getExcludedUnassignPartnerIds(order, options?.excludePartnerIds);
+  const rawAvailablePartners = await User.find({
     role: 'delivery_partner',
     status: 'active',
     isOnline: true,
@@ -58,9 +92,10 @@ export async function autoAssignBestPartnerForOrder(order: any): Promise<boolean
   })
     .select('_id name phoneE164 assignedCity serviceableLocalities availabilityStatus currentLocation')
     .lean();
+  const availablePartners = rawAvailablePartners.filter((p) => !excludedPartnerIds.has(String(p._id)));
 
   if (!availablePartners.length) {
-    logger.warn(`AutoDispatch: No online delivery partners found for order #${order.orderReference}.`);
+    logger.warn(`AutoDispatch: No eligible online delivery partners found for order #${order.orderReference}.`);
     return false;
   }
 
@@ -76,14 +111,11 @@ export async function autoAssignBestPartnerForOrder(order: any): Promise<boolean
 
   const partnerIds = cityEligiblePartners.map((p) => p._id);
 
-  // 3. Aggregate active workloads
-  const workloads = await Order.aggregate([
-    {
-      $match: {
-        $or: [
-          { 'deliveryPartner.userId': { $in: partnerIds } },
-          { 'returnRequest.reverseDeliveryPartner.userId': { $in: partnerIds } },
-        ],
+  // 3. Aggregate active workloads (forward deliveries + per-product reverse return pickups)
+  const activeOrdersForWorkload = await Order.find({
+    $or: [
+      {
+        'deliveryPartner.userId': { $in: partnerIds },
         fulfilmentStatus: {
           $in: [
             'delivery_partner_assigned',
@@ -95,11 +127,49 @@ export async function autoAssignBestPartnerForOrder(order: any): Promise<boolean
           ],
         },
       },
-    },
-    { $group: { _id: '$deliveryPartner.userId', count: { $sum: 1 } } },
-  ]);
+      {
+        'returnRequest.reverseDeliveryPartner.userId': { $in: partnerIds },
+        fulfilmentStatus: { $in: ['return_partner_assigned', 'return_picked_up'] },
+      },
+      {
+        returnRequests: {
+          $elemMatch: {
+            'reverseDeliveryPartner.userId': { $in: partnerIds },
+            status: { $in: ['partner_assigned', 'picked_up', 'seller_refused'] },
+          },
+        },
+      },
+    ],
+  })
+    .select('fulfilmentStatus deliveryPartner.userId returnRequest.reverseDeliveryPartner.userId returnRequests.status returnRequests.reverseDeliveryPartner.userId')
+    .lean();
 
-  const workloadMap = new Map<string, number>(workloads.map((w) => [String(w._id), Number(w.count) || 0]));
+  const partnerIdSet = new Set(partnerIds.map((id) => String(id)));
+  const workloadMap = new Map<string, number>();
+  const bumpLoad = (uid?: unknown) => {
+    const key = uid ? String(uid) : '';
+    if (key && partnerIdSet.has(key)) {
+      workloadMap.set(key, (workloadMap.get(key) ?? 0) + 1);
+    }
+  };
+  for (const ord of activeOrdersForWorkload as any[]) {
+    if (
+      ['delivery_partner_assigned', 'out_for_pickup', 'picked_up', 'out_for_delivery'].includes(
+        ord.fulfilmentStatus,
+      )
+    ) {
+      bumpLoad(ord.deliveryPartner?.userId);
+    }
+    if (Array.isArray(ord.returnRequests) && ord.returnRequests.length > 0) {
+      for (const ret of ord.returnRequests) {
+        if (['partner_assigned', 'picked_up', 'seller_refused'].includes(ret.status)) {
+          bumpLoad(ret.reverseDeliveryPartner?.userId);
+        }
+      }
+    } else if (['return_partner_assigned', 'return_picked_up'].includes(ord.fulfilmentStatus)) {
+      bumpLoad(ord.returnRequest?.reverseDeliveryPartner?.userId || ord.deliveryPartner?.userId);
+    }
+  }
 
   // 4. Score candidates: (Distance Km * 1.0) + (Workload * 2.5) + (Busy Penalty: 3)
   type CandidateScore = {
@@ -173,24 +243,37 @@ export async function autoAssignBestPartnerForOrder(order: any): Promise<boolean
     assignedBy: assignedByActorId,
   };
 
-  let updatedPickupStops = order.pickupStops;
+  const cancelledSellerIds = new Set<string>(
+    (Array.isArray(order.subOrders) ? order.subOrders : [])
+      .filter((s: any) => s.prepStatus === 'cancelled')
+      .map((s: any) => String(s.sellerId)),
+  );
+  const eligibleStops = Array.isArray(order.pickupStops)
+    ? order.pickupStops.filter((stop: any) => {
+        if (stop.sellerId && cancelledSellerIds.has(String(stop.sellerId))) return false;
+        if (Array.isArray(stop.items) && stop.items.length === 0) return false;
+        return true;
+      })
+    : order.pickupStops;
+
+  let updatedPickupStops = eligibleStops;
   if (
     !isReturn &&
-    Array.isArray(order.pickupStops) &&
-    order.pickupStops.length > 1 &&
+    Array.isArray(eligibleStops) &&
+    eligibleStops.length > 1 &&
     isValidCoordinatePair(partnerPayload.latitude, partnerPayload.longitude) &&
     isValidCoordinatePair(order.address?.latitude, order.address?.longitude) &&
-    order.pickupStops.every((stop: any) => stop.pickedUp || isValidCoordinatePair(stop.latitude, stop.longitude))
+    eligibleStops.every((stop: any) => stop.pickedUp || isValidCoordinatePair(stop.latitude, stop.longitude))
   ) {
     const route = calculateRiderPickupRoute({
       riderLocation: { latitude: partnerPayload.latitude, longitude: partnerPayload.longitude },
-      shops: order.pickupStops.map((stop: any) => ({
+      shops: eligibleStops.map((stop: any) => ({
         ...(typeof stop.toObject === 'function' ? stop.toObject() : stop),
         sellerId: stop.sellerId ? String(stop.sellerId) : String(stop.stopIndex),
       })),
       customerLocation: { latitude: order.address.latitude, longitude: order.address.longitude },
     });
-    const completedStops = order.pickupStops.filter((s: any) => s.pickedUp);
+    const completedStops = eligibleStops.filter((s: any) => s.pickedUp);
     updatedPickupStops = [
       ...completedStops,
       ...route.orderedStops.map((entry, idx) => ({
@@ -198,23 +281,51 @@ export async function autoAssignBestPartnerForOrder(order: any): Promise<boolean
         stopIndex: completedStops.length + idx + 1,
       })),
     ];
+  } else if (!isReturn && Array.isArray(eligibleStops)) {
+    updatedPickupStops = eligibleStops.map((stop: any, idx: number) => ({
+      ...(typeof stop.toObject === 'function' ? stop.toObject() : stop),
+      stopIndex: idx + 1,
+    }));
+  }
+
+  const activeItemsCount = Array.isArray(order.items)
+    ? order.items.filter((it: any) => !INACTIVE_ITEM_STATUSES.has(it.itemStatus || '')).length
+    : 1;
+  if (!isReturn && activeItemsCount === 0) {
+    return false;
   }
 
   // Atomic assignment lock: prevents duplicate assignments under concurrent Seller readiness updates
+  const returnReqLabel = pendingAcceptedReturn
+    ? `${pendingAcceptedReturn.returnRequestId || String(pendingAcceptedReturn._id)} (${pendingAcceptedReturn.productName || 'product'})`
+    : 'return pickup';
+
   const atomicFilter: Record<string, unknown> = isReturn
-    ? {
-        _id: order._id,
-        fulfilmentStatus: 'return_accepted',
-        $or: [
-          { 'returnRequest.reverseDeliveryPartner.userId': { $exists: false } },
-          { 'returnRequest.reverseDeliveryPartner.userId': null },
-        ],
-      }
+    ? pendingAcceptedReturn?._id
+      ? {
+          _id: order._id,
+          returnRequests: {
+            $elemMatch: {
+              _id: pendingAcceptedReturn._id,
+              status: 'accepted',
+              'reverseDeliveryPartner.userId': null,
+            },
+          },
+        }
+      : {
+          _id: order._id,
+          fulfilmentStatus: 'return_accepted',
+          $or: [
+            { 'returnRequest.reverseDeliveryPartner.userId': { $exists: false } },
+            { 'returnRequest.reverseDeliveryPartner.userId': null },
+          ],
+        }
     : {
         _id: order._id,
         fulfilmentMethod: 'delivery',
         fulfilmentStatus: { $in: ['ready_for_pickup', 'delivery_failed'] },
-        'subOrders.prepStatus': { $nin: ['placed', 'confirmed', 'preparing', 'cancelled'] },
+        'subOrders.prepStatus': { $nin: ['placed', 'partially_confirmed', 'confirmed', 'preparing'] },
+        'items.itemStatus': { $ne: 'pending_confirmation' },
         $or: [
           { deliveryPartner: { $exists: false } },
           { deliveryPartner: null },
@@ -225,23 +336,44 @@ export async function autoAssignBestPartnerForOrder(order: any): Promise<boolean
       };
 
   const atomicUpdate: Record<string, unknown> = isReturn
-    ? {
-        $set: {
-          deliveryPartner: partnerPayload,
-          deliveryStatus: 'ASSIGNED',
-          fulfilmentStatus: 'return_partner_assigned',
-          'returnRequest.status': 'partner_assigned',
-          'returnRequest.reverseDeliveryPartner': partnerPayload,
-        },
-        $push: {
-          statusHistory: {
-            status: 'return_partner_assigned',
-            changedAt: assignedAt,
-            actorType: 'system',
-            note: `Autonomous Reverse Dispatch: Nearest available delivery partner ${chosenPartner.name} (${chosenPartner.phoneE164}) auto-assigned (${best.distanceKm.toFixed(1)} km away, load: ${best.currentLoad + 1}/4) for reverse pickup.`,
+    ? pendingAcceptedReturn?._id
+      ? {
+          $set: {
+            'returnRequests.$.status': 'partner_assigned',
+            'returnRequests.$.reverseDeliveryPartner': partnerPayload,
           },
-        },
-      }
+          $push: {
+            'returnRequests.$.auditHistory': {
+              status: 'partner_assigned',
+              changedAt: assignedAt,
+              actorType: 'system',
+              note: `Autonomous Reverse Dispatch: ${chosenPartner.name} (${chosenPartner.phoneE164}) assigned for ${returnReqLabel}.`,
+            },
+            statusHistory: {
+              status: 'return_partner_assigned',
+              changedAt: assignedAt,
+              actorType: 'system',
+              note: `Autonomous Reverse Dispatch [${returnReqLabel}]: Nearest available delivery partner ${chosenPartner.name} (${chosenPartner.phoneE164}) auto-assigned (${best.distanceKm.toFixed(1)} km away, load: ${best.currentLoad + 1}/4) for separate product return pickup.`,
+            },
+          },
+        }
+      : {
+          $set: {
+            deliveryPartner: partnerPayload,
+            deliveryStatus: 'ASSIGNED',
+            fulfilmentStatus: 'return_partner_assigned',
+            'returnRequest.status': 'partner_assigned',
+            'returnRequest.reverseDeliveryPartner': partnerPayload,
+          },
+          $push: {
+            statusHistory: {
+              status: 'return_partner_assigned',
+              changedAt: assignedAt,
+              actorType: 'system',
+              note: `Autonomous Reverse Dispatch: Nearest available delivery partner ${chosenPartner.name} (${chosenPartner.phoneE164}) auto-assigned (${best.distanceKm.toFixed(1)} km away, load: ${best.currentLoad + 1}/4) for reverse pickup.`,
+            },
+          },
+        }
     : {
         $set: {
           deliveryPartner: partnerPayload,
@@ -254,7 +386,7 @@ export async function autoAssignBestPartnerForOrder(order: any): Promise<boolean
             status: 'delivery_partner_assigned',
             changedAt: assignedAt,
             actorType: 'system',
-            note: `Autonomous Smart Dispatch: Single Delivery Partner ${chosenPartner.name} (${chosenPartner.phoneE164}) assigned for all ${readiness.totalSellers} participating seller(s) (${best.distanceKm.toFixed(1)} km away, load: ${best.currentLoad + 1}/4).`,
+            note: `Autonomous Smart Dispatch: Single Delivery Partner ${chosenPartner.name} (${chosenPartner.phoneE164}) assigned for all ${readiness.activeSellers} active participating seller(s) (${best.distanceKm.toFixed(1)} km away, load: ${best.currentLoad + 1}/4).`,
           },
         },
       };
@@ -264,8 +396,29 @@ export async function autoAssignBestPartnerForOrder(order: any): Promise<boolean
     // Another concurrent call already assigned a partner or a seller is not ready
     return false;
   }
+
+  if (isReturn && pendingAcceptedReturn?._id) {
+    const lockedDoc = lockedOrder as any;
+    const assignedRet = Array.isArray(lockedDoc.returnRequests)
+      ? lockedDoc.returnRequests.find((r: any) => String(r._id) === String(pendingAcceptedReturn._id))
+      : undefined;
+    if (assignedRet) {
+      syncLegacyReturnRequestSnapshot(lockedDoc, assignedRet);
+    }
+    const derived = deriveParentFulfilmentStatusFromReturns(lockedDoc);
+    if (derived) {
+      lockedDoc.fulfilmentStatus = derived;
+    }
+    await lockedDoc.save().catch(() => null);
+  }
+
+  await User.updateOne(
+    { _id: chosenPartner._id, role: 'delivery_partner' },
+    { $set: { availabilityStatus: 'busy' } },
+  ).catch(() => null);
+
   logger.info(
-    `AutoDispatch: Atomically assigned order #${order.orderReference} (${isReturn ? 'Reverse' : 'Forward'}) to ${chosenPartner.name} (${chosenPartner.phoneE164})`,
+    `AutoDispatch: Atomically assigned order #${order.orderReference} (${isReturn ? `Reverse ${returnReqLabel}` : 'Forward'}) to ${chosenPartner.name} (${chosenPartner.phoneE164})`,
   );
 
   try {
@@ -294,10 +447,13 @@ export async function autoAssignBestPartnerForOrder(order: any): Promise<boolean
 /**
  * On-demand auto-assignment for a single order by ID
  */
-export async function autoAssignOrderById(orderId: string | mongoose.Types.ObjectId): Promise<boolean> {
+export async function autoAssignOrderById(
+  orderId: string | mongoose.Types.ObjectId,
+  options?: { excludePartnerIds?: string[] },
+): Promise<boolean> {
   const order = await Order.findById(orderId);
   if (!order) return false;
-  return autoAssignBestPartnerForOrder(order);
+  return autoAssignBestPartnerForOrder(order, options);
 }
 
 /**
@@ -309,7 +465,8 @@ export async function autoDispatchPendingOrders(): Promise<number> {
       {
         fulfilmentMethod: 'delivery',
         fulfilmentStatus: { $in: ['ready_for_pickup', 'delivery_failed'] },
-        'subOrders.prepStatus': { $nin: ['placed', 'confirmed', 'preparing', 'cancelled'] },
+        'subOrders.prepStatus': { $nin: ['placed', 'partially_confirmed', 'confirmed', 'preparing'] },
+        'items.itemStatus': { $ne: 'pending_confirmation' },
         $or: [
           { deliveryPartner: { $exists: false } },
           { deliveryPartner: null },
@@ -319,6 +476,14 @@ export async function autoDispatchPendingOrders(): Promise<number> {
       },
       {
         fulfilmentStatus: 'return_accepted',
+      },
+      {
+        returnRequests: {
+          $elemMatch: {
+            status: 'accepted',
+            'reverseDeliveryPartner.userId': null,
+          },
+        },
       },
     ],
   })
@@ -330,8 +495,27 @@ export async function autoDispatchPendingOrders(): Promise<number> {
   let dispatchedCount = 0;
   for (const order of unassignedOrders) {
     try {
-      const assigned = await autoAssignBestPartnerForOrder(order);
-      if (assigned) dispatchedCount += 1;
+      let currentOrder: any = order;
+      // A single combined Parent Order may have multiple distinct approved Return Requests;
+      // assign a separate Return Pickup for each unassigned accepted return.
+      const pendingReturnCount = Array.isArray(currentOrder.returnRequests)
+        ? currentOrder.returnRequests.filter(
+            (r: any) => r.status === 'accepted' && !r.reverseDeliveryPartner?.userId,
+          ).length
+        : 0;
+      const attempts = Math.max(1, pendingReturnCount);
+      for (let i = 0; i < attempts; i += 1) {
+        if (i > 0) {
+          currentOrder = await Order.findById(order._id);
+          if (!currentOrder) break;
+        }
+        const assigned = await autoAssignBestPartnerForOrder(currentOrder);
+        if (assigned) {
+          dispatchedCount += 1;
+        } else {
+          break;
+        }
+      }
     } catch (err) {
       logger.error('AutoDispatch order error', {
         orderId: String(order._id),
@@ -348,11 +532,12 @@ export async function autoDispatchPendingOrders(): Promise<number> {
 }
 
 export async function monitorSlaAndAutoEscalate(): Promise<number> {
+  const reminderCutoff = new Date(Date.now() - PARTNER_REMINDER_MS);
   const pendingAcceptanceOrders = await Order.find({
     fulfilmentMethod: 'delivery',
     fulfilmentStatus: 'delivery_partner_assigned',
-    'deliveryPartner.assignedAt': { $exists: true },
-  });
+    'deliveryPartner.assignedAt': { $lte: reminderCutoff },
+  }).select('_id orderReference deliveryPartner createdAt statusHistory');
 
   if (!pendingAcceptanceOrders.length) return 0;
 
@@ -419,6 +604,7 @@ export async function monitorSlaAndAutoEscalate(): Promise<number> {
 
 export async function processSlaAndAutoDispatch(): Promise<void> {
   try {
+    await processSellerConfirmationTimeouts();
     await autoDispatchPendingOrders();
     await monitorSlaAndAutoEscalate();
   } catch (error) {

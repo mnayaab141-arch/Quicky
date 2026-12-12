@@ -5,8 +5,10 @@ import type { InferSchemaType } from 'mongoose';
 export const FULFILMENT_STATUS_ENUM = [
   'placed',
   'order_confirmed',
+  'partially_confirmed',
   'accepted',
   'preparing',
+  'partially_cancelled',
   'ready_for_pickup',
   'delivery_partner_assigned',
   'out_for_pickup',
@@ -16,22 +18,56 @@ export const FULFILMENT_STATUS_ENUM = [
   'completed',
   'cancelled',
   'delivery_failed',
+  'hub_pending',
   'return_requested',
+  'return_cancelled',
   'return_rejected',
   'return_accepted',
   'return_partner_assigned',
   'return_picked_up',
   'return_delivered_to_seller',
+  'return_seller_refused',
   'ready_for_refund',
   'refund_completed',
 ] as const;
+
+export const ORDER_ITEM_STATUS_ENUM = [
+  'pending_confirmation',
+  'confirmed',
+  'rejected',
+  'confirmation_timeout',
+  'preparing',
+  'ready_for_pickup',
+  'picked_up',
+  'out_for_delivery',
+  'delivered',
+  'cancelled',
+] as const;
+export type OrderItemStatus = (typeof ORDER_ITEM_STATUS_ENUM)[number];
+
+export const SELLER_ITEM_REJECTION_REASON_CODES = [
+  'out_of_stock',
+  'variant_unavailable',
+  'quantity_unavailable',
+  'damaged_unsellable',
+  'expired',
+  'listing_or_price_incorrect',
+  'discontinued',
+  'shop_unable_to_fulfil',
+  'other',
+] as const;
+export type SellerItemRejectionReasonCode = (typeof SELLER_ITEM_REJECTION_REASON_CODES)[number];
 
 export const RETURN_REASON_CODES = [
   'damaged',
   'defective',
   'wrong_item',
+  'expired',
+  'missing_quantity',
+  'materially_different',
   'box_mutilated',
   'changed_mind',
+  'size_fit',
   'other',
 ] as const;
 export type ReturnReasonCode = (typeof RETURN_REASON_CODES)[number];
@@ -86,6 +122,9 @@ const orderItemSchema = new Schema(
     productId: { type: Schema.Types.ObjectId, required: true, ref: 'Product' },
     sellerId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
     variantId: { type: Schema.Types.ObjectId },
+    colorGroupId: { type: String, trim: true },
+    colorGroupName: { type: String, trim: true },
+    optionValue: { type: String, trim: true },
     sku: { type: String, trim: true },
     productName: { type: String, required: true },
     imageUrl: { type: String, trim: true },
@@ -98,8 +137,64 @@ const orderItemSchema = new Schema(
     cgstPaise: { type: Number, default: 0 },
     sgstPaise: { type: Number, default: 0 },
     igstPaise: { type: Number, default: 0 },
+    commissionCategoryKey: { type: String, trim: true },
+    commissionRatePercent: { type: Number, min: 0, max: 50 },
+    commissionPaise: { type: Number, min: 0 },
+    commissionRateVersion: { type: Number, min: 1 },
+    commissionEffectiveFrom: { type: Date, default: null },
+    policySnapshot: {
+      productId: { type: Schema.Types.ObjectId },
+      categoryId: { type: String, trim: true },
+      subcategoryId: { type: String, trim: true },
+      returnAllowed: { type: Boolean, default: false },
+      appliedRuleLevel: { type: String, default: 'product' },
+      ruleVersion: { type: String, default: 'v1.5' },
+      returnWindowHours: { type: Number, default: 48 },
+      complaintWindowHours: { type: Number, default: 48 },
+      orderCreatedAt: { type: Date },
+    },
+    itemStatus: {
+      type: String,
+      enum: [...ORDER_ITEM_STATUS_ENUM],
+      default: 'pending_confirmation',
+    },
+    confirmedAt: { type: Date },
+    confirmedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    stockRestored: { type: Boolean, default: false },
+    rejection: {
+      reasonCode: { type: String, enum: [...SELLER_ITEM_REJECTION_REASON_CODES] },
+      reasonLabel: { type: String, trim: true, maxlength: 240 },
+      explanation: { type: String, trim: true, maxlength: 1000 },
+      rejectedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+      rejectedAt: { type: Date },
+      previousStatus: { type: String, trim: true, maxlength: 40 },
+      newStatus: { type: String, trim: true, maxlength: 40 },
+      timedOut: { type: Boolean, default: false },
+    },
+    itemStatusHistory: {
+      type: [
+        {
+          status: { type: String, enum: [...ORDER_ITEM_STATUS_ENUM], required: true },
+          changedAt: { type: Date, required: true, default: Date.now },
+          actorType: { type: String, enum: ['user', 'system'], required: true, default: 'user' },
+          actorId: { type: Schema.Types.ObjectId, ref: 'User' },
+          note: { type: String, trim: true, maxlength: 500 },
+        },
+      ],
+      default: [],
+    },
+    refund: {
+      refundId: { type: String, trim: true, maxlength: 120 },
+      amountPaise: { type: Number, min: 0 },
+      status: { type: String, enum: ['pending', 'processing', 'completed', 'failed'] },
+      gateway: { type: String, enum: ['payu', 'razorpay', 'bank_transfer', 'upi'] },
+      reference: { type: String, trim: true, maxlength: 120 },
+      reason: { type: String, trim: true, maxlength: 300 },
+      initiatedAt: { type: Date },
+      processedAt: { type: Date },
+    },
   },
-  { _id: false },
+  { _id: true },
 );
 
 const addressSchema = new Schema(
@@ -155,9 +250,12 @@ const sellerPickupSchema = new Schema(
   {
     sellerId: { type: Schema.Types.ObjectId, ref: 'User' },
     sellerName: { type: String, trim: true, maxlength: 160 },
+    ownerName: { type: String, trim: true, maxlength: 160 },
     phoneE164: { type: String, trim: true, maxlength: 20 },
     address: { type: String, trim: true, maxlength: 500 },
+    locality: { type: String, trim: true, maxlength: 120 },
     city: { type: String, trim: true, maxlength: 100 },
+    pincode: { type: String, trim: true, maxlength: 12 },
     latitude: { type: Number, min: -90, max: 90 },
     longitude: { type: Number, min: -180, max: 180 },
     hasGst: { type: Boolean },
@@ -173,15 +271,23 @@ const subOrderSchema = new Schema(
   {
     sellerId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     sellerName: { type: String, trim: true, maxlength: 160, required: true },
+    ownerName: { type: String, trim: true, maxlength: 160 },
+    phoneE164: { type: String, trim: true, maxlength: 20 },
     shopAddress: { type: String, trim: true, maxlength: 500 },
+    locality: { type: String, trim: true, maxlength: 120 },
+    city: { type: String, trim: true, maxlength: 100 },
+    pincode: { type: String, trim: true, maxlength: 12 },
+    latitude: { type: Number, min: -90, max: 90 },
+    longitude: { type: Number, min: -180, max: 180 },
     subtotalPaise: { type: Number, required: true, min: 0 },
-    itemCount: { type: Number, required: true, min: 1 },
+    itemCount: { type: Number, required: true, min: 0 },
     prepStatus: {
       type: String,
-      enum: ['placed', 'confirmed', 'preparing', 'ready_for_pickup', 'picked_up', 'cancelled'],
+      enum: ['placed', 'partially_confirmed', 'confirmed', 'preparing', 'ready_for_pickup', 'picked_up', 'cancelled'],
       default: 'placed',
       required: true,
     },
+    confirmationDeadlineAt: { type: Date },
     confirmedAt: { type: Date },
     readyAt: { type: Date },
     pickedUpAt: { type: Date },
@@ -194,14 +300,23 @@ const pickupStopSchema = new Schema(
     stopIndex: { type: Number, required: true },
     sellerId: { type: Schema.Types.ObjectId, ref: 'User' },
     sellerName: { type: String, trim: true, maxlength: 160 },
+    ownerName: { type: String, trim: true, maxlength: 160 },
     phoneE164: { type: String, trim: true, maxlength: 20 },
     address: { type: String, trim: true, maxlength: 500 },
+    locality: { type: String, trim: true, maxlength: 120 },
     city: { type: String, trim: true, maxlength: 100 },
+    pincode: { type: String, trim: true, maxlength: 12 },
     latitude: { type: Number, min: -90, max: 90 },
     longitude: { type: Number, min: -180, max: 180 },
     items: {
       type: [
         {
+          itemId: { type: Schema.Types.ObjectId },
+          productId: { type: Schema.Types.ObjectId, ref: 'Product' },
+          variantId: { type: Schema.Types.ObjectId },
+          sku: { type: String, trim: true },
+          imageUrl: { type: String, trim: true },
+          variantAttributes: { type: Map, of: String, default: {} },
           productName: { type: String, required: true },
           quantity: { type: Number, required: true },
         },
@@ -212,6 +327,26 @@ const pickupStopSchema = new Schema(
     pickedUpAt: { type: Date },
   },
   { _id: false },
+);
+
+const itemRefundRecordSchema = new Schema(
+  {
+    refundKey: { type: String, required: true, trim: true, maxlength: 120 },
+    refundId: { type: String, required: true, trim: true, maxlength: 120 },
+    itemId: { type: Schema.Types.ObjectId },
+    productId: { type: Schema.Types.ObjectId, ref: 'Product' },
+    sellerId: { type: Schema.Types.ObjectId, ref: 'User' },
+    productName: { type: String, trim: true, maxlength: 200 },
+    amountPaise: { type: Number, required: true, min: 0 },
+    status: { type: String, enum: ['pending', 'processing', 'completed', 'failed'], default: 'pending', required: true },
+    gateway: { type: String, enum: ['payu', 'razorpay', 'bank_transfer', 'upi'], default: 'upi' },
+    reference: { type: String, trim: true, maxlength: 120 },
+    reason: { type: String, trim: true, maxlength: 300 },
+    initiatedAt: { type: Date, required: true, default: Date.now },
+    processedAt: { type: Date },
+    processedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+  },
+  { _id: true },
 );
 
 const deliveryPartnerSchema = new Schema(
@@ -253,17 +388,83 @@ const preDispatchInspectionSchema = new Schema(
   { _id: false },
 );
 
+const hubCustodySchema = new Schema(
+  {
+    inHub: { type: Boolean, default: false },
+    parcelType: { type: String, enum: ['forward_delivery', 'return_pickup', 'return_to_seller', 'rto'], default: 'forward_delivery' },
+    parcelHandshakePin: { type: String, trim: true, maxlength: 6 },
+    parcelHandshakePinIssuedAt: { type: Date },
+    releaseHandshakePin: { type: String, trim: true, maxlength: 6 },
+    releaseHandshakePinIssuedAt: { type: Date },
+    hubHandoverAt: { type: Date },
+    hubHandoverByPartnerId: { type: Schema.Types.ObjectId, ref: 'User' },
+    hubHandoverVerifiedByAdminId: { type: Schema.Types.ObjectId, ref: 'User' },
+    hubHandoverReason: { type: String, trim: true, maxlength: 300 },
+    parcelCondition: { type: String, trim: true, maxlength: 200 },
+    hubReleaseAt: { type: Date },
+    hubReleasedToPartnerId: { type: Schema.Types.ObjectId, ref: 'User' },
+    hubReleasedByAdminId: { type: Schema.Types.ObjectId, ref: 'User' },
+    retryCount: { type: Number, min: 0, default: 0 },
+    retryHistory: {
+      type: [
+        {
+          attemptedAt: { type: Date, default: Date.now },
+          reason: { type: String, trim: true, maxlength: 400 },
+          actorId: { type: Schema.Types.ObjectId, ref: 'User' },
+        },
+      ],
+      default: [],
+    },
+    escalatedAfter4Days: { type: Boolean, default: false },
+    escalatedAt: { type: Date },
+    finalManualResolution: { type: String, trim: true, maxlength: 600 },
+    finalManualResolvedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    finalManualResolvedAt: { type: Date },
+    incident: {
+      incidentType: { type: String, enum: ['lost', 'damaged'] },
+      description: { type: String, trim: true, maxlength: 600 },
+      reportedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+      reportedAt: { type: Date },
+      compensationTarget: { type: String, enum: ['customer', 'seller'] },
+      compensationAmountPaise: { type: Number, min: 0 },
+      resolutionStatus: { type: String, enum: ['reported', 'resolved'] },
+      transactionReference: { type: String, trim: true, maxlength: 120 },
+      resolvedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+      resolvedAt: { type: Date },
+    },
+  },
+  { _id: false },
+);
+
 const returnRequestSchema = new Schema(
   {
+    returnRequestId: { type: String, trim: true, maxlength: 40 },
+    orderItemId: { type: Schema.Types.ObjectId },
+    subOrderId: { type: Schema.Types.ObjectId },
+    productId: { type: Schema.Types.ObjectId, ref: 'Product' },
+    variantId: { type: Schema.Types.ObjectId },
+    sellerId: { type: Schema.Types.ObjectId, ref: 'User' },
+    sellerName: { type: String, trim: true, maxlength: 160 },
+    productName: { type: String, trim: true },
+    imageUrl: { type: String, trim: true },
+    variantAttributes: { type: Map, of: String, default: {} },
+    quantity: { type: Number, min: 1 },
+    unitPricePaise: { type: Number, min: 0 },
+    eligibleAmountPaise: { type: Number, min: 0 },
+    returnAllowedSnapshot: { type: Boolean, default: false },
+    requestType: { type: String, enum: ['return', 'complaint'], default: 'complaint' },
     status: {
       type: String,
       enum: [
         'requested',
+        'cancelled',
         'rejected',
         'accepted',
         'partner_assigned',
         'picked_up',
+        'hub_pending',
         'delivered_to_seller',
+        'seller_refused',
         'ready_for_refund',
         'refund_completed',
       ],
@@ -275,6 +476,29 @@ const returnRequestSchema = new Schema(
     productFaultImages: { type: [String], default: [] },
     requestedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     requestedAt: { type: Date, required: true, default: Date.now },
+    cancelledBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    cancelledAt: { type: Date },
+    cancellationReason: { type: String, trim: true, maxlength: 500 },
+    pickupTimingWindow: { type: String, enum: ['same_day', 'evening_conditional_next_day', 'next_day'] },
+    pickupTimingMessage: { type: String, trim: true, maxlength: 300 },
+    sellerReceiptConfirmed: { type: Boolean, default: false },
+    sellerReceiptConfirmedAt: { type: Date },
+    sellerRefused: { type: Boolean, default: false },
+    sellerRefusalReason: { type: String, trim: true, maxlength: 500 },
+    sellerRefusedAt: { type: Date },
+    hubCustody: { type: hubCustodySchema },
+    auditHistory: {
+      type: [
+        {
+          status: { type: String, trim: true, maxlength: 40, required: true },
+          changedAt: { type: Date, required: true, default: Date.now },
+          actorType: { type: String, enum: ['user', 'system'], default: 'user' },
+          actorId: { type: Schema.Types.ObjectId, ref: 'User' },
+          note: { type: String, trim: true, maxlength: 600 },
+        },
+      ],
+      default: [],
+    },
     arbitration: {
       decision: { type: String, enum: ['approved', 'rejected'] },
       faultAttribution: { type: String, enum: RETURN_FAULT_ATTRIBUTIONS },
@@ -299,10 +523,21 @@ const returnRequestSchema = new Schema(
     },
     escalatedToSuperAdminBy: { type: Schema.Types.ObjectId, ref: 'User' },
     escalatedToSuperAdminAt: { type: Date },
+    exceptionalResolution: {
+      approved: { type: Boolean, default: false },
+      reason: { type: String, trim: true, maxlength: 600 },
+      approvedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+      approvedAt: { type: Date },
+    },
     refund: {
       refundAmountPaise: { type: Number, min: 0 },
       deductionAmountPaise: { type: Number, min: 0, default: 0 },
       deductionNote: { type: String, trim: true },
+      gateway: { type: String, enum: ['payu', 'razorpay', 'bank_transfer', 'upi'], default: 'payu' },
+      gatewayRefundStatus: { type: String, enum: ['pending', 'processing', 'completed', 'failed', 'escalated'], default: 'pending' },
+      retryCount: { type: Number, min: 0, default: 0 },
+      lastAttemptAt: { type: Date },
+      escalatedToSuperAdminAt: { type: Date },
       bankAccountHolderName: { type: String, trim: true },
       bankAccountNumberMasked: { type: String, trim: true },
       bankName: { type: String, trim: true },
@@ -313,7 +548,7 @@ const returnRequestSchema = new Schema(
       processedAt: { type: Date },
     },
   },
-  { _id: false },
+  { _id: true },
 );
 
 const deliveryExceptionSchema = new Schema(
@@ -380,14 +615,19 @@ const orderSchema = new Schema(
     fulfilmentMethod: { type: String, enum: ['delivery', 'pickup'], required: true },
     items: { type: [orderItemSchema], required: true },
     subtotalPaise: { type: Number, required: true, min: 0 },
+    originalSubtotalPaise: { type: Number, min: 0 },
+    rejectedItemsSubtotalPaise: { type: Number, min: 0, default: 0 },
     deliveryFeePaise: { type: Number, required: true, min: 0 },
     deliveryDistanceKm: { type: Number, min: 0 },
     deliveryPartnerPayoutPaise: { type: Number, min: 0 },
     deliveryPricingSnapshot: { type: deliveryPricingSnapshotSchema },
     totalPaise: { type: Number, required: true, min: 0 },
+    originalTotalPaise: { type: Number, min: 0 },
+    confirmationDeadlineAt: { type: Date, index: true },
+    itemRefunds: { type: [itemRefundRecordSchema], default: [] },
     reservationExpiresAt: { type: Date, index: true },
     cancellationReason: { type: String, trim: true, maxlength: 300 },
-    paymentMethod: { type: String, enum: ['upi', 'cash', 'card', 'netbanking', 'doorstep_upi', 'razorpay'], required: true },
+    paymentMethod: { type: String, enum: ['upi', 'cash', 'card', 'netbanking', 'doorstep_upi', 'razorpay', 'payu'], required: true },
     paymentStatus: {
       type: String,
       enum: ['pending_verification', 'confirmed', 'rejected', 'refunded'],
@@ -400,6 +640,13 @@ const orderSchema = new Schema(
       orderId: { type: String, trim: true },
       paymentId: { type: String, trim: true },
       signature: { type: String, trim: true },
+    },
+    payu: {
+      txnid: { type: String, trim: true },
+      mihpayid: { type: String, trim: true },
+      status: { type: String, trim: true },
+      mode: { type: String, trim: true },
+      bankRefNum: { type: String, trim: true },
     },
     fulfilmentStatus: {
       type: String,
@@ -423,6 +670,15 @@ const orderSchema = new Schema(
     },
     preDispatchInspection: { type: preDispatchInspectionSchema },
     returnRequest: { type: returnRequestSchema },
+    returnRequests: { type: [returnRequestSchema], default: [] },
+    hubCustody: { type: hubCustodySchema },
+    rtoSellerReceiptConfirmed: { type: Boolean, default: false },
+    rtoSellerReceiptConfirmedAt: { type: Date },
+    rtoSellerRefused: { type: Boolean, default: false },
+    rtoSellerRefusalReason: { type: String, trim: true, maxlength: 500 },
+    assignmentReminderSentAt: { type: Date },
+    assignmentTimeoutAlertedAt: { type: Date },
+    partnerAcceptedAt: { type: Date },
     internalNotes: { type: [String], default: [] },
     deliveryStatus: {
       type: String,
@@ -458,11 +714,19 @@ orderSchema.pre('validate', function () {
   }
 });
 
+orderSchema.index({ createdAt: -1 });
 orderSchema.index({ customerId: 1, createdAt: -1 });
 orderSchema.index({ idempotencyKey: 1, customerId: 1 }, { unique: true });
 orderSchema.index({ fulfilmentStatus: 1, paymentStatus: 1, createdAt: -1 });
 orderSchema.index({ 'deliveryPartner.userId': 1, createdAt: -1 });
 orderSchema.index({ deliveryStatus: 1, createdAt: -1 });
+orderSchema.index({ 'items.sellerId': 1, createdAt: -1 });
+orderSchema.index({ 'subOrders.sellerId': 1, createdAt: -1 });
+orderSchema.index({ 'sellerPickup.sellerId': 1, createdAt: -1 });
+orderSchema.index({ 'address.city': 1, createdAt: -1 });
+orderSchema.index({ 'address.district': 1, createdAt: -1 });
+orderSchema.index({ 'sellerPickup.city': 1, createdAt: -1 });
+orderSchema.index({ 'returnRequests.status': 1, createdAt: -1 });
 
 export const Order = model('Order', orderSchema);
 export type OrderRecord = InferSchemaType<typeof orderSchema>;

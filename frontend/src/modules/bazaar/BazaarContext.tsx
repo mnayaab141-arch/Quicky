@@ -140,7 +140,7 @@ export function BazaarProvider({ children }: { children: ReactNode }) {
     } catch {
       /* ignore */
     }
-    return 'my_area';
+    return 'entire_damoh';
   });
 
   // Shop Open/Closed statuses persisted locally

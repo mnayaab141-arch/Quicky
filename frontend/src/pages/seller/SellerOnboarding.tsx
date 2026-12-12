@@ -745,6 +745,7 @@ export function SellerOnboardingPage({
   const [declaredShelfLife, setDeclaredShelfLife] = useState<'30_60' | '60_90' | '90_180' | '180_PLUS'>('90_180');
   const [fssaiNumber, setFssaiNumber] = useState('');
   const [foodPolicyConfirmed, setFoodPolicyConfirmed] = useState(false);
+  const [commissionPolicyAccepted, setCommissionPolicyAccepted] = useState(false);
 
   // Live RBI IFSC Verification Effect
   useEffect(() => {
@@ -817,7 +818,8 @@ export function SellerOnboardingPage({
     storeDisplayName.trim() &&
     shgLeaderName.trim() &&
     district.trim() &&
-    isFoodCompliant
+    isFoodCompliant &&
+    commissionPolicyAccepted
   );
 
   // Dual Rural (NRLM) & Urban (NULM) SHG Code Auto-Fill Handler
@@ -1002,6 +1004,10 @@ export function SellerOnboardingPage({
         setError('Please confirm your operational district (Damoh).');
         return false;
       }
+      if (!commissionPolicyAccepted) {
+        setError("Please accept Quicky's category-based commission policy.");
+        return false;
+      }
       if (isFoodSeller || category === 'FOOD') {
         const cleanFssai = fssaiNumber.trim();
         if (!cleanFssai || !/^\d{14}$/.test(cleanFssai)) {
@@ -1043,6 +1049,7 @@ export function SellerOnboardingPage({
     const effectiveStoreName = storeDisplayName || `${shgName} Seller`;
 
     const payload: SellerOnboardingPayload = {
+      commissionPolicyAccepted: true,
       phone: phone.trim(),
       taxDetails: {
         hasGst: gstMode === 'GSTIN',
@@ -2720,6 +2727,17 @@ export function SellerOnboardingPage({
                     </label>
                   </div>
                 )}
+
+                <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '0.84rem', color: '#334155', cursor: 'pointer', padding: '8px 10px', background: '#f8fafc', borderRadius: '8px', border: '1px solid #cbd5e1' }}>
+                  <input
+                    type="checkbox"
+                    required
+                    checked={commissionPolicyAccepted}
+                    onChange={(e) => setCommissionPolicyAccepted(e.target.checked)}
+                    style={{ marginTop: '2px', cursor: 'pointer' }}
+                  />
+                  <span>I accept Quicky's category-based commission policy. Quicky sets the rate automatically for each product category; Sellers do not choose a commission rate.</span>
+                </label>
 
                 <div style={{ background: '#ecfdf5', border: '1px solid #a7f3d0', borderRadius: '8px', padding: '14px' }}>
                   <p style={{ margin: 0, color: '#065f46', fontSize: '0.9rem', fontWeight: 700 }}>

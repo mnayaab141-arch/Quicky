@@ -103,81 +103,138 @@ export const OrderReceiptsModal: React.FC<OrderReceiptsModalProps> = ({
     }
   };
 
-  const renderSellerSection = (seller: OrderDocumentSellerSnapshot, idx: number) => (
-    <div
-      key={`${seller.sellerId}-${idx}`}
-      style={{
-        border: '1px solid #e2e8f0',
-        borderRadius: 10,
-        marginBottom: 14,
-        overflow: 'hidden',
-      }}
-    >
+  const renderSellerSection = (seller: OrderDocumentSellerSnapshot, idx: number, mode: 'customer' | 'seller') => {
+    const isSellerBill = mode === 'seller';
+    return (
       <div
+        key={`${seller.sellerId}-${idx}`}
         style={{
-          background: '#f8fafc',
-          padding: '10px 14px',
-          borderBottom: '1px solid #e2e8f0',
-          display: 'flex',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 8,
+          border: '1px solid #e2e8f0',
+          borderRadius: 10,
+          marginBottom: 14,
+          overflow: 'hidden',
         }}
       >
-        <div>
-          <div style={{ fontWeight: 800, fontSize: 13.5, color: '#0f172a' }}>{seller.shopName}</div>
-          <div style={{ fontSize: 11.5, color: '#475569' }}>
-            {[seller.address, seller.phone].filter(Boolean).join(' · ') || 'Seller details on file'}
+        <div
+          style={{
+            background: '#f8fafc',
+            padding: '10px 14px',
+            borderBottom: '1px solid #e2e8f0',
+            display: 'flex',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 8,
+          }}
+        >
+          <div>
+            <div style={{ fontWeight: 800, fontSize: 13.5, color: '#0f172a' }}>{seller.shopName}</div>
+            <div style={{ fontSize: 11.5, color: '#475569' }}>
+              {[seller.address, seller.phone].filter(Boolean).join(' · ') || 'Seller details on file'}
+            </div>
+          </div>
+          <div style={{ textAlign: 'right', fontSize: 11.5 }}>
+            <div style={{ fontWeight: 700, color: '#5b3fd9' }}>{seller.taxStatusLabel}</div>
+            {seller.documentNumber && (
+              <div style={{ fontFamily: 'monospace', color: '#475569' }}>Doc #: {seller.documentNumber}</div>
+            )}
           </div>
         </div>
-        <div style={{ textAlign: 'right', fontSize: 11.5 }}>
-          <div style={{ fontWeight: 700, color: '#5b3fd9' }}>{seller.taxStatusLabel}</div>
-          {seller.documentNumber && (
-            <div style={{ fontFamily: 'monospace', color: '#475569' }}>Doc #: {seller.documentNumber}</div>
-          )}
+
+        <div style={{ overflowX: 'auto' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, color: '#0f172a' }}>
+            <thead>
+              <tr style={{ background: '#f1f5f9', textAlign: 'left' }}>
+                <th style={{ padding: '8px 10px', color: '#334155' }}>Product &amp; Variant</th>
+                <th style={{ padding: '8px 8px', textAlign: 'center', color: '#334155' }}>Qty</th>
+                <th style={{ padding: '8px 8px', textAlign: 'right', color: '#334155' }}>Before Comm.</th>
+                {isSellerBill ? (
+                  <>
+                    <th style={{ padding: '8px 8px', textAlign: 'right', color: '#334155' }}>Comm. Rate</th>
+                    <th style={{ padding: '8px 8px', textAlign: 'right', color: '#334155' }}>Quicky Comm.</th>
+                    {seller.hasGst && <th style={{ padding: '8px 8px', textAlign: 'right', color: '#334155' }}>Tax</th>}
+                    <th style={{ padding: '8px 10px', textAlign: 'right', color: '#334155' }}>Net to Seller</th>
+                  </>
+                ) : (
+                  <>
+                    <th style={{ padding: '8px 8px', textAlign: 'right', color: '#334155' }}>Quicky Comm.</th>
+                    {seller.hasGst && <th style={{ padding: '8px 8px', textAlign: 'right', color: '#334155' }}>Tax</th>}
+                    <th style={{ padding: '8px 10px', textAlign: 'right', color: '#334155' }}>Final Paid</th>
+                  </>
+                )}
+              </tr>
+            </thead>
+            <tbody>
+              {seller.items.map((item, i) => {
+                const taxPaise = (item.cgstPaise || 0) + (item.sgstPaise || 0) + (item.igstPaise || 0);
+                const commPaise = item.commissionPaise ?? 0;
+                const beforeCommPaise =
+                  item.amountBeforeCommissionPaise ?? Math.max(0, item.lineTotalPaise - commPaise);
+                const sellerNetPaise =
+                  item.sellerNetPayablePaise ?? Math.max(0, item.lineTotalPaise - commPaise);
+                const commRate = item.commissionRatePercent;
+                return (
+                  <tr key={i} style={{ borderTop: '1px solid #e2e8f0' }}>
+                    <td style={{ padding: '8px 10px' }}>
+                      <div style={{ fontWeight: 700, color: '#0f172a' }}>{item.productName}</div>
+                      <div style={{ fontSize: 11, color: '#64748b' }}>
+                        {[item.variantLabel, item.sku ? `SKU: ${item.sku}` : '', item.hsnCode ? `HSN: ${item.hsnCode}` : '']
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </div>
+                      {isSellerBill && (
+                        <div style={{ fontSize: 10.5, fontWeight: 700, color: '#5b3fd9', marginTop: 2 }}>
+                          Customer Paid (Direct Return Refund): {fmtInr(item.lineTotalPaise)}
+                        </div>
+                      )}
+                    </td>
+                    <td style={{ padding: '8px 8px', textAlign: 'center', fontWeight: 700 }}>{item.quantity}</td>
+                    <td style={{ padding: '8px 8px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      {fmtInr(beforeCommPaise)}
+                    </td>
+                    {isSellerBill ? (
+                      <>
+                        <td style={{ padding: '8px 8px', textAlign: 'right', whiteSpace: 'nowrap', color: '#5b3fd9', fontWeight: 700 }}>
+                          {commRate != null ? `${commRate}%` : '—'}
+                        </td>
+                        <td style={{ padding: '8px 8px', textAlign: 'right', whiteSpace: 'nowrap', color: '#b91c1c', fontWeight: 700 }}>
+                          {fmtInr(commPaise)}
+                        </td>
+                        {seller.hasGst && (
+                          <td style={{ padding: '8px 8px', textAlign: 'right', fontSize: 11 }}>
+                            {item.gstRate > 0 ? `${item.gstRate}% (${fmtInr(taxPaise)})` : '0%'}
+                          </td>
+                        )}
+                        <td style={{ padding: '8px 10px', textAlign: 'right', fontWeight: 800, color: '#15803d', whiteSpace: 'nowrap' }}>
+                          {fmtInr(sellerNetPaise)}
+                        </td>
+                      </>
+                    ) : (
+                      <>
+                        <td style={{ padding: '8px 8px', textAlign: 'right', whiteSpace: 'nowrap', color: '#5b3fd9', fontWeight: 600 }}>
+                          {fmtInr(commPaise)}
+                          {commRate != null ? (
+                            <span style={{ fontSize: 10.5, color: '#64748b', marginLeft: 3 }}>({commRate}%)</span>
+                          ) : null}
+                        </td>
+                        {seller.hasGst && (
+                          <td style={{ padding: '8px 8px', textAlign: 'right', fontSize: 11 }}>
+                            {item.gstRate > 0 ? `${item.gstRate}% (${fmtInr(taxPaise)})` : '0%'}
+                          </td>
+                        )}
+                        <td style={{ padding: '8px 10px', textAlign: 'right', fontWeight: 800, whiteSpace: 'nowrap' }}>
+                          {fmtInr(item.lineTotalPaise)}
+                        </td>
+                      </>
+                    )}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       </div>
-
-      <div style={{ overflowX: 'auto' }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5, color: '#0f172a' }}>
-          <thead>
-            <tr style={{ background: '#f1f5f9', textAlign: 'left' }}>
-              <th style={{ padding: '8px 12px', color: '#334155' }}>Item &amp; Variant</th>
-              <th style={{ padding: '8px 10px', textAlign: 'center', color: '#334155' }}>Qty</th>
-              <th style={{ padding: '8px 10px', textAlign: 'right', color: '#334155' }}>Unit Price</th>
-              {seller.hasGst && <th style={{ padding: '8px 10px', textAlign: 'right', color: '#334155' }}>Tax</th>}
-              <th style={{ padding: '8px 12px', textAlign: 'right', color: '#334155' }}>Line Total</th>
-            </tr>
-          </thead>
-          <tbody>
-            {seller.items.map((item, i) => {
-              const taxPaise = (item.cgstPaise || 0) + (item.sgstPaise || 0) + (item.igstPaise || 0);
-              return (
-                <tr key={i} style={{ borderTop: '1px solid #e2e8f0' }}>
-                  <td style={{ padding: '8px 12px' }}>
-                    <div style={{ fontWeight: 700, color: '#0f172a' }}>{item.productName}</div>
-                    <div style={{ fontSize: 11, color: '#64748b' }}>
-                      {[item.variantLabel, item.sku ? `SKU: ${item.sku}` : '', item.hsnCode ? `HSN: ${item.hsnCode}` : '']
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </div>
-                  </td>
-                  <td style={{ padding: '8px 10px', textAlign: 'center' }}>{item.quantity}</td>
-                  <td style={{ padding: '8px 10px', textAlign: 'right' }}>{fmtInr(item.unitPricePaise)}</td>
-                  {seller.hasGst && (
-                    <td style={{ padding: '8px 10px', textAlign: 'right', fontSize: 11.5 }}>
-                      {item.gstRate > 0 ? `${item.gstRate}% (${fmtInr(taxPaise)})` : '0%'}
-                    </td>
-                  )}
-                  <td style={{ padding: '8px 12px', textAlign: 'right', fontWeight: 700 }}>{fmtInr(item.lineTotalPaise)}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <div
@@ -381,7 +438,7 @@ export const OrderReceiptsModal: React.FC<OrderReceiptsModalProps> = ({
               }}
             >
               <div>
-                <QuickyLogo size={32} />
+                <QuickyLogo height={32} />
                 <div style={{ fontSize: 11.5, color: '#475569', marginTop: 6 }}>
                   {[snap.brand.supportPhone ? `Support: ${snap.brand.supportPhone}` : '', snap.brand.supportEmail || '']
                     .filter(Boolean)
@@ -436,8 +493,8 @@ export const OrderReceiptsModal: React.FC<OrderReceiptsModalProps> = ({
             </div>
 
             {/* Seller-wise sections */}
-            {snap.seller && renderSellerSection(snap.seller, 0)}
-            {snap.sellers && snap.sellers.map((s, idx) => renderSellerSection(s, idx))}
+            {snap.seller && renderSellerSection(snap.seller, 0, 'seller')}
+            {snap.sellers && snap.sellers.map((s, idx) => renderSellerSection(s, idx, 'customer'))}
 
             {/* Refund / Credit Note section */}
             {snap.refund && (
@@ -479,8 +536,24 @@ export const OrderReceiptsModal: React.FC<OrderReceiptsModalProps> = ({
               </div>
 
               <div style={{ border: '1px solid #e2e8f0', borderRadius: 10, padding: 14, fontSize: 12.5 }}>
+                {snap.summary.totalBeforeCommissionPaise != null && snap.summary.totalCommissionPaise != null && (
+                  <>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', padding: '3px 0' }}>
+                      <span style={{ color: '#475569' }}>Product Amount Before Commission</span>
+                      <span>{fmtInr(snap.summary.totalBeforeCommissionPaise)}</span>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', padding: '3px 0', color: snap.seller ? '#b91c1c' : '#5b3fd9' }}>
+                      <span>
+                        {snap.seller ? 'Quicky Commission Charged' : 'Quicky Commission (Included)'}
+                      </span>
+                      <strong>{fmtInr(snap.summary.totalCommissionPaise)}</strong>
+                    </div>
+                  </>
+                )}
                 <div style={{ display: 'flex', justifyContent: 'space-between', padding: '3px 0' }}>
-                  <span style={{ color: '#475569' }}>Total Product Value</span>
+                  <span style={{ color: '#475569' }}>
+                    {snap.seller ? 'Total Paid by Customer (Goods)' : 'Total Product Value (Final Paid)'}
+                  </span>
                   <strong>{fmtInr(snap.summary.subtotalPaise)}</strong>
                 </div>
                 {snap.summary.totalDiscountPaise > 0 && (
@@ -504,24 +577,80 @@ export const OrderReceiptsModal: React.FC<OrderReceiptsModalProps> = ({
                   </div>
                 )}
                 <div style={{ borderTop: '1px dashed #cbd5e1', margin: '8px 0' }} />
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 15, fontWeight: 900, color: '#5b3fd9' }}>
-                  <span>Final Amount Payable</span>
-                  <span>{fmtInr(snap.summary.totalPayablePaise)}</span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0 0', fontSize: 12 }}>
-                  <span style={{ color: '#475569' }}>Amount Paid</span>
-                  <strong style={{ color: snap.payment.isConfirmed ? '#15803d' : '#64748b' }}>
-                    {fmtInr(snap.summary.amountPaidPaise)}
-                  </strong>
-                </div>
-                {snap.summary.outstandingPaise > 0 && (
-                  <div style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 0 0', fontSize: 12, color: '#b45309', fontWeight: 700 }}>
-                    <span>Outstanding Balance</span>
-                    <span>{fmtInr(snap.summary.outstandingPaise)}</span>
-                  </div>
+                {snap.seller && snap.summary.totalSellerNetPayablePaise != null ? (
+                  <>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 15, fontWeight: 900, color: '#15803d' }}>
+                      <span>Net Amount Payable to Seller</span>
+                      <span>{fmtInr(snap.summary.totalSellerNetPayablePaise)}</span>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0 0', fontSize: 12 }}>
+                      <span style={{ color: '#475569' }}>Customer Paid (Full Direct Return Refund)</span>
+                      <strong style={{ color: '#5b3fd9' }}>{fmtInr(snap.summary.subtotalPaise)}</strong>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 15, fontWeight: 900, color: '#5b3fd9' }}>
+                      <span>Final Amount Payable</span>
+                      <span>{fmtInr(snap.summary.totalPayablePaise)}</span>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0 0', fontSize: 12 }}>
+                      <span style={{ color: '#475569' }}>Amount Paid</span>
+                      <strong style={{ color: snap.payment.isConfirmed ? '#15803d' : '#64748b' }}>
+                        {fmtInr(snap.summary.amountPaidPaise)}
+                      </strong>
+                    </div>
+                    {snap.summary.outstandingPaise > 0 && (
+                      <div style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 0 0', fontSize: 12, color: '#b45309', fontWeight: 700 }}>
+                        <span>Outstanding Balance</span>
+                        <span>{fmtInr(snap.summary.outstandingPaise)}</span>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             </div>
+
+            {/* Commission Transparency & Direct Physical Shop Return Policy Notice */}
+            {snap.summary.totalCommissionPaise != null && (
+              <div
+                style={{
+                  marginTop: 14,
+                  padding: '11px 14px',
+                  borderRadius: 10,
+                  background: snap.seller ? '#fffbeb' : '#f5f3ff',
+                  border: `1px solid ${snap.seller ? '#fde68a' : '#ddd6fe'}`,
+                  fontSize: 11.5,
+                  color: '#334155',
+                  lineHeight: 1.55,
+                }}
+              >
+                <div style={{ fontWeight: 800, color: snap.seller ? '#92400e' : '#4c1d95', marginBottom: 4 }}>
+                  {snap.seller
+                    ? 'Seller Commission Disclosure & Direct Physical Shop Return Rule'
+                    : 'Commission Transparency & Direct Physical Shop Return Notice'}
+                </div>
+                {snap.seller ? (
+                  <>
+                    <div>
+                      • Quicky commission is calculated product-wise on the discounted selling price using the applicable category rate and deducted from Seller settlement.
+                    </div>
+                    <div>
+                      • <strong>Direct Physical Shop Return:</strong> If the Customer returns a product directly at your physical shop and you accept it, you must refund the <strong>full actual amount paid by the Customer for that product through Quicky (including Quicky commission)</strong> — not only your net settlement amount. Quicky does not participate in, record, or reimburse commission for Direct Physical Shop Returns.
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div>
+                      • <strong>Commission Disclosure:</strong> Quicky commission is shown separately per product for transparency. It is <strong>already included</strong> in the Final Amount Paid by you and is <strong>not charged a second time</strong>.
+                    </div>
+                    <div>
+                      • <strong>Direct Physical Shop Return:</strong> If you physically visit the Seller&apos;s shop to return a product and the Seller accepts it, the Seller must refund the <strong>full actual amount you paid for that product through Quicky (including Quicky commission)</strong>. Direct Physical Shop Returns are handled entirely between Customer and Seller outside Quicky.
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
 
             {/* Legal Disclaimer & Tax Compliance Notes */}
             <div style={{ marginTop: 16, paddingTop: 12, borderTop: '1px solid #e2e8f0', fontSize: 11.5, color: '#64748b', lineHeight: 1.5 }}>

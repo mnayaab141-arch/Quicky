@@ -84,14 +84,26 @@ describe('One Parent Order = One Delivery Partner (All Sellers Ready Rule)', () 
     expect(assigned.overallReadinessStatus).toBe('assigned');
   });
 
-  it('blocks assignment if any seller sub-order is cancelled', () => {
-    const cancelledSub = evaluateParentOrderReadiness({
+  it('allows remaining active sellers to be assigned if one seller sub-order is cancelled, and blocks only when all sellers are cancelled', () => {
+    const partialCancelledSub = evaluateParentOrderReadiness({
       fulfilmentMethod: 'delivery',
-      fulfilmentStatus: 'preparing',
+      fulfilmentStatus: 'ready_for_pickup',
       subOrders: makeSubOrders(['ready_for_pickup', 'cancelled']),
     });
-    expect(cancelledSub.allSellersReady).toBe(false);
-    expect(cancelledSub.isEligibleForPartnerAssignment).toBe(false);
-    expect(cancelledSub.overallReadinessStatus).toBe('cancelled');
+    expect(partialCancelledSub.activeSellers).toBe(1);
+    expect(partialCancelledSub.cancelledSellers).toBe(1);
+    expect(partialCancelledSub.allSellersReady).toBe(true);
+    expect(partialCancelledSub.isEligibleForPartnerAssignment).toBe(true);
+    expect(partialCancelledSub.overallReadinessStatus).toBe('ready_for_assignment');
+
+    const allCancelledSub = evaluateParentOrderReadiness({
+      fulfilmentMethod: 'delivery',
+      fulfilmentStatus: 'preparing',
+      subOrders: makeSubOrders(['cancelled', 'cancelled']),
+    });
+    expect(allCancelledSub.activeSellers).toBe(0);
+    expect(allCancelledSub.allSellersReady).toBe(false);
+    expect(allCancelledSub.isEligibleForPartnerAssignment).toBe(false);
+    expect(allCancelledSub.overallReadinessStatus).toBe('cancelled');
   });
 });

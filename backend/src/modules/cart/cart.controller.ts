@@ -27,6 +27,11 @@ import { searchAddress } from '../auth/geocoding.service.js';
 export interface HydratedCartLine {
   productId: string;
   variantId: string | null;
+  colorGroupId: string | null;
+  colorGroupName: string | null;
+  optionValue: string | null;
+  variantSku: string | null;
+  variantAttributes: Record<string, string>;
   sellerId: string | null;
   shopName: string;
   productName: string;
@@ -49,6 +54,22 @@ export interface HydratedCartLine {
   shopLatitude: number | null;
   shopLongitude: number | null;
   blockerReason: string | null;
+}
+
+function normalizeVariantAttributes(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object') return {};
+  if (raw instanceof Map) {
+    const out: Record<string, string> = {};
+    for (const [k, v] of raw.entries()) {
+      if (v !== undefined && v !== null) out[String(k)] = String(v);
+    }
+    return out;
+  }
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (v !== undefined && v !== null) out[k] = String(v);
+  }
+  return out;
 }
 
 export async function hydrateCartForUser(
@@ -120,6 +141,11 @@ export async function hydrateCartForUser(
       const unavailableLine: HydratedCartLine = {
         productId: pid,
         variantId: vid,
+        colorGroupId: (item as { colorGroupId?: string | null }).colorGroupId ?? null,
+        colorGroupName: (item as { colorGroupName?: string | null }).colorGroupName ?? null,
+        optionValue: (item as { optionValue?: string | null }).optionValue ?? null,
+        variantSku: (item as { variantSku?: string | null }).variantSku ?? null,
+        variantAttributes: normalizeVariantAttributes((item as { variantAttributes?: unknown }).variantAttributes),
         sellerId: item.sellerId ? String(item.sellerId) : null,
         shopName: 'Local Shop',
         productName: product?.name ?? 'Unavailable Product',
@@ -170,11 +196,29 @@ export async function hydrateCartForUser(
 
     let availableStock = Number(product.stock ?? 0);
     let currentUnitPricePaise = Number(product.pricePaise);
+    let colorGroupId: string | null = (item as { colorGroupId?: string | null }).colorGroupId ?? null;
+    let colorGroupName: string | null = (item as { colorGroupName?: string | null }).colorGroupName ?? null;
+    let optionValue: string | null = (item as { optionValue?: string | null }).optionValue ?? null;
+    let variantSku: string | null = (item as { variantSku?: string | null }).variantSku ?? null;
+    let variantAttributes: Record<string, string> = normalizeVariantAttributes(
+      (item as { variantAttributes?: unknown }).variantAttributes,
+    );
+    let variantImageUrl: string | null = (item as { variantImageUrl?: string | null }).variantImageUrl ?? null;
     if (product.variants && product.variants.length > 0 && vid) {
-      const variant = product.variants.find((v) => String(v._id) === vid);
-      availableStock = variant ? Number(variant.stock ?? 0) : 0;
-      if (variant && typeof (variant as { pricePaise?: number }).pricePaise === 'number') {
-        currentUnitPricePaise = (variant as { pricePaise?: number }).pricePaise!;
+      const variant = product.variants.find((v) => String(v._id) === vid) as any;
+      const variantEnabled = variant ? variant.isAvailable !== false : false;
+      availableStock = variant && variantEnabled ? Number(variant.stock ?? 0) : 0;
+      if (variant && typeof variant.pricePaise === 'number') {
+        currentUnitPricePaise = variant.pricePaise;
+      }
+      if (variant) {
+        variantSku = variant.sku ?? variantSku;
+        const fromVariant = normalizeVariantAttributes(variant.attributes);
+        if (Object.keys(fromVariant).length > 0) variantAttributes = fromVariant;
+        colorGroupId = variant.colorGroupId ?? colorGroupId;
+        colorGroupName = variant.colorGroupName ?? fromVariant.Colour ?? fromVariant.Color ?? colorGroupName;
+        optionValue = variant.optionValue ?? fromVariant.Size ?? fromVariant.Unit ?? fromVariant.Weight ?? fromVariant.Volume ?? optionValue;
+        if (Array.isArray(variant.imageUrls) && variant.imageUrls[0]) variantImageUrl = variant.imageUrls[0];
       }
     }
 
@@ -184,7 +228,7 @@ export async function hydrateCartForUser(
     const priceIncreased = priceDeltaPaise > 0;
     const isOutOfStock = availableStock <= 0 || availableStock < item.quantity;
     const effectiveMinQuantity = Math.max(
-      Number(product.minOrderQuantity ?? 1),
+      1,
       minLineSubtotalPaise > 0 ? Math.ceil(minLineSubtotalPaise / Math.max(currentUnitPricePaise, 1)) : 1,
     );
     const meetsMinSubtotal = lineTotalPaise >= minLineSubtotalPaise;
@@ -208,11 +252,16 @@ export async function hydrateCartForUser(
     hydrated.push({
       productId: pid,
       variantId: vid,
+      colorGroupId,
+      colorGroupName,
+      optionValue,
+      variantSku,
+      variantAttributes,
       sellerId,
       shopName,
       productName: product.name,
       slug: product.slug,
-      imageUrl: product.imageUrls?.[0] ?? null,
+      imageUrl: variantImageUrl ?? product.imageUrls?.[0] ?? null,
       quantity: item.quantity,
       addedUnitPricePaise: item.addedUnitPricePaise,
       currentUnitPricePaise,
@@ -247,29 +296,59 @@ export async function hydrateCartForUser(
   };
 }
 
-async function resolveCurrentUnitPrice(productId: string, variantId?: string): Promise<{ sellerId: mongoose.Types.ObjectId | null; unitPricePaise: number }> {
+async function resolveCurrentUnitPrice(productId: string, variantId?: string): Promise<{
+  sellerId: mongoose.Types.ObjectId | null;
+  unitPricePaise: number;
+  colorGroupId: string | null;
+  colorGroupName: string | null;
+  optionValue: string | null;
+  variantSku: string | null;
+  variantAttributes: Record<string, string>;
+  variantImageUrl: string | null;
+}> {
   const product = await Product.findOne({ _id: productId, isActive: true, isArchived: false, approvalStatus: 'approved' })
-    .select('sellerId pricePaise variants stock')
+    .select('sellerId pricePaise masterSku imageUrls variants stock')
     .lean();
   if (!product) {
     throw new AppError(404, 'PRODUCT_UNAVAILABLE', 'This product is not available.');
   }
   let unitPricePaise = Number(product.pricePaise);
+  let colorGroupId: string | null = null;
+  let colorGroupName: string | null = null;
+  let optionValue: string | null = null;
+  let variantSku: string | null = product.masterSku ?? null;
+  let variantAttributes: Record<string, string> = {};
+  let variantImageUrl: string | null = product.imageUrls?.[0] ?? null;
+
   if (product.variants && product.variants.length > 0) {
     if (!variantId) {
       throw new AppError(400, 'VARIANT_REQUIRED', 'Please select a product variant.');
     }
-    const variant = product.variants.find((v) => String(v._id) === variantId);
-    if (!variant) {
+    const variant = product.variants.find((v) => String(v._id) === variantId) as any;
+    if (!variant || variant.isAvailable === false) {
       throw new AppError(404, 'VARIANT_UNAVAILABLE', 'Selected variant is not available.');
     }
-    if (typeof (variant as { pricePaise?: number }).pricePaise === 'number') {
-      unitPricePaise = (variant as { pricePaise?: number }).pricePaise!;
+    if (typeof variant.pricePaise === 'number') {
+      unitPricePaise = variant.pricePaise;
+    }
+    variantAttributes = normalizeVariantAttributes(variant.attributes);
+    colorGroupId = variant.colorGroupId ?? null;
+    colorGroupName = variant.colorGroupName ?? variantAttributes.Colour ?? variantAttributes.Color ?? null;
+    optionValue = variant.optionValue ?? variantAttributes.Size ?? variantAttributes.Unit ?? variantAttributes.Weight ?? variantAttributes.Volume ?? null;
+    variantSku = variant.sku ?? variantSku;
+    if (Array.isArray(variant.imageUrls) && variant.imageUrls[0]) {
+      variantImageUrl = variant.imageUrls[0];
     }
   }
   return {
     sellerId: product.sellerId ? new mongoose.Types.ObjectId(String(product.sellerId)) : null,
     unitPricePaise,
+    colorGroupId,
+    colorGroupName,
+    optionValue,
+    variantSku,
+    variantAttributes,
+    variantImageUrl,
   };
 }
 
@@ -281,7 +360,7 @@ export const getCartController: RequestHandler = async (req, res) => {
 export const addCartItemController: RequestHandler = async (req, res) => {
   const userId = authenticatedUserId(req);
   const input = addCartItemSchema.parse(req.body);
-  const { sellerId, unitPricePaise } = await resolveCurrentUnitPrice(input.productId, input.variantId);
+  const resolved = await resolveCurrentUnitPrice(input.productId, input.variantId);
 
   let cart = await Cart.findOne({ userId });
   if (!cart) {
@@ -297,9 +376,15 @@ export const addCartItemController: RequestHandler = async (req, res) => {
     cart.items.push({
       productId: new mongoose.Types.ObjectId(input.productId),
       variantId: input.variantId ? new mongoose.Types.ObjectId(input.variantId) : null,
-      sellerId,
+      colorGroupId: resolved.colorGroupId,
+      colorGroupName: resolved.colorGroupName,
+      optionValue: resolved.optionValue,
+      variantSku: resolved.variantSku,
+      variantAttributes: resolved.variantAttributes,
+      variantImageUrl: resolved.variantImageUrl,
+      sellerId: resolved.sellerId,
       quantity: input.quantity,
-      addedUnitPricePaise: unitPricePaise,
+      addedUnitPricePaise: resolved.unitPricePaise,
       addedAt: new Date(),
     });
   }
@@ -321,13 +406,19 @@ export const updateCartItemController: RequestHandler = async (req, res) => {
   );
   if (idx === -1) {
     if (input.quantity > 0) {
-      const { sellerId, unitPricePaise } = await resolveCurrentUnitPrice(input.productId, input.variantId);
+      const resolved = await resolveCurrentUnitPrice(input.productId, input.variantId);
       cart.items.push({
         productId: new mongoose.Types.ObjectId(input.productId),
         variantId: input.variantId ? new mongoose.Types.ObjectId(input.variantId) : null,
-        sellerId,
+        colorGroupId: resolved.colorGroupId,
+        colorGroupName: resolved.colorGroupName,
+        optionValue: resolved.optionValue,
+        variantSku: resolved.variantSku,
+        variantAttributes: resolved.variantAttributes,
+        variantImageUrl: resolved.variantImageUrl,
+        sellerId: resolved.sellerId,
         quantity: input.quantity,
-        addedUnitPricePaise: unitPricePaise,
+        addedUnitPricePaise: resolved.unitPricePaise,
         addedAt: new Date(),
       });
     }
@@ -365,7 +456,7 @@ export const mergeCartController: RequestHandler = async (req, res) => {
 
   for (const item of items) {
     try {
-      const { sellerId, unitPricePaise } = await resolveCurrentUnitPrice(item.productId, item.variantId);
+      const resolved = await resolveCurrentUnitPrice(item.productId, item.variantId);
       const existing = cart.items.find(
         (line) => String(line.productId) === item.productId && (line.variantId ? String(line.variantId) : undefined) === item.variantId,
       );
@@ -375,9 +466,15 @@ export const mergeCartController: RequestHandler = async (req, res) => {
         cart.items.push({
           productId: new mongoose.Types.ObjectId(item.productId),
           variantId: item.variantId ? new mongoose.Types.ObjectId(item.variantId) : null,
-          sellerId,
+          colorGroupId: resolved.colorGroupId,
+          colorGroupName: resolved.colorGroupName,
+          optionValue: resolved.optionValue,
+          variantSku: resolved.variantSku,
+          variantAttributes: resolved.variantAttributes,
+          variantImageUrl: resolved.variantImageUrl,
+          sellerId: resolved.sellerId,
           quantity: item.quantity,
-          addedUnitPricePaise: unitPricePaise,
+          addedUnitPricePaise: resolved.unitPricePaise,
           addedAt: new Date(),
         });
       }

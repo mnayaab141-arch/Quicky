@@ -4,22 +4,163 @@ import mongoose from 'mongoose';
 import { randomBytes } from 'node:crypto';
 import { User } from '../auth/user.model.js';
 import { Order } from '../orders/order.model.js';
-import { resolveOrderPartnerPayoutPaise } from '../orders/order.service.js';
+import { INACTIVE_ITEM_STATUSES } from '../orders/orderItemProcessing.js';
+import { calculateSellerCommissionPaise } from '../catalog/commissionRates.js';
+import { computePartnerTripPayoutPaise, PARTNER_PAYOUT_FULFILMENT_STATUSES, resolveOrderPartnerPayoutPaise } from '../orders/order.service.js';
 import { PenaltyLedger } from '../orders/penaltyLedger.model.js';
 import { PayoutRecord } from './payoutRecord.model.js';
 import { SellerApplication } from '../seller/sellerApplication.model.js';
 import { Seller } from '../../models/Seller.js';
+import { DeliveryPartner } from '../../models/DeliveryPartner.js';
 import { computeSellerStatutoryTaxSummary, getIndianFinancialYearBounds } from '../catalog/pricingTaxEngine.js';
 import { DeliveryPartnerApplication } from '../cityAdmin/deliveryPartnerApplication.model.js';
 import { authenticatedUserId } from '../../utils/authenticatedUser.js';
 import { sendData } from '../../utils/apiResponse.js';
 import { AppError } from '../../utils/AppError.js';
 import { AuditLog } from '../audit/auditLog.model.js';
+import { decryptBankAccountNumber } from '../../utils/bankCrypto.js';
 
 function generatePayoutReference(): string {
   const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
   const rand = randomBytes(3).toString('hex').toUpperCase();
   return `PAY-${dateStr}-${rand}`;
+}
+
+export const CITY_ADMIN_DAILY_RATE_PAISE = 10_000; // PRD confirmed: ₹100 per eligible calendar day
+
+export function getCityAdminIncentivePercent(ratingStars?: number | null): number {
+  if (!ratingStars || ratingStars <= 2) return 0;
+  if (ratingStars === 3) return 2;
+  if (ratingStars === 4) return 4;
+  return 5;
+}
+
+export function computeCityAdminRemuneration(params: {
+  joiningDate?: Date | string | null | undefined;
+  eligibleDays?: number | null | undefined;
+  ratingStars?: number | null | undefined;
+  ratingLocked?: boolean | null | undefined;
+  now?: Date;
+}) {
+  const now = params.now ?? new Date();
+  const joiningDate = params.joiningDate ? new Date(params.joiningDate) : now;
+  const joinDay = Math.min(joiningDate.getUTCDate(), 28);
+
+  let cycleStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), joinDay));
+  if (cycleStart > now) {
+    cycleStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, joinDay));
+  }
+  const cycleEnd = new Date(Date.UTC(cycleStart.getUTCFullYear(), cycleStart.getUTCMonth() + 1, cycleStart.getUTCDate()));
+  const elapsedDays = Math.max(1, Math.min(31, Math.floor((now.getTime() - cycleStart.getTime()) / (24 * 60 * 60 * 1000)) + 1));
+
+  const eligibleDays =
+    typeof params.eligibleDays === 'number' && Number.isFinite(params.eligibleDays)
+      ? Math.max(0, Math.min(31, Math.round(params.eligibleDays)))
+      : elapsedDays;
+
+  const ratingStars =
+    typeof params.ratingStars === 'number' && params.ratingStars >= 1 && params.ratingStars <= 5
+      ? Math.round(params.ratingStars)
+      : null;
+  const incentivePercent = getCityAdminIncentivePercent(ratingStars);
+  const baseRemunerationPaise = eligibleDays * CITY_ADMIN_DAILY_RATE_PAISE;
+  const incentivePaise = Math.round((baseRemunerationPaise * incentivePercent) / 100);
+  const totalRemunerationPaise = baseRemunerationPaise + incentivePaise;
+
+  return {
+    joiningDate,
+    cycleStart,
+    cycleEnd,
+    dailyRatePaise: CITY_ADMIN_DAILY_RATE_PAISE,
+    eligibleDays,
+    baseRemunerationPaise,
+    ratingStars,
+    ratingLocked: Boolean(params.ratingLocked),
+    incentivePercent,
+    incentivePaise,
+    totalRemunerationPaise,
+  };
+}
+
+export interface SuperAdminBankAccountDetails {
+  accountHolderName: string;
+  accountNumber: string | null;
+  accountNumberMasked: string;
+  ifscCode: string;
+  bankName: string;
+  upiId?: string;
+  isPending: boolean;
+}
+
+interface RawBankSource {
+  accountHolderName?: string | null | undefined;
+  accountNumber?: string | null | undefined;
+  accountNumberEncrypted?: string | null | undefined;
+  accountNumberMasked?: string | null | undefined;
+  ifscCode?: string | null | undefined;
+  bankName?: string | null | undefined;
+  upiId?: string | null | undefined;
+  upiVpa?: string | null | undefined;
+}
+
+function cleanRawAccountNumber(val?: string | null): string | null {
+  if (!val) return null;
+  const trimmed = val.trim();
+  if (!trimmed || /[*•xX]/.test(trimmed)) return null;
+  return trimmed;
+}
+
+function maskAccountNumber(raw: string): string {
+  return raw.length > 4 ? `${'*'.repeat(Math.max(4, raw.length - 4))}${raw.slice(-4)}` : raw;
+}
+
+/**
+ * Resolves full payable bank/UPI details for Super Admin execution across User, Seller, DeliveryPartner,
+ * and application records without ever substituting placeholder account numbers.
+ */
+export function resolveSuperAdminBankAccount(
+  sources: Array<RawBankSource | null | undefined>,
+  fallbackHolderName: string,
+): SuperAdminBankAccountDetails {
+  let accountHolderName = '';
+  let accountNumber: string | null = null;
+  let fallbackMasked = '';
+  let ifscCode = '';
+  let bankName = '';
+  let upiId = '';
+
+  for (const src of sources) {
+    if (!src) continue;
+    if (!accountHolderName && src.accountHolderName?.trim()) accountHolderName = src.accountHolderName.trim();
+    if (!accountNumber) {
+      const decrypted = src.accountNumberEncrypted ? decryptBankAccountNumber(src.accountNumberEncrypted) : null;
+      accountNumber = cleanRawAccountNumber(src.accountNumber) ?? cleanRawAccountNumber(decrypted);
+    }
+    if (!fallbackMasked && src.accountNumberMasked?.trim()) fallbackMasked = src.accountNumberMasked.trim();
+    if (!ifscCode && src.ifscCode?.trim()) ifscCode = src.ifscCode.trim().toUpperCase();
+    if (!bankName && src.bankName?.trim()) bankName = src.bankName.trim();
+    if (!upiId) {
+      const candidateUpi = src.upiId?.trim() || src.upiVpa?.trim();
+      if (candidateUpi) upiId = candidateUpi;
+    }
+  }
+
+  const hasBank = Boolean(accountNumber && ifscCode);
+  const hasMaskedBank = Boolean(fallbackMasked && ifscCode);
+  const hasUpi = Boolean(upiId);
+  const isPending = !hasBank && !hasUpi && !hasMaskedBank;
+
+  return {
+    accountHolderName: accountHolderName || fallbackHolderName,
+    accountNumber,
+    accountNumberMasked: accountNumber
+      ? maskAccountNumber(accountNumber)
+      : fallbackMasked || (hasUpi ? 'UPI_ONLY' : 'PENDING_REGISTRATION'),
+    ifscCode: ifscCode || (hasUpi ? 'UPI_ONLY' : 'PENDING'),
+    bankName: bankName || (hasUpi ? 'UPI Linked' : 'Bank Details Pending'),
+    ...(upiId ? { upiId } : {}),
+    isPending,
+  };
 }
 
 const COMPLETED_FULFILMENT_STATUSES = [
@@ -42,15 +183,89 @@ interface CompletedOrderLean {
   fulfilmentStatus: string;
   paymentStatus: string;
   address?: { city?: string };
-  items?: Array<{ sellerId?: mongoose.Types.ObjectId; lineTotalPaise?: number; quantity?: number; productName: string }>;
+  items?: Array<{
+    productId?: mongoose.Types.ObjectId;
+    sellerId?: mongoose.Types.ObjectId;
+    lineTotalPaise?: number;
+    commissionPaise?: number;
+    quantity?: number;
+    productName: string;
+  }>;
   sellerPickup?: { sellerId?: mongoose.Types.ObjectId };
   deliveryPartner?: { userId?: mongoose.Types.ObjectId };
+  returnRequest?: {
+    productId?: mongoose.Types.ObjectId;
+    sellerId?: mongoose.Types.ObjectId;
+    eligibleAmountPaise?: number;
+    status?: string;
+    refund?: { refundAmountPaise?: number };
+    reverseDeliveryPartner?: { userId?: mongoose.Types.ObjectId };
+  };
+  returnRequests?: Array<{
+    productId?: mongoose.Types.ObjectId;
+    sellerId?: mongoose.Types.ObjectId;
+    eligibleAmountPaise?: number;
+    status?: string;
+    refund?: { refundAmountPaise?: number };
+  }>;
   createdAt: Date;
+}
+
+/**
+ * PRD Return Policy §16 & Seller Policy §21:
+ * When a Seller's product is returned and refunded, reverse its original net Seller payout
+ * (product price minus reversed commission) against settlements.
+ */
+export function computeSellerReturnAdjustmentForOrder(order: CompletedOrderLean, sellerId: string): {
+  returnedGrossPaise: number;
+  reversedCommissionPaise: number;
+  netReturnAdjustmentPaise: number;
+} {
+  const refundedEntries = (order.returnRequests?.length
+    ? order.returnRequests
+    : order.returnRequest
+      ? [order.returnRequest]
+      : []
+  ).filter((r) => r.status === 'refund_completed' || order.fulfilmentStatus === 'refund_completed');
+
+  if (refundedEntries.length === 0) {
+    return { returnedGrossPaise: 0, reversedCommissionPaise: 0, netReturnAdjustmentPaise: 0 };
+  }
+
+  let returnedGrossPaise = 0;
+  let reversedCommissionPaise = 0;
+
+  for (const ret of refundedEntries) {
+    const matchedItem = (order.items || []).find(
+      (it) =>
+        (!ret.productId || String(it.productId) === String(ret.productId)) &&
+        ((it.sellerId && String(it.sellerId) === sellerId) ||
+          (!it.sellerId && order.sellerPickup?.sellerId && String(order.sellerPickup.sellerId) === sellerId)),
+    );
+    const belongsToSeller =
+      Boolean(matchedItem) ||
+      (ret.sellerId && String(ret.sellerId) === sellerId) ||
+      (!ret.sellerId && order.sellerPickup?.sellerId && String(order.sellerPickup.sellerId) === sellerId);
+    if (!belongsToSeller) continue;
+
+    const gross = ret.eligibleAmountPaise ?? matchedItem?.lineTotalPaise ?? order.subtotalPaise ?? 0;
+    const comm = matchedItem
+      ? calculateSellerCommissionPaise([matchedItem], 0)
+      : calculateSellerCommissionPaise([], gross);
+    returnedGrossPaise += gross;
+    reversedCommissionPaise += comm;
+  }
+
+  return {
+    returnedGrossPaise,
+    reversedCommissionPaise,
+    netReturnAdjustmentPaise: Math.max(0, returnedGrossPaise - reversedCommissionPaise),
+  };
 }
 
 export const getSuperAdminCityAdminSettlements: RequestHandler = async (_req, res) => {
   const cityAdmins = await User.find({ role: 'city_admin' })
-    .select('_id name phoneE164 email assignedCity bankAccount status')
+    .select('_id name phoneE164 email assignedCity bankAccount remuneration status createdAt')
     .lean();
 
   const allCompletedOrders = await Order.find({
@@ -67,43 +282,32 @@ export const getSuperAdminCityAdminSettlements: RequestHandler = async (_req, re
 
   const results = cityAdmins.map((admin) => {
     const city = admin.assignedCity || 'Damoh';
-    const cityRegex = new RegExp(`^${city.trim()}$`, 'i');
+    const cityRegex = new RegExp(`^${city.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
 
     const adminOrders = allCompletedOrders.filter((o) =>
-      o.address?.city && cityRegex.test(o.address.city.trim())
+      o.address?.city && cityRegex.test(o.address.city.trim()),
     );
 
     const grossSalesPaise = adminOrders.reduce((sum, o) => sum + (o.subtotalPaise || 0), 0);
-    // Fixed 5% of subtotal
-    const commissionPaise = Math.round(grossSalesPaise * 0.05);
+    const rem = computeCityAdminRemuneration({
+      joiningDate: admin.createdAt,
+      eligibleDays: admin.remuneration?.eligibleDays,
+      ratingStars: admin.remuneration?.ratingStars,
+      ratingLocked: admin.remuneration?.ratingLocked,
+    });
 
     const penaltyDeductionsPaise = 0;
 
     const disbursedPayouts = allDisbursedPayouts.filter(
-      (p) => String(p.beneficiaryId) === String(admin._id)
+      (p) => String(p.beneficiaryId) === String(admin._id),
     );
     const alreadyDisbursedPaise = disbursedPayouts.reduce((sum, p) => sum + (p.netPaidPaise || 0), 0);
+    const netLockedPayablePaise = Math.max(0, rem.totalRemunerationPaise - penaltyDeductionsPaise - alreadyDisbursedPaise);
 
-    const netLockedPayablePaise = Math.max(0, commissionPaise - penaltyDeductionsPaise - alreadyDisbursedPaise);
-
-    const rawAcc = admin.bankAccount?.accountNumber;
-    const bankAccount = rawAcc
-      ? {
-          accountHolderName: admin.bankAccount?.accountHolderName || admin.name || 'City Admin',
-          accountNumberMasked: rawAcc.length > 4 ? `${'*'.repeat(Math.max(4, rawAcc.length - 4))}${rawAcc.slice(-4)}` : rawAcc,
-          ifscCode: admin.bankAccount?.ifscCode || 'SBIN0000001',
-          bankName: admin.bankAccount?.bankName || 'State Bank of India',
-          upiId: admin.bankAccount?.upiId || undefined,
-          isPending: false,
-        }
-      : {
-          accountHolderName: admin.name || 'City Admin',
-          accountNumberMasked: 'PENDING_REGISTRATION',
-          ifscCode: 'PENDING',
-          bankName: 'Bank Details Pending',
-          upiId: undefined,
-          isPending: true,
-        };
+    const bankAccount = resolveSuperAdminBankAccount(
+      [admin.bankAccount],
+      admin.name || 'City Admin',
+    );
 
     return {
       cityAdminId: String(admin._id),
@@ -113,7 +317,18 @@ export const getSuperAdminCityAdminSettlements: RequestHandler = async (_req, re
       city,
       ordersHandledCount: adminOrders.length,
       grossCitySalesPaise: grossSalesPaise,
-      commissionPaise, // 5%
+      // PRD Remuneration Breakdown (₹100/eligible day + 1–5★ incentive on base)
+      dailyRatePaise: rem.dailyRatePaise,
+      eligibleDays: rem.eligibleDays,
+      baseRemunerationPaise: rem.baseRemunerationPaise,
+      ratingStars: rem.ratingStars,
+      ratingLocked: rem.ratingLocked,
+      incentivePercent: rem.incentivePercent,
+      incentivePaise: rem.incentivePaise,
+      totalRemunerationPaise: rem.totalRemunerationPaise,
+      cycleStart: rem.cycleStart,
+      cycleEnd: rem.cycleEnd,
+      commissionPaise: rem.totalRemunerationPaise,
       penaltyDeductionsPaise,
       alreadyDisbursedPaise,
       netLockedPayablePaise, // non-editable
@@ -127,13 +342,86 @@ export const getSuperAdminCityAdminSettlements: RequestHandler = async (_req, re
       recentOrders: adminOrders.slice(0, 5).map((o) => ({
         orderReference: o.orderReference,
         subtotalPaise: o.subtotalPaise || 0,
-        cityAdminCommissionPaise: Math.round((o.subtotalPaise || 0) * 0.05),
+        cityAdminCommissionPaise: 0,
         createdAt: o.createdAt,
       })),
     };
   });
 
   sendData(res, results);
+};
+
+const updateCityAdminRemunerationSchema = z.object({
+  eligibleDays: z.number().int().min(0).max(31).optional(),
+  ratingStars: z.number().int().min(1).max(5).optional(),
+  lockRating: z.boolean().optional(),
+}).strict();
+
+export const updateSuperAdminCityAdminRemuneration: RequestHandler = async (req, res) => {
+  const { userId } = z.object({ userId: z.string().regex(/^[a-f\d]{24}$/i) }).strict().parse(req.params);
+  const input = updateCityAdminRemunerationSchema.parse(req.body ?? {});
+  const actorId = authenticatedUserId(req);
+
+  const admin = await User.findOne({ _id: userId, role: 'city_admin' });
+  if (!admin) throw new AppError(404, 'NOT_FOUND', 'City Admin not found.');
+
+  if (admin.remuneration?.ratingLocked && input.ratingStars !== undefined && input.ratingStars !== admin.remuneration.ratingStars) {
+    throw new AppError(
+      409,
+      'RATING_LOCKED',
+      'This City Admin performance rating is finalized and locked. Per Quicky policy, a locked rating cannot be overridden.',
+    );
+  }
+
+  const nextEligibleDays = input.eligibleDays ?? admin.remuneration?.eligibleDays;
+  const nextRatingStars = input.ratingStars ?? admin.remuneration?.ratingStars;
+  const nextFinalizedBy =
+    input.lockRating && !admin.remuneration?.ratingLocked
+      ? new mongoose.Types.ObjectId(actorId)
+      : admin.remuneration?.ratingFinalizedBy;
+  const nextFinalizedAt =
+    input.lockRating && !admin.remuneration?.ratingLocked
+      ? new Date()
+      : admin.remuneration?.ratingFinalizedAt;
+  const nextCycleStart = admin.remuneration?.cycleStart;
+
+  const nextRemuneration = {
+    ...(nextEligibleDays !== undefined ? { eligibleDays: nextEligibleDays } : {}),
+    ...(nextRatingStars !== undefined ? { ratingStars: nextRatingStars } : {}),
+    ratingLocked: Boolean(admin.remuneration?.ratingLocked || input.lockRating),
+    ...(nextFinalizedBy !== undefined ? { ratingFinalizedBy: nextFinalizedBy } : {}),
+    ...(nextFinalizedAt !== undefined ? { ratingFinalizedAt: nextFinalizedAt } : {}),
+    ...(nextCycleStart !== undefined ? { cycleStart: nextCycleStart } : {}),
+  };
+
+  admin.remuneration = nextRemuneration;
+  await admin.save();
+
+  const computed = computeCityAdminRemuneration({
+    joiningDate: admin.createdAt,
+    eligibleDays: nextRemuneration.eligibleDays,
+    ratingStars: nextRemuneration.ratingStars,
+    ratingLocked: nextRemuneration.ratingLocked,
+  });
+
+  await AuditLog.create({
+    actorId,
+    action: 'super_admin.city_admin_remuneration_updated',
+    resourceType: 'user',
+    resourceId: String(admin._id),
+    metadata: {
+      city: admin.assignedCity,
+      eligibleDays: computed.eligibleDays,
+      ratingStars: computed.ratingStars,
+      ratingLocked: computed.ratingLocked,
+      totalRemunerationPaise: computed.totalRemunerationPaise,
+    },
+  });
+
+  sendData(res, {
+    cityAdminId: String(admin._id),
+    ...computed,
+  });
 };
 
 export const getSuperAdminSellerSettlements: RequestHandler = async (_req, res) => {
@@ -148,7 +436,9 @@ export const getSuperAdminSellerSettlements: RequestHandler = async (_req, res) 
         { phoneE164: { $in: sellers.map((s) => s.phoneE164) } },
       ],
     }).lean(),
-    Seller.find({ userId: { $in: sellers.map((s) => s._id) } }).lean(),
+    Seller.find({ userId: { $in: sellers.map((s) => s._id) } })
+      .select('+bankDetails.accountNumber +bankDetails.accountNumberEncrypted')
+      .lean(),
   ]);
 
   const sellerProfileByUserId = new Map(sellerProfiles.map((sp) => [String(sp.userId), sp]));
@@ -156,7 +446,7 @@ export const getSuperAdminSellerSettlements: RequestHandler = async (_req, res) 
 
   const allCompletedOrders = await Order.find({
     fulfilmentStatus: { $in: COMPLETED_FULFILMENT_STATUSES },
-    paymentStatus: 'confirmed',
+    paymentStatus: { $in: ['confirmed', 'refunded'] },
   })
     .sort({ createdAt: -1 })
     .lean<CompletedOrderLean[]>();
@@ -174,6 +464,8 @@ export const getSuperAdminSellerSettlements: RequestHandler = async (_req, res) 
     const profile = sellerProfileByUserId.get(sId);
 
     let grossSalesPaise = 0;
+    let commissionDeductionsPaise = 0;
+    let returnAdjustmentsPaise = 0;
     let fyOrdersGrossPaise = 0;
     let unitsSold = 0;
     const sellerOrdersList: Array<{ orderReference: string; itemTotalPaise: number; productName: string }> = [];
@@ -181,12 +473,16 @@ export const getSuperAdminSellerSettlements: RequestHandler = async (_req, res) 
     for (const order of allCompletedOrders) {
       let orderMatched = false;
       let orderSellerGross = 0;
+      const sellerItems: NonNullable<CompletedOrderLean['items']> = [];
+
       for (const item of order.items || []) {
+        if (INACTIVE_ITEM_STATUSES.has((item as any).itemStatus || '')) continue;
         if (item.sellerId && String(item.sellerId) === sId) {
           const itemLine = item.lineTotalPaise || 0;
           grossSalesPaise += itemLine;
           orderSellerGross += itemLine;
           unitsSold += item.quantity || 1;
+          sellerItems.push(item);
           orderMatched = true;
           sellerOrdersList.push({
             orderReference: order.orderReference,
@@ -202,85 +498,74 @@ export const getSuperAdminSellerSettlements: RequestHandler = async (_req, res) 
         sellerOrdersList.push({
           orderReference: order.orderReference,
           itemTotalPaise: sub,
-          productName: order.items?.[0]?.productName || 'Handcrafted items',
+          productName: order.items?.[0]?.productName || 'Order items',
         });
       }
       if (orderSellerGross > 0) {
+        commissionDeductionsPaise += calculateSellerCommissionPaise(sellerItems, orderMatched ? 0 : orderSellerGross);
+        const returnAdj = computeSellerReturnAdjustmentForOrder(order, sId);
+        returnAdjustmentsPaise += returnAdj.netReturnAdjustmentPaise;
+        // Reversed commission on returned items is also removed from commission total
+        commissionDeductionsPaise = Math.max(0, commissionDeductionsPaise - returnAdj.reversedCommissionPaise);
         const createdDate = new Date(order.createdAt);
         if (createdDate >= fyStart && createdDate <= fyEnd) {
-          fyOrdersGrossPaise += orderSellerGross;
+          fyOrdersGrossPaise += Math.max(0, orderSellerGross - returnAdj.returnedGrossPaise);
         }
       }
     }
 
-    const fyGrossSalesPaise = Math.max(fyOrdersGrossPaise, grossSalesPaise);
+    const fyGrossSalesPaise = Math.max(fyOrdersGrossPaise, Math.max(0, grossSalesPaise - returnAdjustmentsPaise));
     const statutoryTax = computeSellerStatutoryTaxSummary({
       fyGrossSalesPaise,
-      periodGrossSalesPaise: grossSalesPaise,
+      periodGrossSalesPaise: Math.max(0, grossSalesPaise - returnAdjustmentsPaise),
       hasGst: profile?.taxDetails?.hasGst,
       gstin: profile?.taxDetails?.gstin,
       enrolmentId: profile?.taxDetails?.enrolmentId,
       panNumber: profile?.taxDetails?.panNumber,
     });
 
-    // 10% platform + city admin retention (5% platform + 5% city admin)
-    const commissionDeductionsPaise = Math.round(grossSalesPaise * 0.10);
-    // Statutory Govt Deductions:
-    // - Section 52 GST TCS (0.5% of net taxable value for GSTIN sellers; ₹0 for Non-GST Enrolment ID sellers)
-    // - Section 194-O Income Tax TDS (0.1% of gross sales when FY gross sales > ₹5,00,000; ₹0 below ₹5L)
     const tcsDeductionPaise = statutoryTax.tcsTotalPaise;
     const tdsDeductionPaise = statutoryTax.tds194OPaise;
 
-    // Net artisan base share after commission & statutory TCS/TDS
     const grossArtisanSharePaise = Math.max(
       0,
       grossSalesPaise - commissionDeductionsPaise - tcsDeductionPaise - tdsDeductionPaise,
     );
 
     const sellerPenalties = penalties.filter(
-      (p) => String(p.partyId) === sId && p.settlementStatus !== 'WAIVED'
+      (p) => String(p.partyId) === sId && p.settlementStatus !== 'WAIVED',
     );
     const penaltyDeductionsPaise = sellerPenalties.reduce((sum, p) => sum + (p.penaltyAmountPaise || 0), 0);
 
     const disbursedPayouts = allDisbursedPayouts.filter(
-      (p) => String(p.beneficiaryId) === sId
+      (p) => String(p.beneficiaryId) === sId,
     );
     const alreadyDisbursedPaise = disbursedPayouts.reduce((sum, p) => sum + (p.netPaidPaise || 0), 0);
 
-    const netLockedPayablePaise = Math.max(0, grossArtisanSharePaise - penaltyDeductionsPaise - alreadyDisbursedPaise);
+    const rawNetBalance = grossArtisanSharePaise - returnAdjustmentsPaise - penaltyDeductionsPaise - alreadyDisbursedPaise;
+    const netLockedPayablePaise = Math.max(0, rawNetBalance);
+    const negativeCarryForwardPaise = rawNetBalance < 0 ? Math.abs(rawNetBalance) : 0;
 
-    const rawAcc = seller.bankAccount?.accountNumber || profile?.bankDetails?.accountNumber;
-    const bankAccount = rawAcc
-      ? {
-          accountHolderName: seller.bankAccount?.accountHolderName || profile?.bankDetails?.accountHolderName || app?.representative || seller.name || 'Artisan Seller',
-          accountNumberMasked: rawAcc.length > 4 ? `${'*'.repeat(Math.max(4, rawAcc.length - 4))}${rawAcc.slice(-4)}` : rawAcc,
-          ifscCode: seller.bankAccount?.ifscCode || profile?.bankDetails?.ifscCode || 'SBIN0000001',
-          bankName: seller.bankAccount?.bankName || profile?.bankDetails?.bankName || 'State Bank of India',
-          upiId: seller.bankAccount?.upiId || undefined,
-          isPending: false,
-        }
-      : {
-          accountHolderName: app?.representative || seller.name || 'Artisan Lead',
-          accountNumberMasked: 'PENDING_REGISTRATION',
-          ifscCode: 'PENDING',
-          bankName: 'Bank Details Pending',
-          upiId: undefined,
-          isPending: true,
-        };
+    const bankAccount = resolveSuperAdminBankAccount(
+      [seller.bankAccount, profile?.bankDetails],
+      app?.representative || seller.name || 'Seller',
+    );
 
     return {
       sellerId: sId,
-      sellerName: profile?.supplierDetails?.shgName || app?.shgName || seller.name || 'Maitri SHG Artisan Group',
-      representative: profile?.supplierDetails?.shgLeaderName || app?.representative || seller.name || 'Sunita Bai',
-      shgCode: profile?.supplierDetails?.shgCode || 'MP-DMH-1042',
+      sellerName: profile?.supplierDetails?.storeDisplayName || profile?.supplierDetails?.shgName || app?.shgName || seller.name || 'Quicky Seller',
+      representative: profile?.supplierDetails?.shgLeaderName || app?.representative || seller.name || 'Seller Owner',
+      shgCode: profile?.supplierDetails?.shgCode || '',
       fssaiNumber: profile?.supplierDetails?.fssaiNumber || app?.fssaiRegistrationNumber || null,
       phoneE164: seller.phoneE164,
       city: profile?.pickupAddress?.city || app?.city || seller.assignedCity || 'Damoh',
       unitsSold,
       grossSalesPaise,
-      commissionDeductionsPaise, // 10% (5% platform + 5% city)
-      tcsDeductionPaise, // 0.5% GSTR-8 TCS for GSTIN, 0 for Enrolment ID
-      tdsDeductionPaise, // 0.1% Sec 194-O TDS when FY sales > ₹5L
+      commissionDeductionsPaise, // PRD category-wise commission
+      returnAdjustmentsPaise, // PRD §16 negative return adjustments
+      negativeCarryForwardPaise,
+      tcsDeductionPaise,
+      tdsDeductionPaise,
       statutoryTax,
       grossArtisanSharePaise,
       penaltyDeductionsPaise,
@@ -305,13 +590,25 @@ export const getSuperAdminPartnerSettlements: RequestHandler = async (_req, res)
     .select('_id name phoneE164 email assignedCity bankAccount isOnline availabilityStatus')
     .lean();
 
-  const partnerApps = await DeliveryPartnerApplication.find({
-    phoneE164: { $in: partners.map((p) => p.phoneE164) },
-  }).lean();
+  const [partnerApps, partnerProfiles] = await Promise.all([
+    DeliveryPartnerApplication.find({
+      phoneE164: { $in: partners.map((p) => p.phoneE164) },
+    })
+      .select('+bankDetails.accountNumberEncrypted')
+      .lean(),
+    DeliveryPartner.find({
+      userId: { $in: partners.map((p) => p._id) },
+    }).lean(),
+  ]);
+
+  const dpByUserId = new Map(partnerProfiles.map((dp) => [String(dp.userId), dp]));
 
   const allCompletedDeliveries = await Order.find({
-    fulfilmentStatus: { $in: COMPLETED_FULFILMENT_STATUSES },
-    'deliveryPartner.userId': { $exists: true },
+    fulfilmentStatus: { $in: PARTNER_PAYOUT_FULFILMENT_STATUSES },
+    $or: [
+      { 'deliveryPartner.userId': { $exists: true } },
+      { 'returnRequest.reverseDeliveryPartner.userId': { $exists: true } },
+    ],
   })
     .sort({ createdAt: -1 })
     .lean<CompletedOrderLean[]>();
@@ -319,63 +616,39 @@ export const getSuperAdminPartnerSettlements: RequestHandler = async (_req, res)
   const allDisbursedPayouts = await PayoutRecord.find({
     beneficiaryType: 'delivery_partner',
     status: { $in: ['disbursed', 'settled'] },
-  }).lean();
+  }).sort({ disbursedAt: -1, createdAt: -1 }).lean();
 
   const results = partners.map((partner) => {
     const pId = String(partner._id);
     const app = partnerApps.find((a) => a.phoneE164 === partner.phoneE164);
+    const dp = dpByUserId.get(pId);
 
     const partnerDeliveries = allCompletedDeliveries.filter(
-      (o) => String(o.deliveryPartner?.userId) === pId
+      (o) =>
+        String(o.deliveryPartner?.userId) === pId ||
+        String(o.returnRequest?.reverseDeliveryPartner?.userId) === pId,
     );
 
-    // Confirmed Quicky delivery partner payout: ₹15 up to 3 km + ₹5 per started km beyond 3 km
-    const grossEarningsPaise = partnerDeliveries.reduce((sum, o) => sum + resolveOrderPartnerPayoutPaise(o), 0);
-
-    // Delivery partners have zero penalties
+    // Confirmed Quicky delivery partner payout: forward distance pay + ₹35 reverse bonus when applicable
+    const grossEarningsPaise = partnerDeliveries.reduce((sum, o) => sum + computePartnerTripPayoutPaise(o), 0);
     const penaltyDeductionsPaise = 0;
 
     const disbursedPayouts = allDisbursedPayouts.filter(
-      (p) => String(p.beneficiaryId) === pId
+      (p) => String(p.beneficiaryId) === pId,
     );
     const alreadyDisbursedPaise = disbursedPayouts.reduce((sum, p) => sum + (p.netPaidPaise || 0), 0);
-
     const netLockedPayablePaise = Math.max(0, grossEarningsPaise - penaltyDeductionsPaise - alreadyDisbursedPaise);
 
-    const rawAcc = partner.bankAccount?.accountNumber;
-    const appAcc = app?.bankDetails?.accountNumberMasked;
-    const bankAccount = rawAcc
-      ? {
-          accountHolderName: partner.bankAccount?.accountHolderName || partner.name || 'Delivery Partner',
-          accountNumberMasked: rawAcc.length > 4 ? `${'*'.repeat(Math.max(4, rawAcc.length - 4))}${rawAcc.slice(-4)}` : rawAcc,
-          ifscCode: partner.bankAccount?.ifscCode || 'SBIN0000001',
-          bankName: partner.bankAccount?.bankName || 'State Bank of India',
-          upiId: partner.bankAccount?.upiId || undefined,
-          isPending: false,
-        }
-      : appAcc
-      ? {
-          accountHolderName: app?.name || partner.name || 'Delivery Partner',
-          accountNumberMasked: appAcc,
-          ifscCode: app?.bankDetails?.ifscCode || 'SBIN0000001',
-          bankName: app?.bankDetails?.bankName || 'State Bank of India',
-          upiId: app?.bankDetails?.upiVpa || undefined,
-          isPending: false,
-        }
-      : {
-          accountHolderName: partner.name || 'Delivery Partner',
-          accountNumberMasked: 'PENDING_REGISTRATION',
-          ifscCode: 'PENDING',
-          bankName: 'Bank Details Pending',
-          upiId: undefined,
-          isPending: true,
-        };
+    const bankAccount = resolveSuperAdminBankAccount(
+      [partner.bankAccount, dp?.bankDetails, app?.bankDetails],
+      partner.name || app?.name || 'Delivery Partner',
+    );
 
     return {
       partnerId: pId,
-      partnerName: partner.name || app?.name || 'Ramesh Patel',
+      partnerName: partner.name || app?.name || 'Delivery Partner',
       phoneE164: partner.phoneE164,
-      city: partner.assignedCity || 'Damoh',
+      city: partner.assignedCity || dp?.operatingCity || 'Damoh',
       tripsCompleted: partnerDeliveries.length,
       grossEarningsPaise,
       penaltyDeductionsPaise,
@@ -390,7 +663,7 @@ export const getSuperAdminPartnerSettlements: RequestHandler = async (_req, res)
       })),
       recentDeliveries: partnerDeliveries.slice(0, 5).map((o) => ({
         orderReference: o.orderReference,
-        deliveryFeePaise: resolveOrderPartnerPayoutPaise(o),
+        deliveryFeePaise: computePartnerTripPayoutPaise(o),
         createdAt: o.createdAt,
       })),
     };
@@ -399,94 +672,130 @@ export const getSuperAdminPartnerSettlements: RequestHandler = async (_req, res)
   sendData(res, results);
 };
 
+function generateDirectPaidReference(): string {
+  const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const rand = randomBytes(4).toString('hex').toUpperCase();
+  return `PAID-${dateStr}-${rand}`;
+}
+
 const recordDisbursementSchema = z.object({
   beneficiaryType: z.enum(['city_admin', 'seller', 'delivery_partner']),
   beneficiaryId: z.string().regex(/^[a-f\d]{24}$/i),
-  paymentMethod: z.enum(['upi_intent', 'bank_transfer', 'razorpay_manual']).default('upi_intent'),
+  paymentMethod: z.enum(['upi_intent', 'bank_transfer', 'razorpay_manual']).default('bank_transfer'),
   utrReference: z
     .string()
     .trim()
-    .min(6, 'Bank UTR or transaction reference must be at least 6 characters.')
     .max(64)
-    .refine((val) => !val.includes('@'), 'Please enter the real bank UTR / transaction reference number, not a UPI ID address.')
-    .refine((val) => /^[A-Za-z0-9_-]{6,64}$/.test(val), 'Invalid UTR format. Bank UTR must contain only letters, numbers, hyphens, or underscores.'),
+    .optional()
+    .or(z.literal(''))
+    .superRefine((val, ctx) => {
+      if (!val) return;
+      if (val.length < 6) {
+        ctx.addIssue({ code: 'custom', message: 'Bank UTR or transaction reference must be at least 6 characters.' });
+      } else if (val.includes('@')) {
+        ctx.addIssue({ code: 'custom', message: 'Please enter the real bank UTR / transaction reference number, not a UPI ID address.' });
+      } else if (!/^[A-Za-z0-9_-]{6,64}$/.test(val)) {
+        ctx.addIssue({ code: 'custom', message: 'Invalid UTR format. Bank UTR must contain only letters, numbers, hyphens, or underscores.' });
+      }
+    }),
+  markPaidDirect: z.boolean().optional().default(false),
   notes: z.string().trim().max(500).optional(),
 }).strict();
 
 export const recordSuperAdminDisbursement: RequestHandler = async (req, res) => {
   const superAdminId = authenticatedUserId(req);
   const input = recordDisbursementSchema.parse(req.body);
+  const effectiveUtrReference = input.utrReference?.trim() || generateDirectPaidReference();
 
   // Security Audit: Prevent duplicate UTR usage across all settlements
-  const existingUtr = await PayoutRecord.findOne({ utrReference: input.utrReference });
+  const existingUtr = await PayoutRecord.findOne({ utrReference: effectiveUtrReference });
   if (existingUtr) {
     throw new AppError(
       409,
       'DUPLICATE_UTR',
-      `This Bank UTR (${input.utrReference}) was already settled on ${existingUtr.disbursedAt.toLocaleDateString('en-IN')}. Re-using previous bank transaction receipts is strictly forbidden for financial safety.`
+      `This Bank UTR (${effectiveUtrReference}) was already settled on ${existingUtr.disbursedAt.toLocaleDateString('en-IN')}. Re-using previous bank transaction receipts is strictly forbidden for financial safety.`,
     );
   }
 
   const superAdmin = await User.findById(superAdminId).select('name').lean();
-  const beneficiary = await User.findById(input.beneficiaryId).select('name phoneE164 assignedCity bankAccount').lean();
+  const beneficiary = await User.findById(input.beneficiaryId)
+    .select('name phoneE164 assignedCity bankAccount remuneration createdAt')
+    .lean();
   if (!beneficiary) throw new AppError(404, 'BENEFICIARY_NOT_FOUND', 'The target beneficiary user was not found.');
 
   // Recalculate exact net payable to guarantee ZERO manipulation or front-end spoofing
   let grossPaise = 0;
   let commissionPaise = 0;
+  let returnAdjustmentsPaise = 0;
   let tcsPaise = 0;
   let tdsPaise = 0;
   let penaltyDeductionsPaise = 0;
+  let resolvedBank: SuperAdminBankAccountDetails = resolveSuperAdminBankAccount(
+    [beneficiary.bankAccount],
+    beneficiary.name || 'Beneficiary',
+  );
 
   if (input.beneficiaryType === 'city_admin') {
-    const city = beneficiary.assignedCity || 'Damoh';
-    const cityRegex = new RegExp(`^${city.trim()}$`, 'i');
-    const adminOrders = await Order.find({
-      fulfilmentStatus: { $in: COMPLETED_FULFILMENT_STATUSES },
-      paymentStatus: 'confirmed',
-      'address.city': cityRegex,
-    }).lean<CompletedOrderLean[]>();
-
-    grossPaise = adminOrders.reduce((sum, o) => sum + (o.subtotalPaise || 0), 0);
-    commissionPaise = Math.round(grossPaise * 0.05); // 5%
+    const rem = computeCityAdminRemuneration({
+      joiningDate: beneficiary.createdAt,
+      eligibleDays: beneficiary.remuneration?.eligibleDays,
+      ratingStars: beneficiary.remuneration?.ratingStars,
+      ratingLocked: beneficiary.remuneration?.ratingLocked,
+    });
+    grossPaise = rem.baseRemunerationPaise;
+    commissionPaise = rem.totalRemunerationPaise;
   } else if (input.beneficiaryType === 'seller') {
     const [sellerOrders, sellerProfile] = await Promise.all([
       Order.find({
         fulfilmentStatus: { $in: COMPLETED_FULFILMENT_STATUSES },
-        paymentStatus: 'confirmed',
+        paymentStatus: { $in: ['confirmed', 'refunded'] },
         $or: [{ 'items.sellerId': beneficiary._id }, { 'sellerPickup.sellerId': beneficiary._id }],
       }).lean<CompletedOrderLean[]>(),
-      Seller.findOne({ userId: beneficiary._id }).lean(),
+      Seller.findOne({ userId: beneficiary._id })
+        .select('+bankDetails.accountNumber +bankDetails.accountNumberEncrypted')
+        .lean(),
     ]);
+
+    resolvedBank = resolveSuperAdminBankAccount(
+      [beneficiary.bankAccount, sellerProfile?.bankDetails],
+      beneficiary.name || 'Seller',
+    );
 
     const { fyStart, fyEnd } = getIndianFinancialYearBounds();
     let fyGross = 0;
+    const sId = String(beneficiary._id);
 
     for (const order of sellerOrders) {
       let matched = false;
       let orderGross = 0;
+      const sellerItems: NonNullable<CompletedOrderLean['items']> = [];
       for (const item of order.items || []) {
-        if (item.sellerId && String(item.sellerId) === String(beneficiary._id)) {
+        if (INACTIVE_ITEM_STATUSES.has((item as any).itemStatus || '')) continue;
+        if (item.sellerId && String(item.sellerId) === sId) {
           const line = item.lineTotalPaise || 0;
           grossPaise += line;
           orderGross += line;
+          sellerItems.push(item);
           matched = true;
         }
       }
-      if (!matched && order.sellerPickup?.sellerId && String(order.sellerPickup.sellerId) === String(beneficiary._id)) {
+      if (!matched && order.sellerPickup?.sellerId && String(order.sellerPickup.sellerId) === sId) {
         const sub = order.subtotalPaise || 0;
         grossPaise += sub;
         orderGross += sub;
       }
       if (orderGross > 0) {
+        commissionPaise += calculateSellerCommissionPaise(sellerItems, matched ? 0 : orderGross);
+        const returnAdj = computeSellerReturnAdjustmentForOrder(order, sId);
+        returnAdjustmentsPaise += returnAdj.netReturnAdjustmentPaise;
+        commissionPaise = Math.max(0, commissionPaise - returnAdj.reversedCommissionPaise);
         const d = new Date(order.createdAt);
-        if (d >= fyStart && d <= fyEnd) fyGross += orderGross;
+        if (d >= fyStart && d <= fyEnd) fyGross += Math.max(0, orderGross - returnAdj.returnedGrossPaise);
       }
     }
-    commissionPaise = Math.round(grossPaise * 0.10); // 10% platform + city
     const statutoryTax = computeSellerStatutoryTaxSummary({
-      fyGrossSalesPaise: Math.max(fyGross, grossPaise),
-      periodGrossSalesPaise: grossPaise,
+      fyGrossSalesPaise: Math.max(fyGross, Math.max(0, grossPaise - returnAdjustmentsPaise)),
+      periodGrossSalesPaise: Math.max(0, grossPaise - returnAdjustmentsPaise),
       hasGst: sellerProfile?.taxDetails?.hasGst,
       gstin: sellerProfile?.taxDetails?.gstin,
       enrolmentId: sellerProfile?.taxDetails?.enrolmentId,
@@ -495,13 +804,29 @@ export const recordSuperAdminDisbursement: RequestHandler = async (req, res) => 
     tcsPaise = statutoryTax.tcsTotalPaise;
     tdsPaise = statutoryTax.tds194OPaise;
   } else {
-    // Confirmed Quicky delivery partner payout: ₹15 up to 3 km + ₹5 per started km beyond 3 km
-    const partnerOrders = await Order.find({
-      fulfilmentStatus: { $in: COMPLETED_FULFILMENT_STATUSES },
-      'deliveryPartner.userId': beneficiary._id,
-    }).lean<CompletedOrderLean[]>();
+    const [partnerOrders, partnerProfile, partnerApp] = await Promise.all([
+      Order.find({
+        fulfilmentStatus: { $in: PARTNER_PAYOUT_FULFILMENT_STATUSES },
+        $or: [
+          { 'deliveryPartner.userId': beneficiary._id },
+          { 'returnRequest.reverseDeliveryPartner.userId': beneficiary._id },
+        ],
+      }).lean<CompletedOrderLean[]>(),
+      DeliveryPartner.findOne({ userId: beneficiary._id }).lean(),
+      DeliveryPartnerApplication.findOne({ phoneE164: beneficiary.phoneE164 })
+        .select('+bankDetails.accountNumberEncrypted')
+        .lean(),
+    ]);
 
-    grossPaise = partnerOrders.reduce((sum, o) => sum + resolveOrderPartnerPayoutPaise(o), 0);
+    resolvedBank = resolveSuperAdminBankAccount(
+      [beneficiary.bankAccount, partnerProfile?.bankDetails, partnerApp?.bankDetails],
+      beneficiary.name || 'Delivery Partner',
+    );
+    grossPaise = partnerOrders.reduce((sum, o) => sum + computePartnerTripPayoutPaise(o), 0);
+  }
+
+  if (resolvedBank.isPending && !input.markPaidDirect) {
+    throw new AppError(409, 'BANK_DETAILS_PENDING', 'Beneficiary bank account or UPI ID is missing. Add verified bank details or use Mark Paid (Direct) to confirm settlement.');
   }
 
   if (input.beneficiaryType === 'seller') {
@@ -511,12 +836,12 @@ export const recordSuperAdminDisbursement: RequestHandler = async (req, res) => 
     }).lean();
     penaltyDeductionsPaise = penalties.reduce((sum, p) => sum + (p.penaltyAmountPaise || 0), 0);
   } else {
-    // Delivery partners and city admins have no penalty deductions
     penaltyDeductionsPaise = 0;
   }
 
   const pastPayouts = await PayoutRecord.find({
     beneficiaryId: beneficiary._id as mongoose.Types.ObjectId,
+    beneficiaryType: input.beneficiaryType,
     status: { $in: ['disbursed', 'settled'] },
   }).lean();
   const alreadyDisbursedPaise = pastPayouts.reduce((sum, p) => sum + (p.netPaidPaise || 0), 0);
@@ -524,7 +849,7 @@ export const recordSuperAdminDisbursement: RequestHandler = async (req, res) => 
   const baseEligible = input.beneficiaryType === 'city_admin'
     ? commissionPaise
     : input.beneficiaryType === 'seller'
-    ? Math.max(0, grossPaise - commissionPaise - tcsPaise - tdsPaise)
+    ? Math.max(0, grossPaise - commissionPaise - tcsPaise - tdsPaise - returnAdjustmentsPaise)
     : grossPaise;
 
   const netPayablePaise = Math.max(0, baseEligible - penaltyDeductionsPaise - alreadyDisbursedPaise);
@@ -534,7 +859,6 @@ export const recordSuperAdminDisbursement: RequestHandler = async (req, res) => 
   }
 
   const payoutReference = generatePayoutReference();
-  const accountName = beneficiary.bankAccount?.accountHolderName || beneficiary.name;
 
   const payout = await PayoutRecord.create({
     payoutReference,
@@ -548,19 +872,19 @@ export const recordSuperAdminDisbursement: RequestHandler = async (req, res) => 
     penaltyDeductionsPaise,
     netPaidPaise: netPayablePaise, // strictly enforced locked sum
     bankAccountSnapshot: {
-      ...(accountName ? { accountHolderName: accountName } : {}),
-      ...(beneficiary.bankAccount?.accountNumber ? { accountNumberMasked: beneficiary.bankAccount.accountNumber } : {}),
-      ...(beneficiary.bankAccount?.ifscCode ? { ifscCode: beneficiary.bankAccount.ifscCode } : {}),
-      ...(beneficiary.bankAccount?.bankName ? { bankName: beneficiary.bankAccount.bankName } : {}),
-      ...(beneficiary.bankAccount?.upiId ? { upiId: beneficiary.bankAccount.upiId } : {}),
+      accountHolderName: resolvedBank.accountHolderName,
+      accountNumberMasked: resolvedBank.isPending ? 'DIRECT_PAYOUT' : resolvedBank.accountNumberMasked,
+      ifscCode: resolvedBank.isPending ? 'DIRECT' : resolvedBank.ifscCode,
+      bankName: resolvedBank.isPending ? 'Direct / Manual Payout' : resolvedBank.bankName,
+      ...(resolvedBank.upiId ? { upiId: resolvedBank.upiId } : {}),
     },
     paymentMethod: input.paymentMethod,
-    utrReference: input.utrReference,
+    utrReference: effectiveUtrReference,
     status: 'settled',
     disbursedBy: new mongoose.Types.ObjectId(superAdminId),
     disbursedByName: superAdmin?.name || 'Super Admin',
     disbursedAt: new Date(),
-    ...(input.notes ? { notes: input.notes } : {}),
+    ...(input.notes ? { notes: input.notes } : input.markPaidDirect ? { notes: 'Marked Paid directly by Super Admin' } : {}),
   });
 
   await AuditLog.create([{
@@ -573,7 +897,8 @@ export const recordSuperAdminDisbursement: RequestHandler = async (req, res) => 
       beneficiaryType: input.beneficiaryType,
       beneficiaryName: beneficiary.name,
       netPaidPaise: netPayablePaise,
-      utrReference: input.utrReference,
+      utrReference: effectiveUtrReference,
+      markPaidDirect: input.markPaidDirect,
     },
   }]);
 

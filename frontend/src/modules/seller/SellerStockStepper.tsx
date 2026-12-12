@@ -130,31 +130,35 @@ export function SellerStockStepper({
       style={{
         padding: '0.85rem 1rem',
         borderRadius: '12px',
-        background: '#f8fafc',
-        border: '1px solid #e2e8f0',
+        background: 'var(--qs-surface-alt, rgba(139, 92, 246, 0.08))',
+        border: '1px solid var(--qs-border, rgba(167, 139, 250, 0.25))',
         display: 'grid',
         gap: '0.65rem',
       }}
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
         <div>
-          <span style={{ fontSize: '0.84rem', fontWeight: 700, color: '#334155' }}>
+          <span style={{ fontSize: '0.84rem', fontWeight: 700, color: 'var(--qs-text)' }}>
             📦 Quick Stock Adjuster
           </span>
-          <div style={{ fontSize: '0.75rem', color: '#64748b' }}>
-            Tap <kbd style={{ padding: '0.1rem 0.35rem', background: '#e2e8f0', borderRadius: '4px' }}>+</kbd> or <kbd style={{ padding: '0.1rem 0.35rem', background: '#e2e8f0', borderRadius: '4px' }}>−</kbd> to adjust single units or choose a restock batch preset:
+          <div style={{ fontSize: '0.75rem', color: 'var(--qs-text-muted)' }}>
+            Tap <kbd style={{ padding: '0.1rem 0.35rem', background: 'var(--qs-surface, rgba(15, 23, 42, 0.4))', border: '1px solid var(--qs-border)', borderRadius: '4px', color: 'var(--qs-text)' }}>+</kbd> or <kbd style={{ padding: '0.1rem 0.35rem', background: 'var(--qs-surface, rgba(15, 23, 42, 0.4))', border: '1px solid var(--qs-border)', borderRadius: '4px', color: 'var(--qs-text)' }}>−</kbd> to adjust single units or choose a restock batch preset:
           </div>
         </div>
 
         <span
           style={{
-            fontSize: '0.78rem',
+            fontSize: '0.76rem',
             fontWeight: 700,
-            padding: '0.25rem 0.65rem',
+            padding: '0.24rem 0.65rem',
             borderRadius: '999px',
-            background: isOutOfStock ? '#fee2e2' : isLowStock ? '#fef3c7' : '#dcfce7',
-            color: isOutOfStock ? '#991b1b' : isLowStock ? '#92400e' : '#166534',
-            border: `1px solid ${isOutOfStock ? '#fca5a5' : isLowStock ? '#fcd34d' : '#86efac'}`,
+            background: isOutOfStock
+              ? 'rgba(239, 68, 68, 0.16)'
+              : isLowStock
+                ? 'rgba(245, 158, 11, 0.16)'
+                : 'rgba(22, 163, 74, 0.16)',
+            color: isOutOfStock ? '#f87171' : isLowStock ? '#fbbf24' : '#4ade80',
+            border: `1px solid ${isOutOfStock ? 'rgba(248, 113, 113, 0.45)' : isLowStock ? 'rgba(251, 191, 36, 0.45)' : 'rgba(74, 222, 128, 0.45)'}`,
           }}
         >
           {isOutOfStock ? '● Out of Stock' : isLowStock ? `▲ Low Stock (${currentStock} remaining)` : `✓ In Stock (${currentStock} available)`}
@@ -162,10 +166,10 @@ export function SellerStockStepper({
       </div>
 
       {feedback && (
-        <div style={{ fontSize: '0.78rem', color: '#15803d', fontWeight: 700 }}>{feedback}</div>
+        <div style={{ fontSize: '0.78rem', color: '#4ade80', fontWeight: 700 }}>{feedback}</div>
       )}
       {error && (
-        <div style={{ fontSize: '0.78rem', color: '#dc2626', fontWeight: 600 }}>⚠ {error}</div>
+        <div style={{ fontSize: '0.78rem', color: '#f87171', fontWeight: 600 }}>⚠ {error}</div>
       )}
 
       {/* Primary Stepper Row & Batch Pills */}
@@ -175,9 +179,9 @@ export function SellerStockStepper({
           style={{
             display: 'inline-flex',
             alignItems: 'center',
-            background: '#ffffff',
+            background: 'var(--qs-surface, rgba(15, 23, 42, 0.45))',
             borderRadius: '8px',
-            border: '1.5px solid #cbd5e1',
+            border: '1px solid var(--qs-border)',
             padding: '2px',
           }}
         >
@@ -190,11 +194,11 @@ export function SellerStockStepper({
               height: '32px',
               borderRadius: '6px',
               border: 'none',
-              background: '#f1f5f9',
+              background: 'var(--qs-surface-alt, rgba(139, 92, 246, 0.14))',
               cursor: currentStock <= 0 ? 'not-allowed' : 'pointer',
               fontWeight: 800,
               fontSize: '1.1rem',
-              color: '#334155',
+              color: 'var(--qs-text)',
             }}
             title="Deduct 1 unit"
           >
@@ -207,7 +211,7 @@ export function SellerStockStepper({
               fontWeight: 800,
               fontSize: '1rem',
               fontFamily: 'monospace',
-              color: isOutOfStock ? '#dc2626' : '#0f172a',
+              color: isOutOfStock ? '#f87171' : 'var(--qs-text)',
             }}
           >
             {loading ? '…' : currentStock}
@@ -221,11 +225,11 @@ export function SellerStockStepper({
               height: '32px',
               borderRadius: '6px',
               border: 'none',
-              background: '#f1f5f9',
+              background: 'var(--qs-surface-alt, rgba(139, 92, 246, 0.14))',
               cursor: 'pointer',
               fontWeight: 800,
               fontSize: '1.1rem',
-              color: '#334155',
+              color: 'var(--qs-text)',
             }}
             title="Add 1 unit"
           >
@@ -246,19 +250,11 @@ export function SellerStockStepper({
                 fontWeight: 700,
                 padding: '0.35rem 0.65rem',
                 borderRadius: '8px',
-                border: '1px solid #cbd5e1',
-                background: '#ffffff',
-                color: '#475569',
+                border: '1px solid var(--qs-border)',
+                background: 'var(--qs-surface, rgba(15, 23, 42, 0.45))',
+                color: 'var(--qs-text)',
                 cursor: 'pointer',
                 transition: 'all 0.15s ease',
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.borderColor = '#4A0E4E';
-                e.currentTarget.style.color = '#4A0E4E';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.borderColor = '#cbd5e1';
-                e.currentTarget.style.color = '#475569';
               }}
             >
               +{batch}
@@ -277,9 +273,9 @@ export function SellerStockStepper({
             fontWeight: 700,
             padding: '0.35rem 0.85rem',
             borderRadius: '8px',
-            border: isOutOfStock ? '1px solid #16a34a' : '1px solid #dc2626',
-            background: isOutOfStock ? '#f0fdf4' : '#fef2f2',
-            color: isOutOfStock ? '#166534' : '#991b1b',
+            border: isOutOfStock ? '1px solid rgba(74, 222, 128, 0.5)' : '1px solid rgba(248, 113, 113, 0.5)',
+            background: isOutOfStock ? 'rgba(22, 163, 74, 0.16)' : 'rgba(239, 68, 68, 0.14)',
+            color: isOutOfStock ? '#4ade80' : '#f87171',
             cursor: 'pointer',
           }}
         >

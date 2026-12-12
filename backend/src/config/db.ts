@@ -5,6 +5,7 @@ import { NotificationEvent } from '../modules/notifications/notificationEvent.mo
 import { PushToken } from '../modules/notifications/pushToken.model.js';
 
 let connectionPromise: Promise<void> | null = null;
+let listenersAttached = false;
 
 function sanitizeMongoUri(raw: string): string {
   const uri = raw.trim().replace(/^["']+|["']+$/g, '').replace(/\s+/g, '');
@@ -14,18 +15,49 @@ function sanitizeMongoUri(raw: string): string {
   return uri;
 }
 
+function attachConnectionListeners(): void {
+  if (listenersAttached) return;
+  listenersAttached = true;
+
+  mongoose.connection.on('disconnected', () => {
+    connectionPromise = null;
+    logger.warn('MongoDB connection lost — will reconnect automatically.');
+  });
+
+  mongoose.connection.on('reconnected', () => {
+    logger.info('MongoDB connection restored.');
+  });
+
+  mongoose.connection.on('error', (err) => {
+    logger.error('MongoDB connection error', {
+      name: err instanceof Error ? err.name : 'MongoError',
+      message: err instanceof Error ? err.message : String(err),
+    });
+  });
+}
+
+export function isDatabaseConnected(): boolean {
+  return mongoose.connection.readyState === 1;
+}
+
 export async function connectDatabase(): Promise<void> {
   if (mongoose.connection.readyState === 1) {
     return;
   }
+  attachConnectionListeners();
+
   if (!connectionPromise) {
     const mongoUri = sanitizeMongoUri(process.env.MONGODB_URI || env.MONGODB_URI);
 
     const connectWithUri = async (uri: string): Promise<void> => {
       await mongoose.connect(uri, {
         dbName: 'Esakhi',
-        serverSelectionTimeoutMS: 5_000,
-        maxPoolSize: 10,
+        serverSelectionTimeoutMS: 15_000,
+        socketTimeoutMS: 45_000,
+        heartbeatFrequencyMS: 10_000,
+        maxPoolSize: 25,
+        minPoolSize: 2,
+        family: 4,
       });
       void Promise.all([NotificationEvent.init(), PushToken.init()]).catch((err) => {
         logger.warn('Index init warning', { error: String(err) });

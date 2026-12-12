@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { api } from '../../api';
+import { api, resolveProductImageUrl } from '../../api';
 import type { Order, User, PartnerProfile } from '../../types';
 import { SwipeToConfirmSlider } from './SwipeToConfirmSlider';
 import { DynamicUpiQrModal } from './DynamicUpiQrModal';
@@ -105,33 +105,105 @@ export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
 
   const activeDeliveries = useMemo(
     () =>
-      orders.filter((o) =>
-        [
-          'delivery_partner_assigned',
-          'out_for_pickup',
-          'picked_up',
-          'out_for_delivery',
-          'return_partner_assigned',
-          'return_picked_up',
-        ].includes(o.fulfilmentStatus),
-      ),
+      orders.filter((o) => {
+        const rr = o.activeReturnRequest || o.returnRequest;
+        const receiptConfirmedInHistory = (o.statusHistory ?? []).some(
+          (h) =>
+            h.status === 'return_delivered_to_seller' &&
+            typeof h.note === 'string' &&
+            /confirmed physical receipt|pressed received|seller received/i.test(h.note),
+        );
+        if (
+          [
+            'delivery_partner_assigned',
+            'out_for_pickup',
+            'picked_up',
+            'out_for_delivery',
+            'return_partner_assigned',
+            'return_picked_up',
+            'return_seller_refused',
+          ].includes(o.fulfilmentStatus)
+        ) {
+          return true;
+        }
+        if (o.fulfilmentStatus === 'return_delivered_to_seller') {
+          return (
+            !rr?.sellerReceiptConfirmed &&
+            !o.returnRequest?.sellerReceiptConfirmed &&
+            !(o as any).rtoSellerReceiptConfirmed &&
+            !receiptConfirmedInHistory
+          );
+        }
+        return false;
+      }),
     [orders],
   );
 
-  // Current primary active delivery (respects rider's manual selection when multiple orders are assigned)
+  // Current primary active delivery (strictly from activeDeliveries — never re-shows completed/finished tasks)
   const activeDelivery = useMemo(() => {
     if (selectedOrderId) {
-      const picked = activeDeliveries.find((o) => o._id === selectedOrderId) ?? orders.find((o) => o._id === selectedOrderId);
+      const picked = activeDeliveries.find(
+        (o) => (o.taskKey || o._id) === selectedOrderId || o._id === selectedOrderId,
+      );
       if (picked) return picked;
     }
-    return activeDeliveries[0] ?? orders[0];
-  }, [activeDeliveries, orders, selectedOrderId]);
+    return activeDeliveries[0];
+  }, [activeDeliveries, selectedOrderId]);
 
-  // Derived multi-stop pickup manifest for current delivery
+  const INACTIVE_ITEM_STATUSES = useMemo(
+    () => new Set(['rejected', 'confirmation_timeout', 'cancelled']),
+    [],
+  );
+
+  // Active parcel items only (strictly excludes rejected, timed-out, or cancelled items on forward deliveries;
+  // reverse pickups are already scoped to the exact returned product on the backend)
+  const activeParcelItems = useMemo(() => {
+    if (!activeDelivery) return [];
+    if (activeDelivery.fulfilmentStatus?.startsWith('return_')) {
+      return activeDelivery.items ?? [];
+    }
+    const cancelledSellerIds = new Set(
+      (activeDelivery.subOrders ?? [])
+        .filter((s) => s.prepStatus === 'cancelled' && s.sellerId)
+        .map((s) => String(s.sellerId)),
+    );
+    return (activeDelivery.items ?? []).filter((item) => {
+      const status = (item as { itemStatus?: string }).itemStatus || '';
+      if (INACTIVE_ITEM_STATUSES.has(status)) return false;
+      if (item.sellerId && cancelledSellerIds.has(String(item.sellerId))) return false;
+      return true;
+    });
+  }, [activeDelivery, INACTIVE_ITEM_STATUSES]);
+
+  const excludedParcelItems = useMemo(() => {
+    if (!activeDelivery || activeDelivery.fulfilmentStatus?.startsWith('return_')) return [];
+    const activeSet = new Set(activeParcelItems);
+    return (activeDelivery.items ?? []).filter((item) => !activeSet.has(item));
+  }, [activeDelivery, activeParcelItems]);
+
+  // Derived multi-stop pickup manifest for current delivery (strictly excludes cancelled sellers & rejected items)
   const effectivePickupStops = useMemo(() => {
     if (!activeDelivery) return [];
+    const cancelledSellerIds = new Set(
+      (activeDelivery.subOrders ?? [])
+        .filter((s) => s.prepStatus === 'cancelled' && s.sellerId)
+        .map((s) => String(s.sellerId)),
+    );
+    const activeProductKeys = new Set(
+      activeParcelItems.map((it) => `${it.sellerId ? String(it.sellerId) : ''}:${it.productName}`),
+    );
     if (activeDelivery.pickupStops && activeDelivery.pickupStops.length > 0) {
-      return activeDelivery.pickupStops;
+      return activeDelivery.pickupStops
+        .filter((stop) => !(stop.sellerId && cancelledSellerIds.has(String(stop.sellerId))))
+        .map((stop) => {
+          if (!Array.isArray(stop.items) || activeParcelItems.length === 0) return stop;
+          const filteredItems = stop.items.filter((it) =>
+            activeProductKeys.has(`${stop.sellerId ? String(stop.sellerId) : ''}:${it.productName}`) ||
+            activeProductKeys.has(`:${it.productName}`),
+          );
+          return { ...stop, items: filteredItems };
+        })
+        .filter((stop) => !Array.isArray(stop.items) || stop.items.length > 0);
     }
     if (activeDelivery.sellerPickup) {
       return [
@@ -143,13 +215,13 @@ export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
           phoneE164: activeDelivery.sellerPickup.phoneE164,
           latitude: activeDelivery.sellerPickup.latitude ?? 23.8388,
           longitude: activeDelivery.sellerPickup.longitude ?? 79.4422,
-          items: activeDelivery.items?.map((it) => ({ productName: it.productName, quantity: it.quantity })),
+          items: activeParcelItems.map((it) => ({ productName: it.productName, quantity: it.quantity })),
           pickedUp: false,
         },
       ];
     }
     return [];
-  }, [activeDelivery]);
+  }, [activeDelivery, activeParcelItems]);
 
   // GPS Battery-Optimized Broadcast
   useEffect(() => {
@@ -245,13 +317,36 @@ export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
       }
     }
 
+    const authoritativeCashInHandPaise =
+      typeof profile?.unremittedCashPaise === 'number' ? profile.unremittedCashPaise : cashInHandPaise;
+
     return {
       completedCount: completedToday.length,
       todayEarningsRupees: (todayEarningsPaise / 100).toFixed(2),
-      cashInHandRupees: (cashInHandPaise / 100).toFixed(2),
+      cashInHandRupees: (authoritativeCashInHandPaise / 100).toFixed(2),
       doorstepUpiRupees: (doorstepUpiPaise / 100).toFixed(2),
     };
-  }, [historyOrders]);
+  }, [historyOrders, profile?.unremittedCashPaise]);
+
+  // Poll live order updates every 6s when waiting on Seller receipt or active tasks so completed tasks clear immediately
+  useEffect(() => {
+    if (activeDeliveries.length === 0) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden && !isExecutingTransitionRef.current) {
+        void loadData();
+      }
+    }, 6000);
+    return () => window.clearInterval(timer);
+  }, [activeDeliveries.length, loadData]);
+
+  // Poll live settlement status while Hub Remittance Modal is open so desk settlement reflects immediately
+  useEffect(() => {
+    if (!showRemittanceModal) return;
+    const timer = window.setInterval(() => {
+      void loadData();
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [showRemittanceModal, loadData]);
 
   // Duty Toggle (Online / Offline)
   const toggleDuty = async (nextOnline: boolean) => {
@@ -262,9 +357,15 @@ export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
       return;
     }
     if (!nextOnline && parseFloat(shiftMetrics.cashInHandRupees) > 0) {
-      setError(`🔒 Cannot Go Offline: You currently hold ₹${shiftMetrics.cashInHandRupees} in unremitted cash in hand. Per Quicky Hub protocol, all cash must be deposited at the City Admin Hub (using your Handshake PIN) or remitted via UPI before ending your shift.`);
-      setShowRemittanceModal(true);
-      return;
+      // Re-verify live server cash balance first in case City Admin just settled cash at the Hub desk
+      const latestProfile = await api.partnerProfile().catch(() => null);
+      if (latestProfile) setProfile(latestProfile);
+      const liveUnremittedPaise = latestProfile?.unremittedCashPaise ?? Math.round(parseFloat(shiftMetrics.cashInHandRupees) * 100);
+      if (liveUnremittedPaise > 0) {
+        setError(`🔒 Cannot Go Offline: You currently hold ₹${(liveUnremittedPaise / 100).toFixed(2)} in unremitted cash in hand. Per Quicky Hub protocol, all cash must be deposited at the City Admin Hub (using your Handshake PIN) or remitted via UPI before ending your shift.`);
+        setShowRemittanceModal(true);
+        return;
+      }
     }
     setUpdatingDuty(true);
     setError('');
@@ -304,6 +405,11 @@ export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
     setError('');
     setSuccessMsg('');
     try {
+      const activeRr = activeDelivery.activeReturnRequest || activeDelivery.returnRequest;
+      const activeReturnId =
+        targetStatus === 'return_picked_up' || targetStatus === 'return_delivered_to_seller'
+          ? (activeRr?._id || activeRr?.returnRequestId)
+          : undefined;
       await api.updatePartnerOrderStatus(
         activeDelivery._id,
         targetStatus,
@@ -312,15 +418,18 @@ export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
         extraParams?.deliveryOtp,
         extraParams?.paymentMode,
         extraParams?.upiUtr,
+        activeReturnId,
       );
 
       setDeliveryOtpInput('');
       setCashConfirmed(false);
 
       if (targetStatus === 'delivered') {
-        setSuccessMsg(`✓ Order #${activeDelivery.orderReference} DELIVERED & payment settled successfully!`);
+        setSelectedOrderId('');
+        setSuccessMsg(`✓ Order #${activeDelivery.orderReference} DELIVERED & payment settled successfully! Moved to History.`);
       } else if (targetStatus === 'return_delivered_to_seller') {
-        setSuccessMsg(`✓ Return #${activeDelivery.orderReference} delivered back to Seller! Queued for Super Admin refund.`);
+        setSelectedOrderId('');
+        setSuccessMsg(`✓ Return ${activeRr?.returnRequestId || `#${activeDelivery.orderReference}`} handed over to Seller! Waiting for Seller to press Received.`);
       } else {
         setSuccessMsg(`✓ Order updated to ${targetStatus.replaceAll('_', ' ').toUpperCase()}`);
       }
@@ -335,11 +444,19 @@ export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
 
   const handleUnassignActive = async () => {
     if (!activeDelivery || actionBusy) return;
+    const confirmed = window.confirm(
+      `Release assignment #${activeDelivery.orderReference} ("Unassign Me")?\n\n` +
+        '• This does NOT cancel the customer order.\n' +
+        '• Your active assignment will be removed and Quicky will automatically search for another available nearby Delivery Partner (or alert City Admin if none is available).\n' +
+        '• For post-pickup emergencies, use the Emergency button instead.',
+    );
+    if (!confirmed) return;
     setActionBusy(true);
     setError('');
     setSuccessMsg('');
     try {
-      const res = await api.unassignPartnerOrder(activeDelivery._id, 'Partner released assignment before pickup');
+      const res = await api.unassignPartnerOrder(activeDelivery._id, 'Partner selected Unassign Me before pickup');
+      setSelectedOrderId('');
       setSuccessMsg(res.message);
       await loadData();
     } catch (cause) {
@@ -408,17 +525,8 @@ export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
 
   const isOnline = profile?.isOnline ?? true;
 
-  function activeOrdersCount(items: Order[]): number {
-    return items.filter((o) =>
-      [
-        'delivery_partner_assigned',
-        'out_for_pickup',
-        'picked_up',
-        'out_for_delivery',
-        'return_partner_assigned',
-        'return_picked_up',
-      ].includes(o.fulfilmentStatus),
-    ).length;
+  function activeOrdersCount(_items: Order[]): number {
+    return activeDeliveries.length;
   }
 
   const isReverseOrder = activeDelivery?.fulfilmentStatus?.startsWith('return_');
@@ -737,17 +845,23 @@ export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
 
         {/* Shift Metrics Strip - Dual-Theme Quicky Summary Cards */}
         <section className="dp-summary-grid">
-          {/* Card 1: Today's Earnings (Full width on mobile) */}
-          <div className="dp-card dp-card-mint dp-kpi-card dp-kpi-earnings">
+          {/* Card 1: Pending Payout Balance (syncs to ₹0.00 when Super Admin marks paid) */}
+          <div
+            onClick={() => setActiveTab('payslip')}
+            className="dp-card dp-card-mint dp-kpi-card dp-kpi-earnings"
+            style={{ cursor: 'pointer' }}
+          >
             <span style={{ fontSize: '1.1rem', display: 'block', marginBottom: '0.15rem' }}>💰</span>
             <small style={{ fontSize: '0.66rem', color: 'var(--dp-text-muted)', fontWeight: 800, display: 'block', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-              Today's Earnings
+              Pending Payout
             </small>
             <strong style={{ fontSize: '1.5rem', color: '#16a34a', fontWeight: 900, lineHeight: 1.2 }}>
-              ₹{shiftMetrics.todayEarningsRupees}
+              ₹{(((profile?.pendingPayoutPaise ?? Math.round(parseFloat(shiftMetrics.todayEarningsRupees) * 100)) || 0) / 100).toFixed(2)}
             </strong>
             <small style={{ display: 'block', fontSize: '0.64rem', color: '#16a34a', fontWeight: 700, marginTop: '0.1rem' }}>
-              Guaranteed Pay ✓
+              {(profile?.pendingPayoutPaise ?? 0) === 0 && (profile?.alreadyDisbursedPaise ?? 0) > 0
+                ? `Paid ✓ (₹${((profile?.alreadyDisbursedPaise ?? 0) / 100).toFixed(2)} received)`
+                : `Today: ₹${shiftMetrics.todayEarningsRupees} · Guaranteed Pay ✓`}
             </small>
           </div>
 
@@ -921,14 +1035,15 @@ export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
                 {activeDeliveries.length > 1 && (
                   <div style={{ display: 'flex', gap: '0.45rem', overflowX: 'auto', marginBottom: '0.85rem', paddingBottom: '2px' }}>
                     {activeDeliveries.map((order, idx) => {
-                      const isSelected = order._id === activeDelivery._id;
-                      const shortRef = order.orderReference.slice(-6);
+                      const orderKey = order.taskKey || order._id;
+                      const isSelected = orderKey === (activeDelivery.taskKey || activeDelivery._id);
+                      const shortRef = order.activeReturnRequest?.returnRequestId || `…${order.orderReference.slice(-6)}`;
                       return (
                         <button
-                          key={order._id}
+                          key={orderKey}
                           type="button"
                           onClick={() => {
-                            setSelectedOrderId(order._id);
+                            setSelectedOrderId(orderKey);
                             setDeliveryOtpInput('');
                             setCashConfirmed(false);
                           }}
@@ -948,7 +1063,7 @@ export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
                           }}
                         >
                           <span>#{idx + 1}</span>
-                          <span style={{ opacity: 0.85, fontFamily: 'monospace' }}>…{shortRef}</span>
+                          <span style={{ opacity: 0.85, fontFamily: 'monospace' }}>{shortRef}</span>
                           <span style={{ opacity: 0.9 }}>· {order.customerName}</span>
                         </button>
                       );
@@ -1007,9 +1122,10 @@ export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
                         disabled={actionBusy}
                         onClick={() => void handleUnassignActive()}
                         className="dp-btn-outline"
-                        style={{ minHeight: 28, padding: '0.2rem 0.55rem', fontSize: '0.7rem' }}
+                        title="Release this assignment for automatic reassignment (does not cancel the order)"
+                        style={{ minHeight: 28, padding: '0.2rem 0.6rem', fontSize: '0.72rem', fontWeight: 700 }}
                       >
-                        Unassign
+                        Unassign Me
                       </button>
                     )}
                   </div>
@@ -1190,7 +1306,9 @@ export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
                         ⚡ Mandatory Order Acceptance · {effectivePickupStops.length > 1 ? `${effectivePickupStops.length} Sellers → 1 Customer` : '1 Seller → 1 Customer'}
                       </strong>
                       <span style={{ fontSize: '0.74rem', fontWeight: 800, background: '#5B3FD9', color: '#ffffff', padding: '0.2rem 0.6rem', borderRadius: '999px' }}>
-                        {activeDelivery.items.reduce((sum, i) => sum + (i.quantity || 1), 0)} Total Items
+                        {activeDelivery.items
+                          .filter((i) => !['rejected', 'confirmation_timeout', 'cancelled'].includes((i as { itemStatus?: string }).itemStatus || ''))
+                          .reduce((sum, i) => sum + (i.quantity || 1), 0)} Active Items
                       </span>
                     </div>
 
@@ -1224,7 +1342,7 @@ export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
 
                     <button
                       type="button"
-                      disabled={busyStatus}
+                      disabled={actionBusy}
                       onClick={() => void executeStatusTransition('out_for_pickup')}
                       style={{
                         width: '100%',
@@ -1235,11 +1353,11 @@ export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
                         color: '#ffffff',
                         fontWeight: 900,
                         fontSize: '0.92rem',
-                        cursor: busyStatus ? 'not-allowed' : 'pointer',
+                        cursor: actionBusy ? 'not-allowed' : 'pointer',
                         boxShadow: '0 4px 14px rgba(91, 63, 217, 0.35)',
                       }}
                     >
-                      {busyStatus
+                      {actionBusy
                         ? 'Accepting Order…'
                         : effectivePickupStops.length > 1
                           ? `✓ Accept Complete Order (All ${effectivePickupStops.length} Sellers in Bulk)`
@@ -1685,40 +1803,360 @@ export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
                   </section>
                 )}
 
-                {/* REVERSE LOGISTICS (CUSTOMER RETURN PICKUP) */}
-                {isReverseOrder && (
+                {/* REVERSE LOGISTICS (CUSTOMER RETURN PICKUP — PRD STEPS 4–7 & SECTION 10) */}
+                {isReverseOrder && (() => {
+                  const activeRr = activeDelivery.activeReturnRequest || activeDelivery.returnRequest;
+                  const variantAttrs = activeRr?.variantAttributes || activeParcelItems[0]?.variantAttributes;
+                  const variantDesc = variantAttrs
+                    ? Object.entries(variantAttrs)
+                        .filter(([k, v]) => Boolean(v) && !['sellingprice', 'mrp', 'baseprice'].includes(k.toLowerCase()))
+                        .map(([k, v]) => `${k}: ${v}`)
+                        .join(' · ')
+                    : '';
+                  const customerName = activeDelivery.address?.name || activeDelivery.customerName || 'Customer';
+                  const customerPhone = activeDelivery.address?.phoneE164 || activeDelivery.customerPhoneE164;
+                  const customerFullAddress =
+                    activeDelivery.address?.formattedAddress ||
+                    [
+                      activeDelivery.address?.addressLine1,
+                      activeDelivery.address?.locality,
+                      activeDelivery.address?.city,
+                      activeDelivery.address?.postalCode,
+                    ]
+                      .filter(Boolean)
+                      .join(', ') ||
+                    'Customer Pickup Address';
+                  const customerLat = activeDelivery.address?.latitude;
+                  const customerLng = activeDelivery.address?.longitude;
+                  const customerMapUrl =
+                    customerLat != null && customerLng != null
+                      ? `https://www.google.com/maps/dir/?api=1&destination=${customerLat},${customerLng}`
+                      : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(customerFullAddress)}`;
+
+                  const sellerName = activeRr?.sellerName || activeDelivery.sellerPickup?.sellerName || 'Quicky Seller';
+                  const sellerPhone = activeDelivery.sellerPickup?.phoneE164;
+                  const sellerFullAddress =
+                    [activeDelivery.sellerPickup?.address, activeDelivery.sellerPickup?.city]
+                      .filter((part, idx, arr) => Boolean(part) && (idx === 0 || !String(arr[0] || '').toLowerCase().includes(String(part).toLowerCase())))
+                      .join(', ') || 'Seller Return Shop Address';
+                  const sellerLat = activeDelivery.sellerPickup?.latitude;
+                  const sellerLng = activeDelivery.sellerPickup?.longitude;
+                  const sellerMapUrl =
+                    sellerLat != null && sellerLng != null
+                      ? `https://www.google.com/maps/dir/?api=1&destination=${sellerLat},${sellerLng}`
+                      : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(sellerFullAddress)}`;
+
+                  const fullRouteMapUrl =
+                    customerLat != null && customerLng != null && sellerLat != null && sellerLng != null
+                      ? `https://www.google.com/maps/dir/?api=1&origin=${customerLat},${customerLng}&destination=${sellerLat},${sellerLng}`
+                      : `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(customerFullAddress)}&destination=${encodeURIComponent(sellerFullAddress)}`;
+
+                  const isStep1CustomerPickup = activeDelivery.fulfilmentStatus === 'return_partner_assigned';
+                  const isStep2SellerHandover = activeDelivery.fulfilmentStatus === 'return_picked_up';
+                  const isSellerRefused = activeDelivery.fulfilmentStatus === 'return_seller_refused';
+
+                  return (
                   <section style={{ background: 'var(--dp-surface-amber)', padding: '1.15rem', borderRadius: '14px', border: '1.5px solid var(--dp-surface-amber-border)', marginBottom: '1.25rem' }}>
-                    {activeDelivery.fulfilmentStatus === 'return_partner_assigned' ? (
+                    {/* Independent Return Request Header Banner */}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.45rem', marginBottom: '0.75rem', paddingBottom: '0.55rem', borderBottom: '1px dashed var(--dp-surface-amber-border)' }}>
+                      <span style={{ fontFamily: 'monospace', fontSize: '0.8rem', fontWeight: 900, color: 'var(--dp-text)' }}>
+                        {activeRr?.returnRequestId || 'RETURN PICKUP'} · Parent #{activeDelivery.orderReference}
+                      </span>
+                      <span style={{ fontSize: '0.76rem', fontWeight: 800, color: 'var(--dp-surface-amber-text)' }}>
+                        {activeRr?.productName || activeParcelItems[0]?.productName || 'Returned Product'}
+                        {variantDesc ? ` (${variantDesc})` : ''} · Full Qty: {activeRr?.quantity ?? activeParcelItems.reduce((s, i) => s + i.quantity, 0)}
+                      </span>
+                    </div>
+
+                    {/* 2-Step Return Progress Indicator */}
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: '1fr 1fr',
+                        gap: '0.5rem',
+                        marginBottom: '0.9rem',
+                        background: 'var(--dp-card-subtle)',
+                        padding: '0.4rem',
+                        borderRadius: '12px',
+                        border: '1px solid var(--dp-border)',
+                      }}
+                    >
+                      <div
+                        style={{
+                          padding: '0.45rem',
+                          borderRadius: '8px',
+                          textAlign: 'center',
+                          background: isStep1CustomerPickup ? 'var(--dp-surface-amber)' : 'var(--dp-card)',
+                          border: isStep1CustomerPickup ? '1.5px solid var(--dp-surface-amber-border)' : '1px solid var(--dp-border)',
+                          color: isStep1CustomerPickup ? 'var(--dp-surface-amber-text)' : 'var(--dp-surface-green-text)',
+                        }}
+                      >
+                        <span style={{ fontSize: '0.72rem', fontWeight: 800, display: 'block', textTransform: 'uppercase' }}>
+                          1. Customer Pickup
+                        </span>
+                        <small style={{ fontSize: '0.68rem', fontWeight: 700 }}>
+                          {isStep1CustomerPickup ? '● CURRENT STEP' : '✓ Collected'}
+                        </small>
+                      </div>
+                      <div
+                        style={{
+                          padding: '0.45rem',
+                          borderRadius: '8px',
+                          textAlign: 'center',
+                          background: isStep2SellerHandover ? 'var(--dp-surface-green)' : 'var(--dp-card)',
+                          border: isStep2SellerHandover ? '1.5px solid var(--dp-surface-green-border)' : '1px solid var(--dp-border)',
+                          color: isStep2SellerHandover ? 'var(--dp-surface-green-text)' : 'var(--dp-text-muted)',
+                        }}
+                      >
+                        <span style={{ fontSize: '0.72rem', fontWeight: 800, display: 'block', textTransform: 'uppercase' }}>
+                          2. Seller Return Drop
+                        </span>
+                        <small style={{ fontSize: '0.68rem', fontWeight: 700 }}>
+                          {isStep2SellerHandover
+                            ? '● CURRENT STEP'
+                            : isStep1CustomerPickup
+                              ? 'Next Stop'
+                              : isSellerRefused
+                                ? '🚨 Seller Refused'
+                                : '⏳ Awaiting Received'}
+                        </small>
+                      </div>
+                    </div>
+
+                    {/* BOTH LOCATIONS: Customer Pickup Location & Seller Return Drop Location */}
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.75rem', marginBottom: '0.9rem' }}>
+                      {/* Customer Location Card */}
+                      <div
+                        style={{
+                          padding: '0.85rem',
+                          borderRadius: '12px',
+                          background: 'var(--dp-card)',
+                          border: isStep1CustomerPickup ? '1.5px solid #ea580c' : '1px solid var(--dp-border-strong)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          justifyContent: 'space-between',
+                          gap: '0.55rem',
+                        }}
+                      >
+                        <div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap', marginBottom: '0.3rem' }}>
+                            <span style={{ fontSize: '0.7rem', fontWeight: 800, color: 'var(--dp-surface-amber-text)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                              📍 Pickup From Customer
+                            </span>
+                            <span style={{ fontSize: '0.66rem', fontWeight: 800, padding: '0.12rem 0.45rem', borderRadius: 999, background: isStep1CustomerPickup ? 'var(--dp-surface-amber)' : 'var(--dp-surface-green)', color: isStep1CustomerPickup ? 'var(--dp-surface-amber-text)' : 'var(--dp-surface-green-text)' }}>
+                              {isStep1CustomerPickup ? 'Current Stop' : '✓ Picked Up'}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: '0.96rem', fontWeight: 900, color: 'var(--dp-text)' }}>{customerName}</div>
+                          <div style={{ fontSize: '0.8rem', color: 'var(--dp-text-muted)', marginTop: '0.2rem', lineHeight: 1.45 }}>
+                            {customerFullAddress}
+                          </div>
+                          {customerLat != null && customerLng != null && (
+                            <div style={{ fontSize: '0.7rem', fontFamily: 'monospace', color: 'var(--dp-text-muted)', marginTop: '0.25rem' }}>
+                              GPS: {customerLat.toFixed(4)}, {customerLng.toFixed(4)}
+                            </div>
+                          )}
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: customerPhone ? '1fr 1fr' : '1fr', gap: '0.45rem' }}>
+                          {customerPhone && (
+                            <a
+                              href={`tel:${customerPhone}`}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: '0.3rem',
+                                padding: '0.52rem',
+                                background: 'var(--dp-section)',
+                                border: '1px solid var(--dp-border-strong)',
+                                borderRadius: '9px',
+                                color: 'var(--dp-text)',
+                                fontWeight: 800,
+                                fontSize: '0.76rem',
+                                textDecoration: 'none',
+                              }}
+                            >
+                              📞 Call Customer
+                            </a>
+                          )}
+                          <a
+                            href={customerMapUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: '0.3rem',
+                              padding: '0.52rem',
+                              background: '#ea580c',
+                              color: '#ffffff',
+                              borderRadius: '9px',
+                              fontWeight: 800,
+                              fontSize: '0.76rem',
+                              textDecoration: 'none',
+                            }}
+                          >
+                            🧭 Customer Maps ↗
+                          </a>
+                        </div>
+                      </div>
+
+                      {/* Seller Location Card */}
+                      <div
+                        style={{
+                          padding: '0.85rem',
+                          borderRadius: '12px',
+                          background: 'var(--dp-card)',
+                          border: isStep2SellerHandover ? '1.5px solid #16a34a' : '1px solid var(--dp-border-strong)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          justifyContent: 'space-between',
+                          gap: '0.55rem',
+                        }}
+                      >
+                        <div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap', marginBottom: '0.3rem' }}>
+                            <span style={{ fontSize: '0.7rem', fontWeight: 800, color: 'var(--dp-surface-green-text)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                              🏪 Drop Off To Seller
+                            </span>
+                            <span style={{ fontSize: '0.66rem', fontWeight: 800, padding: '0.12rem 0.45rem', borderRadius: 999, background: isStep2SellerHandover ? 'var(--dp-surface-green)' : 'var(--dp-section)', color: isStep2SellerHandover ? 'var(--dp-surface-green-text)' : 'var(--dp-text-muted)' }}>
+                              {isStep2SellerHandover ? 'Current Stop' : isStep1CustomerPickup ? 'Next Stop' : 'Handed Over'}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: '0.96rem', fontWeight: 900, color: 'var(--dp-text)' }}>{sellerName}</div>
+                          <div style={{ fontSize: '0.8rem', color: 'var(--dp-text-muted)', marginTop: '0.2rem', lineHeight: 1.45 }}>
+                            {sellerFullAddress}
+                          </div>
+                          {sellerLat != null && sellerLng != null && (
+                            <div style={{ fontSize: '0.7rem', fontFamily: 'monospace', color: 'var(--dp-text-muted)', marginTop: '0.25rem' }}>
+                              GPS: {sellerLat.toFixed(4)}, {sellerLng.toFixed(4)}
+                            </div>
+                          )}
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: sellerPhone ? '1fr 1fr' : '1fr', gap: '0.45rem' }}>
+                          {sellerPhone && (
+                            <a
+                              href={`tel:${sellerPhone}`}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: '0.3rem',
+                                padding: '0.52rem',
+                                background: 'var(--dp-section)',
+                                border: '1px solid var(--dp-border-strong)',
+                                borderRadius: '9px',
+                                color: 'var(--dp-text)',
+                                fontWeight: 800,
+                                fontSize: '0.76rem',
+                                textDecoration: 'none',
+                              }}
+                            >
+                              📞 Call Seller
+                            </a>
+                          )}
+                          <a
+                            href={sellerMapUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: '0.3rem',
+                              padding: '0.52rem',
+                              background: '#16a34a',
+                              color: '#ffffff',
+                              borderRadius: '9px',
+                              fontWeight: 800,
+                              fontSize: '0.76rem',
+                              textDecoration: 'none',
+                            }}
+                          >
+                            🧭 Seller Maps ↗
+                          </a>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Full Route Link (Customer -> Seller) */}
+                    <div style={{ marginBottom: '0.9rem' }}>
+                      <a
+                        href={fullRouteMapUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: '0.4rem',
+                          width: '100%',
+                          padding: '0.55rem 0.85rem',
+                          borderRadius: '10px',
+                          background: 'var(--dp-card)',
+                          border: '1px solid var(--dp-border-strong)',
+                          color: 'var(--dp-text)',
+                          fontSize: '0.78rem',
+                          fontWeight: 800,
+                          textDecoration: 'none',
+                          boxSizing: 'border-box',
+                        }}
+                      >
+                        🗺️ Open Complete Return Route (Customer → Seller) in Google Maps ↗
+                      </a>
+                    </div>
+
+                    {isStep1CustomerPickup ? (
                       <>
-                        <strong style={{ fontSize: '0.84rem', color: 'var(--dp-surface-amber-text)', textTransform: 'uppercase', letterSpacing: '0.04em', display: 'block', marginBottom: '0.4rem' }}>
-                          🔄 STEP 1 · COLLECT RETURN FROM CUSTOMER
-                        </strong>
-                        <h4 style={{ fontSize: '1.1rem', fontWeight: 900, color: 'var(--dp-text)', margin: '0.25rem 0' }}>
-                          Customer: {activeDelivery.address?.name || activeDelivery.customerName}
-                        </h4>
-                        <p style={{ fontSize: '0.86rem', color: 'var(--dp-text-muted)', margin: '0.2rem 0 0.85rem' }}>
-                          {activeDelivery.address?.formattedAddress || activeDelivery.address?.addressLine1}
-                        </p>
+                        {/* PRD Step 5: Partner Verification Checklist */}
+                        <div style={{ background: 'var(--dp-card)', border: '1px solid var(--dp-border-strong)', borderRadius: '10px', padding: '0.75rem', marginBottom: '0.85rem' }}>
+                          <div style={{ fontSize: '0.76rem', fontWeight: 800, color: 'var(--dp-text)', textTransform: 'uppercase', letterSpacing: '0.03em', marginBottom: '0.4rem' }}>
+                            Verify Before Collecting Return
+                          </div>
+                          <ul style={{ margin: 0, paddingLeft: '1.1rem', fontSize: '0.8rem', color: 'var(--dp-text-muted)', lineHeight: 1.5 }}>
+                            <li>Product identity: <strong>{activeRr?.productName || activeParcelItems[0]?.productName || 'Matches request'}</strong></li>
+                            <li>Full purchased quantity returned together: <strong>{activeRr?.quantity ?? activeParcelItems.reduce((s, i) => s + i.quantity, 0)} unit(s)</strong></li>
+                            <li>Variant, size, or model{variantDesc ? ` (${variantDesc})` : ''} matches</li>
+                            <li>Product condition checked against Seller dispatch photos</li>
+                            <li>Packaging, tags, and accessories intact</li>
+                          </ul>
+                          <div style={{ fontSize: '0.74rem', fontWeight: 700, color: 'var(--dp-surface-amber-text)', marginTop: '0.5rem' }}>
+                            Separate Return Pickup for this product · No additional return pickup photo is required.
+                          </div>
+                        </div>
+
+                        {/* Original Seller Dispatch Photos for Comparison */}
+                        {Boolean(activeDelivery.preDispatchInspection?.imageUrls?.length) && (
+                          <div style={{ marginBottom: '0.9rem' }}>
+                            <div style={{ fontSize: '0.74rem', fontWeight: 800, color: 'var(--dp-text)', textTransform: 'uppercase', marginBottom: '0.4rem' }}>
+                              Original Seller Dispatch Photos (Compare Here)
+                            </div>
+                            <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                              {activeDelivery.preDispatchInspection!.imageUrls.map((url, idx) => (
+                                <a key={idx} href={resolveProductImageUrl(url)} target="_blank" rel="noreferrer">
+                                  <img
+                                    src={resolveProductImageUrl(url)}
+                                    alt={`Seller dispatch photo ${idx + 1}`}
+                                    style={{ width: 62, height: 62, objectFit: 'cover', borderRadius: 8, border: '1.5px solid var(--dp-border-strong)' }}
+                                  />
+                                </a>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
                         <SwipeToConfirmSlider
-                          label="Swipe: Return Collected from Customer"
+                          label="Swipe: Verified & Return Collected"
                           confirmLabel="Return Picked Up!"
                           themeColor="#ea580c"
                           onConfirm={() => executeStatusTransition('return_picked_up')}
                         />
                       </>
-                    ) : (
+                    ) : isStep2SellerHandover ? (
                       <>
-                        <strong style={{ fontSize: '0.84rem', color: 'var(--dp-surface-green-text)', textTransform: 'uppercase', letterSpacing: '0.04em', display: 'block', marginBottom: '0.4rem' }}>
-                          🏢 STEP 2 · HAND OVER RETURN TO SELLER
-                        </strong>
-                        <h4 style={{ fontSize: '1.1rem', fontWeight: 900, color: 'var(--dp-text)', margin: '0.25rem 0' }}>
-                          Return to: {activeDelivery.sellerPickup?.sellerName || 'Quicky Seller'}
-                        </h4>
-                        <p style={{ fontSize: '0.86rem', color: 'var(--dp-text-muted)', margin: '0.2rem 0 0.85rem' }}>
-                          {activeDelivery.sellerPickup?.address}, {activeDelivery.sellerPickup?.city}
-                        </p>
-                        <small style={{ display: 'block', color: 'var(--dp-surface-green-text)', fontWeight: 700, marginBottom: '0.85rem' }}>
-                          ✓ Swiping hands over package &amp; triggers automatic refund chain!
+                        <small style={{ display: 'block', color: 'var(--dp-surface-amber-text)', fontWeight: 700, marginBottom: '0.85rem', lineHeight: 1.45 }}>
+                          Hand over the parcel to <strong>{sellerName}</strong> and ask them to press <strong>Received</strong> in their Seller dashboard. No additional handover photo is required. Your duty remains active until Seller confirms receipt.
                         </small>
                         <SwipeToConfirmSlider
                           label="Swipe: Handed Over to Seller"
@@ -1727,17 +2165,53 @@ export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
                           onConfirm={() => executeStatusTransition('return_delivered_to_seller')}
                         />
                       </>
+                    ) : isSellerRefused ? (
+                      <>
+                        <strong style={{ fontSize: '0.84rem', color: '#dc2626', textTransform: 'uppercase', letterSpacing: '0.04em', display: 'block', marginBottom: '0.4rem' }}>
+                          🚨 SELLER REFUSED RETURN PARCEL · DUTY ACTIVE
+                        </strong>
+                        <p style={{ fontSize: '0.84rem', color: 'var(--dp-text-muted)', margin: '0.2rem 0 0.7rem', lineHeight: 1.45 }}>
+                          {activeRr?.sellerRefusalReason
+                            ? `Seller reason: "${activeRr.sellerRefusalReason}". `
+                            : ''}
+                          Refund is on hold and your duty remains active until City Admin resolves the issue with {sellerName}.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setShowEmergencyModal(true)}
+                          style={{ padding: '0.6rem 0.9rem', borderRadius: 10, background: '#dc2626', border: 'none', color: '#ffffff', fontWeight: 800, fontSize: '0.82rem', cursor: 'pointer' }}
+                        >
+                          🚨 Contact City Admin
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <strong style={{ fontSize: '0.84rem', color: 'var(--dp-surface-amber-text)', textTransform: 'uppercase', letterSpacing: '0.04em', display: 'block', marginBottom: '0.4rem' }}>
+                          ⏳ STEP 3 · AWAITING SELLER &ldquo;RECEIVED&rdquo; CONFIRMATION
+                        </strong>
+                        <p style={{ fontSize: '0.84rem', color: 'var(--dp-text-muted)', margin: '0.2rem 0 0.7rem', lineHeight: 1.45 }}>
+                          Ask <strong>{sellerName}</strong> to check the returned parcel and press <strong>Received</strong> in their Seller dashboard. Your duty remains active until Seller confirms receipt (or City Admin resolves any refusal).
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setShowEmergencyModal(true)}
+                          style={{ padding: '0.6rem 0.9rem', borderRadius: 10, background: '#b45309', border: 'none', color: '#ffffff', fontWeight: 800, fontSize: '0.82rem', cursor: 'pointer' }}
+                        >
+                          ⚠️ Alert City Admin
+                        </button>
+                      </>
                     )}
                   </section>
-                )}
+                  );
+                })()}
 
-                {/* Items in Parcel */}
+                {/* Items in Parcel (Active confirmed items only; cancelled/rejected items excluded) */}
                 <div style={{ marginTop: '1.15rem', borderTop: '1px solid var(--dp-border)', paddingTop: '0.85rem' }}>
                   <small style={{ fontSize: '0.74rem', fontWeight: 800, color: 'var(--dp-text-muted)', textTransform: 'uppercase' }}>
-                    Items in Parcel ({activeDelivery.items?.length || 1})
+                    Items in Parcel ({activeParcelItems.length})
                   </small>
                   <div style={{ marginTop: '0.4rem' }}>
-                    {activeDelivery.items?.map((item, idx) => (
+                    {activeParcelItems.map((item, idx) => (
                       <div key={idx} style={{ fontSize: '0.86rem', color: 'var(--dp-text)', display: 'flex', alignItems: 'center', gap: '0.4rem', padding: '0.2rem 0' }}>
                         <span>•</span>
                         <strong>{item.productName}</strong>
@@ -1745,6 +2219,14 @@ export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
                       </div>
                     ))}
                   </div>
+                  {excludedParcelItems.length > 0 && (
+                    <div style={{ marginTop: '0.55rem', paddingTop: '0.45rem', borderTop: '1px dashed var(--dp-border)', fontSize: '0.76rem', color: 'var(--dp-text-muted)' }}>
+                      <span>Excluded (cancelled / rejected — do not pick up or deliver): </span>
+                      <span style={{ textDecoration: 'line-through' }}>
+                        {excludedParcelItems.map((it) => `${it.productName} × ${it.quantity}`).join(', ')}
+                      </span>
+                    </div>
+                  )}
                 </div>
               </article>
               </div>
@@ -1767,17 +2249,30 @@ export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
             ) : (
               <div style={{ display: 'grid', gap: '0.85rem' }}>
                 {orders.map((o) => {
-                  const stopCount = o.pickupStops?.length || 1;
+                  const cancelledSellers = new Set(
+                    (o.subOrders ?? []).filter((s) => s.prepStatus === 'cancelled' && s.sellerId).map((s) => String(s.sellerId)),
+                  );
+                  const activeOrderItems = (o.items ?? []).filter((it) => {
+                    const st = (it as { itemStatus?: string }).itemStatus || '';
+                    if (INACTIVE_ITEM_STATUSES.has(st)) return false;
+                    if (it.sellerId && cancelledSellers.has(String(it.sellerId))) return false;
+                    return true;
+                  });
+                  const activeStops = (o.pickupStops ?? []).filter((s) => !(s.sellerId && cancelledSellers.has(String(s.sellerId))));
+                  const stopCount = activeStops.length || 1;
                   const sellerLabel =
                     stopCount > 1
                       ? `${stopCount} Sellers`
-                      : o.pickupStops?.[0]?.sellerName || o.sellerPickup?.sellerName || 'Local Seller';
+                      : activeStops[0]?.sellerName || o.sellerPickup?.sellerName || 'Local Seller';
+                  const taskId = o.taskKey || o._id;
+                  const activeTaskId = activeDelivery?.taskKey || activeDelivery?._id;
+                  const rrTag = o.activeReturnRequest?.returnRequestId || (o.fulfilmentStatus.startsWith('return_') ? o.returnRequest?.returnRequestId : undefined);
                   return (
                     <div
-                      key={o._id}
+                      key={taskId}
                       className="dp-card"
                       onClick={() => {
-                        setSelectedOrderId(o._id);
+                        setSelectedOrderId(taskId);
                         setDeliveryOtpInput('');
                         setCashConfirmed(false);
                         setActiveTab('focus');
@@ -1785,11 +2280,13 @@ export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
                       style={{
                         padding: '1.1rem',
                         cursor: 'pointer',
-                        borderColor: o._id === activeDelivery?._id ? 'var(--dp-accent)' : undefined,
+                        borderColor: taskId === activeTaskId ? 'var(--dp-accent)' : undefined,
                       }}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', gap: '0.5rem', flexWrap: 'wrap' }}>
-                        <strong style={{ fontSize: '0.95rem', fontFamily: 'monospace', color: 'var(--dp-text)' }}>#{o.orderReference}</strong>
+                        <strong style={{ fontSize: '0.95rem', fontFamily: 'monospace', color: 'var(--dp-text)' }}>
+                          {rrTag ? `${rrTag} · ` : ''}#{o.orderReference}
+                        </strong>
                         <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexWrap: 'wrap' }}>
                           <span style={{ fontSize: '0.74rem', fontWeight: 800, color: 'var(--dp-surface-green-text)', backgroundColor: 'var(--dp-surface-green)', border: '1px solid var(--dp-surface-green-border)', padding: '0.2rem 0.55rem', borderRadius: '6px' }}>
                             💰 +₹{resolveTripPayoutRupees(o)}
@@ -1804,7 +2301,7 @@ export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
                       </p>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.5rem', paddingTop: '0.5rem', borderTop: '1px dashed var(--dp-border)' }}>
                         <span style={{ fontSize: '0.78rem', color: 'var(--dp-text-muted)' }}>
-                          {o.items?.length || 1} item(s) · {o.paymentMethod === 'cod' || o.paymentMethod === 'cash' ? '💵 COD' : '💳 Prepaid'} · <strong style={{ color: 'var(--dp-accent)' }}>Open Task →</strong>
+                          {activeOrderItems.length} item(s) · {o.paymentMethod === 'cod' || o.paymentMethod === 'cash' ? '💵 COD' : '💳 Prepaid'} · <strong style={{ color: 'var(--dp-accent)' }}>Open Task →</strong>
                         </span>
                         <div style={{ textAlign: 'right' }}>
                           <small style={{ display: 'block', fontSize: '0.68rem', color: 'var(--dp-text-muted)' }}>Order Bill</small>
@@ -1948,7 +2445,10 @@ export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
           cashInHandRupees={shiftMetrics.cashInHandRupees}
           remittancePin={profile?.remittancePin || '8392'}
           assignedCity={profile?.assignedCity || 'Damoh'}
-          onClose={() => setShowRemittanceModal(false)}
+          onClose={() => {
+            setShowRemittanceModal(false);
+            void loadData();
+          }}
           onSettled={async () => {
             await loadData();
           }}

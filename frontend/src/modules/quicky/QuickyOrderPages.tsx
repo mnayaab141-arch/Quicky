@@ -5,9 +5,11 @@ import {
   CheckCircle2,
   ClipboardCopy,
   Clock,
+  ExternalLink,
   MapPin,
   Package,
   PartyPopper,
+  Phone,
   Printer,
   RefreshCw,
   ShieldCheck,
@@ -15,6 +17,7 @@ import {
   Sparkles,
   Store,
   Truck,
+  User as UserIcon,
 } from 'lucide-react';
 import { api, resolveProductImageUrl } from '../../api';
 import { useAuth } from '../../AuthContext';
@@ -38,15 +41,61 @@ const DELIVERY_JOURNEY_STEPS = [
 
 function journeyIndexForOrder(status: string): number {
   const normalized = (status || '').toLowerCase();
-  if (normalized === 'placed' || normalized === 'confirmed') return 0;
+  if (
+    normalized === 'placed' ||
+    normalized === 'order_confirmed' ||
+    normalized === 'confirmed' ||
+    normalized === 'partially_confirmed' ||
+    normalized === 'accepted' ||
+    normalized === 'partially_cancelled'
+  ) {
+    return 0;
+  }
   if (normalized === 'preparing' || normalized === 'packing') return 1;
   if (normalized === 'ready_for_pickup' || normalized === 'ready_for_dispatch') return 2;
-  if (normalized === 'partner_assigned' || normalized === 'assigned') return 3;
+  if (normalized === 'delivery_partner_assigned' || normalized === 'partner_assigned' || normalized === 'assigned') return 3;
   if (normalized === 'out_for_pickup') return 4;
   if (normalized === 'picked_up' || normalized === 'in_transit') return 5;
   if (normalized === 'out_for_delivery') return 6;
   if (normalized === 'delivered' || normalized === 'completed' || normalized.startsWith('return_') || normalized.includes('refund')) return 7;
   return 0;
+}
+
+const CUSTOMER_INACTIVE_ITEM_STATUSES = new Set(['rejected', 'confirmation_timeout', 'cancelled']);
+const CUSTOMER_INTERNAL_VARIANT_KEYS = new Set(['sellingprice', 'mrp', 'baseprice']);
+
+const CUSTOMER_ITEM_STATUS_META: Record<string, { labelEn: string; labelHi: string; variant: QuickyBadgeVariant }> = {
+  pending_confirmation: { labelEn: 'Awaiting Seller Confirmation', labelHi: 'विक्रेता पुष्टि की प्रतीक्षा', variant: 'pending' },
+  confirmed: { labelEn: 'Confirmed Available', labelHi: 'उपलब्धता पुष्टि हुई', variant: 'success' },
+  preparing: { labelEn: 'Being Packed', labelHi: 'पैकिंग जारी', variant: 'brand' },
+  ready_for_pickup: { labelEn: 'Ready for Pickup', labelHi: 'पिकअप के लिए तैयार', variant: 'brand' },
+  picked_up: { labelEn: 'Picked Up by Rider', labelHi: 'राइडर ने पिक किया', variant: 'brand' },
+  out_for_delivery: { labelEn: 'Out for Delivery', labelHi: 'डिलीवरी के लिए निकला', variant: 'brand' },
+  delivered: { labelEn: 'Delivered', labelHi: 'डिलीवर हुआ', variant: 'success' },
+  rejected: { labelEn: 'Unavailable / Cancelled', labelHi: 'उपलब्ध नहीं / रद्द', variant: 'error' },
+  confirmation_timeout: { labelEn: 'Unavailable / Cancelled', labelHi: 'उपलब्ध नहीं / रद्द', variant: 'error' },
+  cancelled: { labelEn: 'Cancelled', labelHi: 'रद्द', variant: 'error' },
+};
+
+function buildShopMapsUrl(shop: {
+  latitude?: number;
+  longitude?: number;
+  sellerName?: string;
+  address?: string;
+  city?: string;
+  pincode?: string;
+}): string {
+  if (
+    typeof shop.latitude === 'number' &&
+    typeof shop.longitude === 'number' &&
+    Number.isFinite(shop.latitude) &&
+    Number.isFinite(shop.longitude) &&
+    (shop.latitude !== 0 || shop.longitude !== 0)
+  ) {
+    return `https://www.google.com/maps/search/?api=1&query=${shop.latitude},${shop.longitude}`;
+  }
+  const query = [shop.sellerName, shop.address, shop.city, shop.pincode].filter(Boolean).join(', ');
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query || 'Quicky Local Shop')}`;
 }
 
 function badgeVariantForStatus(status: string): QuickyBadgeVariant {
@@ -267,6 +316,8 @@ export function QuickyOrderDetailPage() {
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
   const [showSlip, setShowSlip] = useState(false);
+  const [noticeLang, setNoticeLang] = useState<'en' | 'hi'>('en');
+  const [openReturnPickerSignal, setOpenReturnPickerSignal] = useState(0);
 
   const loadOrder = async (silent = false) => {
     if (!id || !user) return;
@@ -345,13 +396,106 @@ export function QuickyOrderDetailPage() {
   const isPrepaid = order.isPrepaid ?? (order.paymentMethod !== 'cash' && order.paymentMethod !== 'doorstep_upi');
   const currentStepIdx = journeyIndexForOrder(order.fulfilmentStatus);
   const isCancelled = (order.fulfilmentStatus || '').toLowerCase() === 'cancelled';
-  const isDelivered = (order.fulfilmentStatus || '').toLowerCase() === 'delivered' || (order.fulfilmentStatus || '').toLowerCase() === 'completed';
+  const deliveredHistoryEntry = [...(order.statusHistory ?? [])]
+    .reverse()
+    .find((entry) => entry.status === 'delivered' || entry.status === 'completed');
+  const deliveredTimestamp = deliveredHistoryEntry?.changedAt
+    ? new Date(deliveredHistoryEntry.changedAt)
+    : null;
+  const orderReturnRequests =
+    order.returnRequests && order.returnRequests.length > 0
+      ? order.returnRequests
+      : order.returnRequest?.status
+        ? [order.returnRequest]
+        : [];
+  const isDelivered =
+    (order.fulfilmentStatus || '').toLowerCase() === 'delivered' ||
+    (order.fulfilmentStatus || '').toLowerCase() === 'completed' ||
+    Boolean(deliveredTimestamp) ||
+    orderReturnRequests.length > 0;
   const showSmsOtpNotice = Boolean(isPrepaid && !isDelivered && !isCancelled);
-  const isCelebratory = !isCancelled && (justPlaced || ['placed', 'confirmed', 'delivered', 'completed'].includes((order.fulfilmentStatus || '').toLowerCase()));
+  const handleOpenReturnSection = () => {
+    setOpenReturnPickerSignal((n) => n + 1);
+    window.setTimeout(() => {
+      document.getElementById('quicky-return-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
+  };
+  const rejectedItems = order.items.filter((it) => CUSTOMER_INACTIVE_ITEM_STATUSES.has(it.itemStatus || ''));
+  const activeItems = order.items.filter((it) => !CUSTOMER_INACTIVE_ITEM_STATUSES.has(it.itemStatus || ''));
+  const hasPartialRejection = rejectedItems.length > 0 && activeItems.length > 0;
+  const isCelebratory = !isCancelled && !hasPartialRejection && (justPlaced || ['placed', 'confirmed', 'delivered', 'completed'].includes((order.fulfilmentStatus || '').toLowerCase()));
   const rawRecipient = (order.address?.name || order.customerName || '').trim();
   const recipientDisplay = /^User \d{4}$/i.test(rawRecipient)
     ? (user.name && !/^User \d{4}$/i.test(user.name.trim()) ? user.name.trim() : 'Doorstep Delivery')
     : (rawRecipient || 'Doorstep Delivery');
+
+  // Build seller-wise groups with full shop owner details & location for every participating shop
+  const sellerGroups = (() => {
+    const groups: Array<{
+      sellerKey: string;
+      sellerName: string;
+      ownerName?: string;
+      phoneE164?: string;
+      address: string;
+      locality?: string;
+      city?: string;
+      pincode?: string;
+      latitude?: number;
+      longitude?: number;
+      prepStatus?: string;
+      items: Order['items'];
+    }> = [];
+    const subOrders = order.subOrders ?? [];
+    const pickupStops = order.pickupStops ?? [];
+
+    if (subOrders.length > 0) {
+      for (const sub of subOrders) {
+        const sId = sub.sellerId ? String(sub.sellerId) : sub.sellerName;
+        const matchedStop = pickupStops.find((st) => st.sellerId && String(st.sellerId) === sId);
+        const matchedPrimary = order.sellerPickup && (!order.sellerPickup.sellerId || String(order.sellerPickup.sellerId) === sId)
+          ? order.sellerPickup
+          : undefined;
+        const groupItems = order.items.filter((it) =>
+          subOrders.length === 1 ? true : (it.sellerId ? String(it.sellerId) === sId : false),
+        );
+        groups.push({
+          sellerKey: sId,
+          sellerName: (sub.sellerName || matchedStop?.sellerName || matchedPrimary?.sellerName || 'Quicky Local Shop').replace(/Damoh SHG Seller|SHG Seller/gi, 'Quicky Local Shop'),
+          ownerName: sub.ownerName || matchedStop?.ownerName || matchedPrimary?.ownerName,
+          phoneE164: sub.phoneE164 || matchedStop?.phoneE164 || matchedPrimary?.phoneE164,
+          address: sub.shopAddress || matchedStop?.address || matchedPrimary?.address || 'Local Neighborhood Store',
+          locality: sub.locality || matchedStop?.locality || matchedPrimary?.locality,
+          city: sub.city || matchedStop?.city || matchedPrimary?.city,
+          pincode: sub.pincode || matchedStop?.pincode || matchedPrimary?.pincode,
+          latitude: sub.latitude ?? matchedStop?.latitude ?? matchedPrimary?.latitude,
+          longitude: sub.longitude ?? matchedStop?.longitude ?? matchedPrimary?.longitude,
+          prepStatus: sub.prepStatus,
+          items: groupItems,
+        });
+      }
+      // Catch any items not matched to a subOrder
+      const assigned = new Set(groups.flatMap((g) => g.items));
+      const unassigned = order.items.filter((it) => !assigned.has(it));
+      if (unassigned.length > 0 && groups[0]) {
+        groups[0].items = [...groups[0].items, ...unassigned];
+      }
+    } else {
+      groups.push({
+        sellerKey: order.sellerPickup?.sellerId || 'primary-shop',
+        sellerName: (order.sellerPickup?.sellerName || 'Quicky Local Shop').replace(/Damoh SHG Seller|SHG Seller/gi, 'Quicky Local Shop'),
+        ownerName: order.sellerPickup?.ownerName,
+        phoneE164: order.sellerPickup?.phoneE164,
+        address: order.sellerPickup?.address || 'Local Neighborhood Store',
+        locality: order.sellerPickup?.locality,
+        city: order.sellerPickup?.city,
+        pincode: order.sellerPickup?.pincode,
+        latitude: order.sellerPickup?.latitude,
+        longitude: order.sellerPickup?.longitude,
+        items: order.items,
+      });
+    }
+    return groups;
+  })();
 
   return (
     <div className="q-page-narrow">
@@ -371,6 +515,12 @@ export function QuickyOrderDetailPage() {
         </Link>
 
         <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap' }}>
+          {isDelivered && !isCancelled && (
+            <button type="button" className="q-btn q-btn-primary q-btn-sm" onClick={handleOpenReturnSection}>
+              <Package size={14} />
+              <span>{noticeLang === 'hi' ? 'उत्पाद वापस करें' : 'Return Product'}</span>
+            </button>
+          )}
           <button type="button" className="q-btn q-btn-secondary q-btn-sm" onClick={() => setShowSlip(true)}>
             <Printer size={14} />
             <span>Receipts &amp; Bills (PDF)</span>
@@ -438,7 +588,12 @@ export function QuickyOrderDetailPage() {
                 </span>
                 {order.createdAt && (
                   <span style={{ fontSize: '0.78rem', color: 'var(--q-text-muted)' }}>
-                    Placed {new Date(order.createdAt).toLocaleString('en-IN')}
+                    Ordered {new Date(order.createdAt).toLocaleString('en-IN')}
+                  </span>
+                )}
+                {deliveredTimestamp && (
+                  <span style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--q-success)' }}>
+                    • Delivered {deliveredTimestamp.toLocaleString('en-IN')}
                   </span>
                 )}
               </div>
@@ -484,9 +639,10 @@ export function QuickyOrderDetailPage() {
 
       {/* Consolidated Multi-Seller Readiness Banner */}
       {!isCancelled && order.subOrders && order.subOrders.length > 1 && (() => {
-        const totalSellers = order.subOrders.length;
-        const readySellers = order.subOrders.filter((s) => s.prepStatus === 'ready_for_pickup' || s.prepStatus === 'picked_up').length;
-        if (readySellers < totalSellers) {
+        const activeSubOrders = order.subOrders.filter((s) => s.prepStatus !== 'cancelled');
+        const totalActiveSellers = activeSubOrders.length;
+        const readySellers = activeSubOrders.filter((s) => s.prepStatus === 'ready_for_pickup' || s.prepStatus === 'picked_up').length;
+        if (totalActiveSellers > 0 && readySellers < totalActiveSellers) {
           return (
             <section
               className="q-card"
@@ -504,18 +660,70 @@ export function QuickyOrderDetailPage() {
             >
               <div>
                 <div style={{ fontWeight: 800, fontSize: '0.92rem', color: 'var(--q-text-heading)' }}>
-                  Waiting for All Sellers ({readySellers}/{totalSellers} Shops Ready)
+                  Waiting for Active Sellers ({readySellers}/{totalActiveSellers} Active Shop{totalActiveSellers === 1 ? '' : 's'} Ready)
                 </div>
                 <div style={{ fontSize: '0.82rem', color: 'var(--q-text-body)', marginTop: 2 }}>
-                  One Quicky Delivery Partner will be assigned to collect from all {totalSellers} shops together as soon as every seller finishes packing.
+                  One Quicky Delivery Partner will be assigned once all seller confirmations are resolved and all remaining active shops are ready for pickup.
                 </div>
               </div>
-              <QuickyStatusBadge variant="pending" label={`${readySellers}/${totalSellers} Ready`} />
+              <QuickyStatusBadge variant="pending" label={`${readySellers}/${totalActiveSellers} Ready`} />
             </section>
           );
         }
         return null;
       })()}
+
+      {/* Customer Alert Banner When Any Product Is Unavailable / Rejected */}
+      {rejectedItems.length > 0 && (
+        <section
+          className="q-card"
+          style={{
+            padding: '1rem 1.25rem',
+            marginBottom: '1.1rem',
+            borderColor: 'rgba(239, 68, 68, 0.45)',
+            background: 'rgba(239, 68, 68, 0.06)',
+            display: 'grid',
+            gap: '0.45rem',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+            <strong style={{ fontSize: '0.95rem', color: '#dc2626' }}>
+              {isCancelled
+                ? noticeLang === 'hi'
+                  ? 'ऑर्डर रद्द — कोई उत्पाद उपलब्ध नहीं है'
+                  : 'Order Cancelled — All Products Were Unavailable'
+                : noticeLang === 'hi'
+                  ? `${rejectedItems.length} उत्पाद उपलब्ध नहीं — शेष ${activeItems.length} उत्पाद जारी हैं`
+                  : `${rejectedItems.length} Product${rejectedItems.length === 1 ? '' : 's'} Unavailable — ${activeItems.length} Confirmed Item${activeItems.length === 1 ? '' : 's'} Continuing`}
+            </strong>
+            <div style={{ display: 'inline-flex', gap: '0.3rem' }}>
+              <button
+                type="button"
+                className={`q-btn q-btn-sm ${noticeLang === 'en' ? 'q-btn-primary' : 'q-btn-secondary'}`}
+                onClick={() => setNoticeLang('en')}
+              >
+                English
+              </button>
+              <button
+                type="button"
+                className={`q-btn q-btn-sm ${noticeLang === 'hi' ? 'q-btn-primary' : 'q-btn-secondary'}`}
+                onClick={() => setNoticeLang('hi')}
+              >
+                हिंदी
+              </button>
+            </div>
+          </div>
+          <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--q-text-body)' }}>
+            {isCancelled
+              ? noticeLang === 'hi'
+                ? 'आपके ऑर्डर के सभी उत्पाद वर्तमान में उपलब्ध नहीं हैं। यदि आपने ऑनलाइन भुगतान किया है, तो पूरी राशि (डिलीवरी शुल्क सहित) स्वतः रिफंड कर दी जाएगी।'
+                : 'None of the products in this order could be fulfilled. No delivery partner will be assigned. If you paid online, your full paid amount (including delivery fee) is queued for refund; COD / Doorstep UPI payable is ₹0.'
+              : noticeLang === 'hi'
+                ? `आपका ऑर्डर ID (${order.orderReference}) वही रहेगा। उपलब्ध उत्पाद सामान्य रूप से डिलीवर किए जाएंगे और कुल राशि अपडेट कर दी गई है।`
+                : `Your Parent Order ID (${order.orderReference}) remains unchanged. Confirmed products are continuing through normal delivery, and your order total has been recalculated below.`}
+          </p>
+        </section>
+      )}
 
       {/* 8-Stage Quicky Delivery Journey Stepper (Spec §5) */}
       {!isCancelled && (
@@ -538,18 +746,107 @@ export function QuickyOrderDetailPage() {
         </section>
       )}
 
+      {/* Seller Shop Owner Details & Exact Shop Locations (For Inquiries or Manual Visit / Return) */}
+      <section className="q-card" style={{ padding: '1.25rem 1.4rem', marginBottom: '1.25rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.9rem' }}>
+          <div>
+            <h2 style={{ margin: 0, fontSize: '1rem', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+              <Store size={16} style={{ color: 'var(--q-purple)' }} />
+              <span>Shop Owner Details &amp; Store Location{sellerGroups.length > 1 ? `s (${sellerGroups.length} Shops)` : ''}</span>
+            </h2>
+            <p style={{ margin: '0.2rem 0 0', fontSize: '0.8rem', color: 'var(--q-text-muted)' }}>
+              Need to contact the shop or visit in person (for pickup, inquiries, or manual return)? Find the verified owner contact and shop directions below.
+            </p>
+          </div>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '0.85rem' }}>
+          {sellerGroups.map((shop) => {
+            const mapsUrl = buildShopMapsUrl(shop);
+            const fullAddress = [shop.address, shop.locality && !shop.address.includes(shop.locality) ? shop.locality : '', shop.city && !shop.address.includes(shop.city) ? shop.city : '', shop.pincode && !shop.address.includes(shop.pincode) ? `PIN ${shop.pincode}` : '']
+              .filter(Boolean)
+              .join(', ');
+            return (
+              <div
+                key={shop.sellerKey}
+                style={{
+                  padding: '0.95rem 1rem',
+                  borderRadius: 12,
+                  background: 'var(--q-surface-muted)',
+                  border: '1px solid var(--q-border)',
+                  display: 'grid',
+                  gap: '0.45rem',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <strong style={{ fontSize: '0.95rem', color: 'var(--q-text-heading)' }}>{shop.sellerName}</strong>
+                  {shop.prepStatus && (
+                    <QuickyStatusBadge
+                      variant={badgeVariantForStatus(shop.prepStatus)}
+                      label={formatStatusLabel(shop.prepStatus)}
+                    />
+                  )}
+                </div>
+
+                {shop.ownerName && (
+                  <div style={{ fontSize: '0.84rem', color: 'var(--q-text-body)', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                    <UserIcon size={14} style={{ color: 'var(--q-purple)', flexShrink: 0 }} />
+                    <span>
+                      Shop Owner / Representative: <strong>{shop.ownerName}</strong>
+                    </span>
+                  </div>
+                )}
+
+                <div style={{ fontSize: '0.83rem', color: 'var(--q-text-body)', display: 'flex', alignItems: 'flex-start', gap: '0.4rem' }}>
+                  <MapPin size={14} style={{ color: 'var(--q-purple)', flexShrink: 0, marginTop: 2 }} />
+                  <span>{fullAddress}</span>
+                </div>
+
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginTop: '0.3rem' }}>
+                  {shop.phoneE164 && (
+                    <a
+                      href={`tel:${shop.phoneE164}`}
+                      className="q-btn q-btn-secondary q-btn-sm"
+                      style={{ textDecoration: 'none' }}
+                    >
+                      <Phone size={13} />
+                      <span>Call Shop ({shop.phoneE164})</span>
+                    </a>
+                  )}
+                  <a
+                    href={mapsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="q-btn q-btn-primary q-btn-sm"
+                    style={{ textDecoration: 'none' }}
+                  >
+                    <MapPin size={13} />
+                    <span>Shop Location / Directions</span>
+                    <ExternalLink size={12} />
+                  </a>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
       {/* Transit Route & Multi-Shop Pickup Stops */}
       <section className="q-card" style={{ padding: '1.25rem 1.4rem', marginBottom: '1.25rem' }}>
         <h2 style={{ margin: '0 0 0.9rem', fontSize: '1rem', fontWeight: 800 }}>
-          Transit Route & Dispatch Details
+          Transit Route &amp; Dispatch Details
         </h2>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1rem' }}>
           <div style={{ padding: '0.9rem 1rem', borderRadius: 12, background: 'var(--q-surface-muted)', border: '1px solid var(--q-border)' }}>
             <div style={{ fontSize: '0.74rem', fontWeight: 800, textTransform: 'uppercase', color: 'var(--q-purple)', marginBottom: '0.35rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
-              <Store size={13} /> Pickup Origin
+              <Store size={13} /> Active Pickup Origin
             </div>
-            {order.pickupStops && order.pickupStops.length > 1 ? (
+            {isCancelled ? (
+              <div style={{ fontSize: '0.84rem', color: 'var(--q-text-muted)' }}>
+                Order cancelled — no rider pickup scheduled.
+              </div>
+            ) : order.pickupStops && order.pickupStops.length > 0 ? (
               <ul style={{ margin: 0, paddingLeft: '1.1rem', fontSize: '0.84rem', display: 'grid', gap: '0.3rem' }}>
                 {order.pickupStops.map((stop) => (
                   <li key={stop.stopIndex}>
@@ -560,7 +857,7 @@ export function QuickyOrderDetailPage() {
             ) : (
               <div style={{ fontSize: '0.86rem', color: 'var(--q-text-body)' }}>
                 <strong style={{ display: 'block', color: 'var(--q-text-heading)' }}>
-                  {order.sellerPickup?.sellerName || 'Verified Local Quicky Shop'}
+                  {(order.sellerPickup?.sellerName || 'Verified Local Quicky Shop').replace(/Damoh SHG Seller|SHG Seller/gi, 'Quicky Local Shop')}
                 </strong>
                 <span>{order.sellerPickup?.address || 'Local Neighborhood Store'}</span>
               </div>
@@ -576,9 +873,19 @@ export function QuickyOrderDetailPage() {
                 {recipientDisplay}
               </strong>
               <span>
-                {[order.address?.addressLine1, order.address?.locality, order.address?.city, order.address?.postalCode]
-                  .filter(Boolean)
-                  .join(', ')}
+                {order.address?.formattedAddress ||
+                  [
+                    order.address?.houseNumber,
+                    order.address?.street,
+                    order.address?.area,
+                    order.address?.addressLine1,
+                    order.address?.locality,
+                    order.address?.city,
+                    order.address?.postalCode ? `PIN ${order.address.postalCode}` : '',
+                  ]
+                    .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
+                    .join(', ') ||
+                  'Doorstep Delivery Address'}
               </span>
             </div>
           </div>
@@ -598,84 +905,292 @@ export function QuickyOrderDetailPage() {
         )}
       </section>
 
-      {/* Order Items & Payment Summary */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1.25rem', marginBottom: '1.25rem' }}>
+      {/* Order Items (Grouped by Seller with Product-Level Status & Rejection Reason) & Payment Summary */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: '1.25rem', marginBottom: '1.25rem' }}>
         <section className="q-card" style={{ padding: '1.25rem 1.4rem' }}>
-          <h2 style={{ margin: '0 0 0.9rem', fontSize: '1rem', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
-            <Package size={16} style={{ color: 'var(--q-purple)' }} />
-            <span>Order Items ({order.items.length})</span>
-          </h2>
-          <div style={{ display: 'grid', gap: '0.75rem', paddingBottom: '0.85rem', borderBottom: '1px solid var(--q-border)' }}>
-            {order.items.map((item, idx) => {
-              const thumb = (
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginBottom: '0.9rem', flexWrap: 'wrap' }}>
+            <h2 style={{ margin: 0, fontSize: '1rem', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+              <Package size={16} style={{ color: 'var(--q-purple)' }} />
+              <span>Order Items ({order.items.length})</span>
+            </h2>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+              {rejectedItems.length > 0 && (
+                <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#dc2626' }}>
+                  {activeItems.length} active · {rejectedItems.length} unavailable
+                </span>
+              )}
+              {isDelivered && (
+                <div style={{ display: 'inline-flex', gap: '0.25rem' }}>
+                  <button
+                    type="button"
+                    className={`q-btn q-btn-sm ${noticeLang === 'en' ? 'q-btn-primary' : 'q-btn-secondary'}`}
+                    style={{ padding: '0.22rem 0.55rem', fontSize: '0.72rem' }}
+                    onClick={() => setNoticeLang('en')}
+                  >
+                    EN
+                  </button>
+                  <button
+                    type="button"
+                    className={`q-btn q-btn-sm ${noticeLang === 'hi' ? 'q-btn-primary' : 'q-btn-secondary'}`}
+                    style={{ padding: '0.22rem 0.55rem', fontSize: '0.72rem' }}
+                    onClick={() => setNoticeLang('hi')}
+                  >
+                    हिंदी
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gap: '1rem', paddingBottom: '0.9rem', borderBottom: '1px solid var(--q-border)' }}>
+            {sellerGroups.map((group) => (
+              <div key={group.sellerKey} style={{ display: 'grid', gap: '0.65rem' }}>
                 <div
                   style={{
-                    width: 48,
-                    height: 48,
-                    borderRadius: 10,
-                    overflow: 'hidden',
-                    background: 'var(--q-surface-muted)',
-                    border: '1px solid var(--q-border)',
                     display: 'flex',
+                    justifyContent: 'space-between',
                     alignItems: 'center',
-                    justifyContent: 'center',
-                    flexShrink: 0,
+                    gap: '0.5rem',
+                    padding: '0.38rem 0.65rem',
+                    borderRadius: 8,
+                    background: 'var(--q-surface-muted)',
+                    fontSize: '0.78rem',
+                    fontWeight: 800,
                   }}
                 >
-                  {item.imageUrl ? (
-                    <img
-                      src={resolveProductImageUrl(item.imageUrl)}
-                      alt={item.productName}
-                      style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-                    />
-                  ) : (
-                    <ShoppingBag size={18} style={{ color: 'var(--q-text-muted)' }} />
+                  <span>🏪 {group.sellerName}{group.ownerName ? ` (${group.ownerName})` : ''}</span>
+                  {group.prepStatus && (
+                    <span style={{ color: group.prepStatus === 'cancelled' ? '#dc2626' : 'var(--q-purple)' }}>
+                      {formatStatusLabel(group.prepStatus)}
+                    </span>
                   )}
                 </div>
-              );
-              return (
-                <div key={`${item.productId}-${idx}`} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', fontSize: '0.88rem' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem', minWidth: 0 }}>
-                    {item.slug ? (
-                      <Link to={`/products/${item.slug}`} style={{ flexShrink: 0 }}>{thumb}</Link>
-                    ) : thumb}
-                    <div style={{ minWidth: 0 }}>
-                      {item.slug ? (
-                        <Link to={`/products/${item.slug}`} style={{ fontWeight: 700, color: 'var(--q-text-heading)', textDecoration: 'none', display: 'block' }}>
-                          {item.productName}
-                        </Link>
+
+                {group.items.map((item, idx) => {
+                  const effStatus = item.itemStatus || (isCancelled ? 'cancelled' : isDelivered ? 'delivered' : 'confirmed');
+                  const isItemUnavailable = CUSTOMER_INACTIVE_ITEM_STATUSES.has(effStatus);
+                  const isTimeout = effStatus === 'confirmation_timeout' || Boolean(item.rejection?.timedOut);
+                  const statusMeta = CUSTOMER_ITEM_STATUS_META[effStatus] ?? {
+                    labelEn: formatStatusLabel(effStatus),
+                    labelHi: formatStatusLabel(effStatus),
+                    variant: 'pending' as QuickyBadgeVariant,
+                  };
+                  const variantChips = Object.entries(item.variantAttributes || {}).filter(
+                    ([k, v]) => v && !CUSTOMER_INTERNAL_VARIANT_KEYS.has(k.toLowerCase()),
+                  );
+                  const itemReturnAllowed = Boolean(item.policySnapshot?.returnAllowed);
+                  const itemReturnRequests = orderReturnRequests.filter(
+                    (rr) =>
+                      (rr.orderItemId && item._id && String(rr.orderItemId) === String(item._id)) ||
+                      (rr.productId &&
+                        item.productId &&
+                        String(rr.productId) === String(item.productId) &&
+                        (!item.variantId || !rr.variantId || String(rr.variantId) === String(item.variantId))),
+                  );
+                  const activeItemReturn = itemReturnRequests.find((rr) => !['cancelled', 'rejected'].includes(rr.status));
+                  const latestItemReturn = activeItemReturn ?? itemReturnRequests[itemReturnRequests.length - 1];
+
+                  const thumb = (
+                    <div
+                      style={{
+                        width: 54,
+                        height: 54,
+                        borderRadius: 10,
+                        overflow: 'hidden',
+                        background: 'var(--q-surface-muted)',
+                        border: '1px solid var(--q-border)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                        opacity: isItemUnavailable ? 0.65 : 1,
+                      }}
+                    >
+                      {item.imageUrl ? (
+                        <img
+                          src={resolveProductImageUrl(item.imageUrl)}
+                          alt={item.productName}
+                          style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                        />
                       ) : (
-                        <div style={{ fontWeight: 700 }}>{item.productName}</div>
+                        <ShoppingBag size={18} style={{ color: 'var(--q-text-muted)' }} />
                       )}
-                      <div style={{ fontSize: '0.78rem', color: 'var(--q-text-muted)' }}>
-                        Qty {item.quantity} × {formatINR(item.unitPricePaise)}
-                        {item.sellerName ? ` • ${item.sellerName}` : ''}
-                      </div>
                     </div>
-                  </div>
-                  <strong style={{ whiteSpace: 'nowrap' }}>{formatINR(item.lineTotalPaise)}</strong>
-                </div>
-              );
-            })}
+                  );
+
+                  return (
+                    <div
+                      key={item._id || `${item.productId}-${idx}`}
+                      style={{
+                        display: 'grid',
+                        gap: '0.5rem',
+                        padding: isItemUnavailable ? '0.7rem' : '0.25rem 0',
+                        borderRadius: isItemUnavailable ? 12 : 0,
+                        background: isItemUnavailable ? 'rgba(239, 68, 68, 0.05)' : 'transparent',
+                        border: isItemUnavailable ? '1px solid rgba(239, 68, 68, 0.3)' : 'none',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', fontSize: '0.88rem' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem', minWidth: 0 }}>
+                          {item.slug ? (
+                            <Link to={`/products/${item.slug}`} style={{ flexShrink: 0 }}>{thumb}</Link>
+                          ) : thumb}
+                          <div style={{ minWidth: 0, display: 'grid', gap: '0.2rem' }}>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.4rem' }}>
+                              {item.slug ? (
+                                <Link
+                                  to={`/products/${item.slug}`}
+                                  style={{
+                                    fontWeight: 700,
+                                    color: 'var(--q-text-heading)',
+                                    textDecoration: isItemUnavailable ? 'line-through' : 'none',
+                                  }}
+                                >
+                                  {item.productName}
+                                </Link>
+                              ) : (
+                                <span style={{ fontWeight: 700, textDecoration: isItemUnavailable ? 'line-through' : 'none' }}>
+                                  {item.productName}
+                                </span>
+                              )}
+                              <QuickyStatusBadge
+                                variant={statusMeta.variant}
+                                label={noticeLang === 'hi' ? statusMeta.labelHi : statusMeta.labelEn}
+                              />
+                            </div>
+                            <div style={{ fontSize: '0.78rem', color: 'var(--q-text-muted)', display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+                              <span>Qty {item.quantity} × {formatINR(item.unitPricePaise)}</span>
+                              {variantChips.map(([k, v]) => (
+                                <span key={k} style={{ fontWeight: 600 }}>• {k}: {v}</span>
+                              ))}
+                              {deliveredTimestamp && !isItemUnavailable && (
+                                <span>• Delivered {deliveredTimestamp.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>
+                              )}
+                            </div>
+                            {isDelivered && !isItemUnavailable && (
+                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', alignItems: 'center', marginTop: '0.18rem' }}>
+                                <QuickyStatusBadge
+                                  variant={itemReturnAllowed ? 'success' : 'pending'}
+                                  label={
+                                    itemReturnAllowed
+                                      ? noticeLang === 'hi'
+                                        ? 'रिटर्न उपलब्ध'
+                                        : 'Return Available'
+                                      : noticeLang === 'hi'
+                                        ? 'रिटर्न उपलब्ध नहीं'
+                                        : 'Return Not Available'
+                                  }
+                                />
+                                {latestItemReturn && (
+                                  <QuickyStatusBadge
+                                    variant={
+                                      latestItemReturn.status === 'refund_completed'
+                                        ? 'success'
+                                        : latestItemReturn.status === 'rejected'
+                                          ? 'error'
+                                          : 'brand'
+                                    }
+                                    label={`${latestItemReturn.returnRequestId || 'Return'}: ${formatStatusLabel(latestItemReturn.status)}`}
+                                  />
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        <strong
+                          style={{
+                            whiteSpace: 'nowrap',
+                            textDecoration: isItemUnavailable ? 'line-through' : 'none',
+                            color: isItemUnavailable ? 'var(--q-text-muted)' : 'inherit',
+                          }}
+                        >
+                          {formatINR(item.lineTotalPaise || (item.unitPricePaise || 0) * (item.quantity || 1))}
+                        </strong>
+                      </div>
+
+                      {/* Transparent Customer-Facing Rejection / Unavailability Notice */}
+                      {isItemUnavailable && (
+                        <div
+                          style={{
+                            padding: '0.6rem 0.75rem',
+                            borderRadius: 10,
+                            background: 'rgba(239, 68, 68, 0.08)',
+                            border: '1px solid rgba(239, 68, 68, 0.25)',
+                            fontSize: '0.8rem',
+                            display: 'grid',
+                            gap: '0.2rem',
+                          }}
+                        >
+                          <strong style={{ color: '#dc2626' }}>
+                            {noticeLang === 'hi' ? 'उत्पाद उपलब्ध नहीं है' : 'Product unavailable'}
+                          </strong>
+                          <span style={{ color: 'var(--q-text-body)' }}>
+                            {isTimeout
+                              ? noticeLang === 'hi'
+                                ? 'यह उत्पाद वर्तमान में उपलब्ध नहीं है और आपके ऑर्डर से हटा दिया गया है।'
+                                : 'This product is currently unavailable and has been removed from your order.'
+                              : noticeLang === 'hi'
+                                ? 'विक्रेता इस उत्पाद की पूर्ति नहीं कर सका।'
+                                : 'This product could not be fulfilled by the Seller.'}
+                          </span>
+                          {!isTimeout && (item.rejection?.reasonLabel || item.rejection?.reasonCode) && (
+                            <span style={{ color: 'var(--q-text-body)' }}>
+                              <strong>{noticeLang === 'hi' ? 'कारण:' : 'Reason:'}</strong>{' '}
+                              {item.rejection?.reasonLabel || item.rejection?.reasonCode}
+                            </span>
+                          )}
+                          {!isTimeout && item.rejection?.explanation && (
+                            <span style={{ color: 'var(--q-text-body)' }}>
+                              <strong>{noticeLang === 'hi' ? 'विक्रेता का स्पष्टीकरण:' : "Seller's explanation:"}</strong>{' '}
+                              {item.rejection.explanation}
+                            </span>
+                          )}
+                          <span style={{ fontSize: '0.76rem', color: 'var(--q-text-muted)', marginTop: '0.1rem' }}>
+                            {item.refund?.refundId
+                              ? `↺ Refund ${formatINR(item.refund.amountPaise || item.lineTotalPaise)} (${formatStatusLabel(item.refund.status || 'pending')}) · Ref: ${item.refund.refundId}`
+                              : !isPrepaid
+                                ? '✓ Removed from your pay-on-delivery amount.'
+                                : '↺ Eligible paid amount is queued for refund.'}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
           </div>
+
           <div style={{ display: 'grid', gap: '0.45rem', paddingTop: '0.8rem', fontSize: '0.88rem' }}>
+            {rejectedItems.length > 0 && (order.originalSubtotalPaise ?? 0) > order.subtotalPaise && (
+              <>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--q-text-muted)' }}>
+                  <span>Original Items Subtotal</span>
+                  <span style={{ textDecoration: 'line-through' }}>{formatINR(order.originalSubtotalPaise ?? 0)}</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#dc2626' }}>
+                  <span>Unavailable Items Removed</span>
+                  <span>-{formatINR(order.rejectedItemsSubtotalPaise ?? ((order.originalSubtotalPaise ?? 0) - order.subtotalPaise))}</span>
+                </div>
+              </>
+            )}
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span style={{ color: 'var(--q-text-body)' }}>Items Subtotal</span>
+              <span style={{ color: 'var(--q-text-body)' }}>{rejectedItems.length > 0 ? 'Revised Active Subtotal' : 'Items Subtotal'}</span>
               <span>{formatINR(order.subtotalPaise)}</span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
               <span style={{ color: 'var(--q-text-body)' }}>Delivery Fee</span>
-              <span>{order.deliveryFeePaise ? formatINR(order.deliveryFeePaise) : 'Free'}</span>
+              <span>{isCancelled ? '₹0.00 (Waived / Refunded)' : order.deliveryFeePaise ? formatINR(order.deliveryFeePaise) : 'Free'}</span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '1.05rem', fontWeight: 800, paddingTop: '0.4rem', borderTop: '1px solid var(--q-border)' }}>
-              <span>Total</span>
+              <span>{rejectedItems.length > 0 ? 'Revised Order Total' : 'Total'}</span>
               <span style={{ color: 'var(--q-price-accent)' }}>{formatINR(order.totalPaise)}</span>
             </div>
           </div>
         </section>
 
         <section className="q-card" style={{ padding: '1.25rem 1.4rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-          <h2 style={{ margin: 0, fontSize: '1rem', fontWeight: 800 }}>Payment Information</h2>
+          <h2 style={{ margin: 0, fontSize: '1rem', fontWeight: 800 }}>Payment &amp; Refund Summary</h2>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
             <span style={{ fontSize: '0.9rem', fontWeight: 700 }}>
               {order.paymentMethod === 'cash'
@@ -690,10 +1205,43 @@ export function QuickyOrderDetailPage() {
             />
           </div>
           <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--q-text-body)' }}>
-            {order.paymentMethod === 'cash' || order.paymentMethod === 'doorstep_upi'
-              ? `Amount to pay on arrival: ${formatINR(order.amountToCollectPaise ?? order.totalPaise)}`
-              : 'Your payment is verified with Quicky and covered under Quicky Buyer Guarantee.'}
+            {isCancelled && !isPrepaid
+              ? 'Order cancelled — ₹0.00 payable on delivery.'
+              : order.paymentStatus === 'confirmed' || isDelivered
+                ? `Active order payable: ${formatINR(order.totalPaise)}${order.paymentMethod === 'cash' || order.paymentMethod === 'doorstep_upi' ? ' upon doorstep delivery' : ' (prepaid online)'}.`
+                : order.paymentMethod === 'cash' || order.paymentMethod === 'doorstep_upi'
+                  ? `Updated amount to pay on arrival: ${formatINR(order.totalPaise)}`
+                  : 'Your payment is being verified with Quicky and covered under Quicky Buyer Guarantee.'}
           </p>
+
+          {/* Item-Level Prepaid Refund Ledger */}
+          {order.itemRefunds && order.itemRefunds.length > 0 && (
+            <div
+              style={{
+                padding: '0.75rem 0.9rem',
+                borderRadius: 12,
+                background: 'rgba(34, 197, 94, 0.08)',
+                border: '1px solid rgba(34, 197, 94, 0.3)',
+                display: 'grid',
+                gap: '0.4rem',
+                fontSize: '0.82rem',
+              }}
+            >
+              <strong style={{ color: '#15803d' }}>
+                ↺ Prepaid Refund{order.itemRefunds.length > 1 ? 's' : ''} ({formatINR(order.itemRefunds.reduce((s, r) => s + (r.amountPaise || 0), 0))})
+              </strong>
+              {order.itemRefunds.map((rf) => (
+                <div key={rf.refundKey || rf.refundId} style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem' }}>
+                  <span>
+                    {rf.productName || 'Unavailable item'}{' '}
+                    <small style={{ opacity: 0.75 }}>({formatStatusLabel(rf.status)} · {rf.refundId})</small>
+                  </span>
+                  <strong>{formatINR(rf.amountPaise)}</strong>
+                </div>
+              ))}
+            </div>
+          )}
+
           <button
             type="button"
             className="q-btn q-btn-secondary q-btn-sm"
@@ -701,7 +1249,7 @@ export function QuickyOrderDetailPage() {
             onClick={() => setShowSlip(true)}
           >
             <Printer size={14} />
-            <span>View / Print Tax Invoice & Package Slip</span>
+            <span>View / Download Receipts &amp; Bills (PDF)</span>
           </button>
         </section>
       </div>
@@ -740,11 +1288,15 @@ export function QuickyOrderDetailPage() {
         </section>
       )}
 
-      {/* Pre-dispatch Direct Cancellation & Return/Refund Panel (existing verified backend workflow) */}
-      <CustomerReturnAndCancelPanel
-        order={order}
-        onOrderUpdated={(updated) => setOrder(updated)}
-      />
+      {/* Pre-dispatch Direct Cancellation & Product-Wise Return / Refund Selection & History */}
+      <div id="quicky-return-section">
+        <CustomerReturnAndCancelPanel
+          order={order}
+          lang={noticeLang}
+          openPickerSignal={openReturnPickerSignal}
+          onOrderUpdated={(updated) => setOrder(updated)}
+        />
+      </div>
     </div>
   );
 }

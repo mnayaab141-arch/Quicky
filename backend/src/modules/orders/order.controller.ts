@@ -1,4 +1,4 @@
-import { randomInt } from 'node:crypto';
+﻿import { randomInt } from 'node:crypto';
 import { CashRemittance } from './cashRemittance.model.js';
 import type { RequestHandler } from 'express';
 import mongoose from 'mongoose';
@@ -15,8 +15,10 @@ import { SellerApplication } from '../seller/sellerApplication.model.js';
 import { Seller } from '../../models/Seller.js';
 import { Order, DELIVERY_EXCEPTION_REASON_CODES, RIDER_REQUESTED_ACTIONS } from './order.model.js';
 import { evaluateParentOrderReadiness } from './orderReadiness.js';
+import { INACTIVE_ITEM_STATUSES } from './orderItemProcessing.js';
 import { PenaltyLedger } from './penaltyLedger.model.js';
 import {
+  cancelReturnRequestSchema,
   cancellationRequestSchema,
   cancellationReviewSchema,
   bulkDeliveryPartnerSchema,
@@ -35,8 +37,19 @@ import {
   returnRequestInputSchema,
   reverseOrderPartnerStatusSchema,
 } from './order.schemas.js';
+import {
+  COMPLAINT_REASONS,
+  ORDINARY_RETURN_REASONS,
+  deriveParentFulfilmentStatusFromReturns,
+  findReturnRequestById,
+  generateReturnRequestId,
+  getNormalizedReturnRequests,
+  resolveReturnPickupTiming,
+  syncLegacyReturnRequestSnapshot,
+} from './returnPolicy.js';
 import { DeliveryPartnerApplication } from '../cityAdmin/deliveryPartnerApplication.model.js';
-import { createOrder, resolveOrderPartnerPayoutPaise } from './order.service.js';
+import { createOrder, computePartnerTripPayoutPaise, PARTNER_PAYOUT_FULFILMENT_STATUSES, resolveOrderPartnerPayoutPaise } from './order.service.js';
+import { PayoutRecord } from '../superAdmin/payoutRecord.model.js';
 import { calculateRiderPickupRoute, isValidCoordinatePair } from './deliveryPricing.service.js';
 import { enqueueOrderStatusNotification } from '../notifications/orderNotification.service.js';
 import { CustomerNotification } from '../notifications/customerNotification.model.js';
@@ -48,15 +61,24 @@ import {
   nextFulfilmentStatus,
   statusAfterDeliveryPartnerAssignment,
 } from './order.transitions.js';
-import { autoAssignOrderById, autoDispatchPendingOrders } from './autoDispatch.worker.js';
+import {
+  autoAssignOrderById,
+  autoDispatchPendingOrders,
+  CUSTOMER_PARTNER_REASSIGNING_MESSAGE,
+  PARTNER_UNASSIGN_REASON_PREFIX,
+  resolvePostUnassignPartnerAvailability,
+} from './autoDispatch.worker.js';
 
 export async function resolveOrderSellerPickup(order: {
   sellerPickup?: {
     sellerId?: unknown;
     sellerName?: string | null;
+    ownerName?: string | null;
     phoneE164?: string | null;
     address?: string | null;
+    locality?: string | null;
     city?: string | null;
+    pincode?: string | null;
     latitude?: number | null;
     longitude?: number | null;
     hasGst?: boolean | null;
@@ -70,9 +92,12 @@ export async function resolveOrderSellerPickup(order: {
 }): Promise<{
   sellerId?: string | undefined;
   sellerName: string;
+  ownerName?: string | undefined;
   phoneE164?: string | undefined;
   address: string;
+  locality?: string | undefined;
   city: string;
+  pincode?: string | undefined;
   latitude: number;
   longitude: number;
   hasGst?: boolean | undefined;
@@ -83,15 +108,38 @@ export async function resolveOrderSellerPickup(order: {
 }> {
   const sellerId = order.sellerPickup?.sellerId || order.items?.find((item) => item.sellerId)?.sellerId;
   if (order.sellerPickup?.sellerName && order.sellerPickup?.address) {
-    const sellerProfile = sellerId ? await Seller.findOne({ userId: sellerId }).lean() : null;
+    const [sellerProfile, sellerUser, sellerApp] = sellerId
+      ? await Promise.all([
+          Seller.findOne({ userId: sellerId }).lean(),
+          !order.sellerPickup.ownerName || !order.sellerPickup.phoneE164
+            ? User.findById(sellerId).select('name phoneE164 currentLocation').lean()
+            : Promise.resolve(null),
+          !order.sellerPickup.ownerName || !order.sellerPickup.phoneE164
+            ? SellerApplication.findOne({ sellerId, status: 'approved' }).sort({ reviewedAt: -1, createdAt: -1 }).lean()
+            : Promise.resolve(null),
+        ])
+      : [null, null, null];
+    const resolvedOwnerName =
+      order.sellerPickup.ownerName ||
+      sellerProfile?.supplierDetails?.shgLeaderName ||
+      sellerApp?.representative ||
+      sellerUser?.name ||
+      undefined;
     return {
       sellerId: sellerId ? String(sellerId) : undefined,
-      sellerName: order.sellerPickup.sellerName,
-      phoneE164: order.sellerPickup.phoneE164 ?? undefined,
+      sellerName: order.sellerPickup.sellerName.replace(/Damoh SHG Seller|SHG Seller/gi, 'Quicky Local Shop'),
+      ...(resolvedOwnerName ? { ownerName: resolvedOwnerName } : {}),
+      phoneE164: order.sellerPickup.phoneE164 ?? sellerApp?.phoneE164 ?? sellerUser?.phoneE164 ?? undefined,
       address: order.sellerPickup.address,
-      city: order.sellerPickup.city ?? order.address?.city ?? 'Damoh',
-      latitude: order.sellerPickup.latitude ?? 23.8388,
-      longitude: order.sellerPickup.longitude ?? 79.4422,
+      ...(order.sellerPickup.locality || sellerProfile?.pickupAddress?.locality
+        ? { locality: order.sellerPickup.locality || sellerProfile?.pickupAddress?.locality }
+        : {}),
+      city: order.sellerPickup.city ?? sellerProfile?.pickupAddress?.city ?? order.address?.city ?? 'Damoh',
+      ...(order.sellerPickup.pincode || sellerProfile?.pickupAddress?.pincode
+        ? { pincode: order.sellerPickup.pincode || sellerProfile?.pickupAddress?.pincode }
+        : {}),
+      latitude: order.sellerPickup.latitude ?? sellerProfile?.pickupAddress?.latitude ?? sellerApp?.latitude ?? 23.8388,
+      longitude: order.sellerPickup.longitude ?? sellerProfile?.pickupAddress?.longitude ?? sellerApp?.longitude ?? 79.4422,
       hasGst: Boolean(sellerProfile?.taxDetails?.hasGst || sellerProfile?.taxDetails?.gstin),
       taxType: (sellerProfile?.taxDetails?.hasGst || sellerProfile?.taxDetails?.gstin) ? 'GSTIN' : 'ENROLMENT_ID',
       gstin: sellerProfile?.taxDetails?.gstin || (sellerProfile?.taxDetails?.hasGst ? '23AAAAA0000A1Z5' : undefined),
@@ -101,7 +149,7 @@ export async function resolveOrderSellerPickup(order: {
   }
   if (!sellerId) {
     return {
-      sellerName: 'Damoh SHG Seller',
+      sellerName: 'Quicky Local Shop',
       address: 'Civil Ward, Station Road, Damoh, Madhya Pradesh 470661',
       city: order.address?.city ?? 'Damoh',
       latitude: 23.8388,
@@ -122,19 +170,290 @@ export async function resolveOrderSellerPickup(order: {
   const pickupAddressStr = sellerProfile?.pickupAddress
     ? `${sellerProfile.pickupAddress.streetAddress}, ${sellerProfile.pickupAddress.locality ? sellerProfile.pickupAddress.locality + ', ' : ''}${sellerProfile.pickupAddress.city}, ${sellerProfile.pickupAddress.state} - ${sellerProfile.pickupAddress.pincode}`
     : sellerApp?.registeredAddress || `Civil Ward, ${city}, Madhya Pradesh 470661`;
+  const ownerName =
+    sellerProfile?.supplierDetails?.shgLeaderName ||
+    sellerApp?.representative ||
+    sellerUser?.name ||
+    undefined;
   return {
     sellerId: String(sellerId),
-    sellerName: sellerProfile?.supplierDetails?.shgName || sellerProfile?.supplierDetails?.shgLeaderName || sellerApp?.shgName || sellerUser?.name || sellerApp?.representative || 'Damoh SHG Seller',
+    sellerName: (sellerProfile?.supplierDetails?.storeDisplayName || sellerProfile?.supplierDetails?.shgName || sellerProfile?.supplierDetails?.shgLeaderName || sellerApp?.shgName || sellerUser?.name || sellerApp?.representative || 'Quicky Local Shop').replace(/Damoh SHG Seller|SHG Seller/gi, 'Quicky Local Shop'),
+    ...(ownerName ? { ownerName } : {}),
     ...(sellerApp?.phoneE164 || sellerUser?.phoneE164 ? { phoneE164: sellerApp?.phoneE164 || sellerUser?.phoneE164 } : {}),
     address: pickupAddressStr,
+    ...(sellerProfile?.pickupAddress?.locality ? { locality: sellerProfile.pickupAddress.locality } : {}),
     city,
-    latitude: sellerApp?.latitude ?? sellerUser?.currentLocation?.latitude ?? 23.8388,
-    longitude: sellerApp?.longitude ?? sellerUser?.currentLocation?.longitude ?? 79.4422,
+    ...(sellerProfile?.pickupAddress?.pincode ? { pincode: sellerProfile.pickupAddress.pincode } : {}),
+    latitude: sellerProfile?.pickupAddress?.latitude ?? sellerApp?.latitude ?? sellerUser?.currentLocation?.latitude ?? 23.8388,
+    longitude: sellerProfile?.pickupAddress?.longitude ?? sellerApp?.longitude ?? sellerUser?.currentLocation?.longitude ?? 79.4422,
     hasGst: Boolean(sellerProfile?.taxDetails?.hasGst || sellerProfile?.taxDetails?.gstin),
     taxType: (sellerProfile?.taxDetails?.hasGst || sellerProfile?.taxDetails?.gstin) ? 'GSTIN' : 'ENROLMENT_ID',
     gstin: sellerProfile?.taxDetails?.gstin || (sellerProfile?.taxDetails?.hasGst ? '23AAAAA0000A1Z5' : undefined),
     enrolmentId: sellerProfile?.taxDetails?.enrolmentId || (!sellerProfile?.taxDetails?.hasGst ? (sellerProfile?.taxDetails?.enrolmentId || 'ENR-MP-470661-0012') : undefined),
     panNumber: sellerProfile?.taxDetails?.panNumber || (sellerProfile?.taxDetails?.gstin ? sellerProfile.taxDetails.gstin.slice(2, 12) : 'AAAAA0000A'),
+  };
+}
+
+/**
+ * Batch version of resolveOrderSellerPickup that resolves seller pickup info for an entire
+ * page of orders in a single 3-query parallel batch ($in) instead of N+1 queries per order.
+ */
+export async function resolveOrderSellerPickupsBatch<
+  T extends Parameters<typeof resolveOrderSellerPickup>[0],
+>(orders: ReadonlyArray<T>): Promise<Array<Awaited<ReturnType<typeof resolveOrderSellerPickup>>>> {
+  if (!orders.length) return [];
+
+  const sellerIdSet = new Set<string>();
+  for (const order of orders) {
+    const sid = order.sellerPickup?.sellerId || order.items?.find((item) => item.sellerId)?.sellerId;
+    if (sid && mongoose.Types.ObjectId.isValid(String(sid))) {
+      sellerIdSet.add(String(sid));
+    }
+  }
+
+  const ids = Array.from(sellerIdSet);
+  const [sellerProfiles, sellerUsers, sellerApps] = ids.length
+    ? await Promise.all([
+        Seller.find({ userId: { $in: ids } })
+          .select('userId pickupAddress supplierDetails.storeDisplayName supplierDetails.shgName supplierDetails.shgLeaderName taxDetails')
+          .lean(),
+        User.find({ _id: { $in: ids } })
+          .select('name phoneE164 assignedCity currentLocation')
+          .lean(),
+        SellerApplication.find({ sellerId: { $in: ids }, status: 'approved' })
+          .select('sellerId phoneE164 shgName representative registeredAddress city latitude longitude reviewedAt createdAt')
+          .sort({ reviewedAt: -1, createdAt: -1 })
+          .lean(),
+      ])
+    : [[], [], []];
+
+  const profileByUserId = new Map(sellerProfiles.map((s) => [String(s.userId), s]));
+  const userById = new Map(sellerUsers.map((u) => [String(u._id), u]));
+  const appBySellerId = new Map<string, (typeof sellerApps)[number]>();
+  for (const app of sellerApps) {
+    if (app.sellerId && !appBySellerId.has(String(app.sellerId))) {
+      appBySellerId.set(String(app.sellerId), app);
+    }
+  }
+
+  return orders.map((order): Awaited<ReturnType<typeof resolveOrderSellerPickup>> => {
+    const rawSellerId = order.sellerPickup?.sellerId || order.items?.find((item) => item.sellerId)?.sellerId;
+    const sellerIdStr = rawSellerId ? String(rawSellerId) : undefined;
+    const sellerProfile = sellerIdStr ? profileByUserId.get(sellerIdStr) : undefined;
+    const sellerUser = sellerIdStr ? userById.get(sellerIdStr) : undefined;
+    const sellerApp = sellerIdStr ? appBySellerId.get(sellerIdStr) : undefined;
+
+    if (order.sellerPickup?.sellerName && order.sellerPickup?.address) {
+      const resolvedOwnerName =
+        order.sellerPickup.ownerName ||
+        sellerProfile?.supplierDetails?.shgLeaderName ||
+        sellerApp?.representative ||
+        sellerUser?.name ||
+        undefined;
+      return {
+        sellerId: sellerIdStr,
+        sellerName: order.sellerPickup.sellerName.replace(/Damoh SHG Seller|SHG Seller/gi, 'Quicky Local Shop'),
+        ...(resolvedOwnerName ? { ownerName: resolvedOwnerName } : {}),
+        phoneE164: order.sellerPickup.phoneE164 ?? sellerApp?.phoneE164 ?? sellerUser?.phoneE164 ?? undefined,
+        address: order.sellerPickup.address,
+        ...(order.sellerPickup.locality || sellerProfile?.pickupAddress?.locality
+          ? { locality: order.sellerPickup.locality || sellerProfile?.pickupAddress?.locality }
+          : {}),
+        city: order.sellerPickup.city ?? sellerProfile?.pickupAddress?.city ?? order.address?.city ?? 'Damoh',
+        ...(order.sellerPickup.pincode || sellerProfile?.pickupAddress?.pincode
+          ? { pincode: order.sellerPickup.pincode || sellerProfile?.pickupAddress?.pincode }
+          : {}),
+        latitude: order.sellerPickup.latitude ?? sellerProfile?.pickupAddress?.latitude ?? sellerApp?.latitude ?? 23.8388,
+        longitude: order.sellerPickup.longitude ?? sellerProfile?.pickupAddress?.longitude ?? sellerApp?.longitude ?? 79.4422,
+        hasGst: Boolean(sellerProfile?.taxDetails?.hasGst || sellerProfile?.taxDetails?.gstin),
+        taxType: (sellerProfile?.taxDetails?.hasGst || sellerProfile?.taxDetails?.gstin) ? 'GSTIN' : 'ENROLMENT_ID',
+        gstin: sellerProfile?.taxDetails?.gstin || (sellerProfile?.taxDetails?.hasGst ? '23AAAAA0000A1Z5' : undefined),
+        enrolmentId: sellerProfile?.taxDetails?.enrolmentId || (!sellerProfile?.taxDetails?.hasGst ? (sellerProfile?.taxDetails?.enrolmentId || 'ENR-MP-470661-0012') : undefined),
+        panNumber: sellerProfile?.taxDetails?.panNumber || (sellerProfile?.taxDetails?.gstin ? sellerProfile.taxDetails.gstin.slice(2, 12) : 'AAAAA0000A'),
+      };
+    }
+
+    if (!sellerIdStr) {
+      return {
+        sellerName: 'Quicky Local Shop',
+        address: 'Civil Ward, Station Road, Damoh, Madhya Pradesh 470661',
+        city: order.address?.city ?? 'Damoh',
+        latitude: 23.8388,
+        longitude: 79.4422,
+      };
+    }
+
+    const city = sellerProfile?.pickupAddress?.city || sellerApp?.city || sellerUser?.assignedCity || order.address?.city || 'Damoh';
+    const pickupAddressStr = sellerProfile?.pickupAddress
+      ? `${sellerProfile.pickupAddress.streetAddress}, ${sellerProfile.pickupAddress.locality ? sellerProfile.pickupAddress.locality + ', ' : ''}${sellerProfile.pickupAddress.city}, ${sellerProfile.pickupAddress.state} - ${sellerProfile.pickupAddress.pincode}`
+      : sellerApp?.registeredAddress || `Civil Ward, ${city}, Madhya Pradesh 470661`;
+    const ownerName =
+      sellerProfile?.supplierDetails?.shgLeaderName ||
+      sellerApp?.representative ||
+      sellerUser?.name ||
+      undefined;
+    return {
+      sellerId: sellerIdStr,
+      sellerName: (sellerProfile?.supplierDetails?.storeDisplayName || sellerProfile?.supplierDetails?.shgName || sellerProfile?.supplierDetails?.shgLeaderName || sellerApp?.shgName || sellerUser?.name || sellerApp?.representative || 'Quicky Local Shop').replace(/Damoh SHG Seller|SHG Seller/gi, 'Quicky Local Shop'),
+      ...(ownerName ? { ownerName } : {}),
+      ...(sellerApp?.phoneE164 || sellerUser?.phoneE164 ? { phoneE164: sellerApp?.phoneE164 || sellerUser?.phoneE164 } : {}),
+      address: pickupAddressStr,
+      ...(sellerProfile?.pickupAddress?.locality ? { locality: sellerProfile.pickupAddress.locality } : {}),
+      city,
+      ...(sellerProfile?.pickupAddress?.pincode ? { pincode: sellerProfile.pickupAddress.pincode } : {}),
+      latitude: sellerProfile?.pickupAddress?.latitude ?? sellerApp?.latitude ?? sellerUser?.currentLocation?.latitude ?? 23.8388,
+      longitude: sellerProfile?.pickupAddress?.longitude ?? sellerApp?.longitude ?? sellerUser?.currentLocation?.longitude ?? 79.4422,
+      hasGst: Boolean(sellerProfile?.taxDetails?.hasGst || sellerProfile?.taxDetails?.gstin),
+      taxType: (sellerProfile?.taxDetails?.hasGst || sellerProfile?.taxDetails?.gstin) ? 'GSTIN' : 'ENROLMENT_ID',
+      gstin: sellerProfile?.taxDetails?.gstin || (sellerProfile?.taxDetails?.hasGst ? '23AAAAA0000A1Z5' : undefined),
+      enrolmentId: sellerProfile?.taxDetails?.enrolmentId || (!sellerProfile?.taxDetails?.hasGst ? (sellerProfile?.taxDetails?.enrolmentId || 'ENR-MP-470661-0012') : undefined),
+      panNumber: sellerProfile?.taxDetails?.panNumber || (sellerProfile?.taxDetails?.gstin ? sellerProfile.taxDetails.gstin.slice(2, 12) : 'AAAAA0000A'),
+    };
+  });
+}
+
+/**
+ * Ensures every participating Seller sub-order & pickup stop returned to Customer
+ * includes Shop Name, Shop Owner Name, Contact Phone, Full Shop Address & GPS coordinates
+ * so Customers can contact or manually visit the shop (e.g. for manual returns/inquiries).
+ */
+async function enrichOrderShopDetails<T extends { subOrders?: Array<any>; pickupStops?: Array<any>; items?: Array<any>; sellerPickup?: any }>(
+  order: T,
+  primarySellerPickup?: {
+    sellerId?: string | undefined;
+    sellerName?: string | undefined;
+    ownerName?: string | undefined;
+    phoneE164?: string | undefined;
+    address?: string | undefined;
+    locality?: string | undefined;
+    city?: string | undefined;
+    pincode?: string | undefined;
+    latitude?: number | undefined;
+    longitude?: number | undefined;
+  },
+): Promise<T> {
+  const sellerIdSet = new Set<string>();
+  for (const sub of order.subOrders ?? []) {
+    if (sub.sellerId && mongoose.Types.ObjectId.isValid(String(sub.sellerId))) sellerIdSet.add(String(sub.sellerId));
+  }
+  for (const stop of order.pickupStops ?? []) {
+    if (stop.sellerId && mongoose.Types.ObjectId.isValid(String(stop.sellerId))) sellerIdSet.add(String(stop.sellerId));
+  }
+  for (const it of order.items ?? []) {
+    if (it.sellerId && mongoose.Types.ObjectId.isValid(String(it.sellerId))) sellerIdSet.add(String(it.sellerId));
+  }
+  if (sellerIdSet.size === 0) return order;
+
+  const ids = [...sellerIdSet];
+  const [sellers, users, apps] = await Promise.all([
+    Seller.find({ userId: { $in: ids } }).select('userId supplierDetails pickupAddress').lean(),
+    User.find({ _id: { $in: ids } }).select('name phoneE164 assignedCity currentLocation').lean(),
+    SellerApplication.find({ sellerId: { $in: ids }, status: 'approved' }).sort({ reviewedAt: -1, createdAt: -1 }).lean(),
+  ]);
+  const sellerMap = new Map(sellers.map((s) => [String(s.userId), s]));
+  const userMap = new Map(users.map((u) => [String(u._id), u]));
+  const appMap = new Map<string, (typeof apps)[number]>();
+  for (const app of apps) {
+    if (app.sellerId && !appMap.has(String(app.sellerId))) appMap.set(String(app.sellerId), app);
+  }
+
+  const resolveShopMeta = (sId: string, existing?: any) => {
+    const sp = sellerMap.get(sId);
+    const usr = userMap.get(sId);
+    const app = appMap.get(sId);
+    const fallbackPrimary = primarySellerPickup && primarySellerPickup.sellerId === sId ? primarySellerPickup : undefined;
+    const ownerName =
+      existing?.ownerName ||
+      sp?.supplierDetails?.shgLeaderName ||
+      app?.representative ||
+      usr?.name ||
+      fallbackPrimary?.ownerName ||
+      undefined;
+    const phoneE164 =
+      existing?.phoneE164 ||
+      app?.phoneE164 ||
+      usr?.phoneE164 ||
+      fallbackPrimary?.phoneE164 ||
+      undefined;
+    const address =
+      existing?.shopAddress ||
+      existing?.address ||
+      (sp?.pickupAddress
+        ? [sp.pickupAddress.streetAddress, sp.pickupAddress.locality, sp.pickupAddress.city, sp.pickupAddress.state, sp.pickupAddress.pincode]
+            .filter(Boolean)
+            .join(', ')
+        : undefined) ||
+      app?.registeredAddress ||
+      fallbackPrimary?.address ||
+      undefined;
+    const locality = existing?.locality || sp?.pickupAddress?.locality || fallbackPrimary?.locality || undefined;
+    const city = existing?.city || sp?.pickupAddress?.city || app?.city || usr?.assignedCity || fallbackPrimary?.city || undefined;
+    const pincode = existing?.pincode || sp?.pickupAddress?.pincode || fallbackPrimary?.pincode || undefined;
+    const latitude = existing?.latitude ?? sp?.pickupAddress?.latitude ?? app?.latitude ?? usr?.currentLocation?.latitude ?? fallbackPrimary?.latitude;
+    const longitude = existing?.longitude ?? sp?.pickupAddress?.longitude ?? app?.longitude ?? usr?.currentLocation?.longitude ?? fallbackPrimary?.longitude;
+    const sellerName =
+      existing?.sellerName ||
+      sp?.supplierDetails?.storeDisplayName ||
+      sp?.supplierDetails?.shgName ||
+      app?.shgName ||
+      usr?.name ||
+      fallbackPrimary?.sellerName ||
+      'Quicky Local Shop';
+    return {
+      sellerName,
+      ...(ownerName ? { ownerName } : {}),
+      ...(phoneE164 ? { phoneE164 } : {}),
+      ...(address ? { address } : {}),
+      ...(locality ? { locality } : {}),
+      ...(city ? { city } : {}),
+      ...(pincode ? { pincode } : {}),
+      ...(typeof latitude === 'number' ? { latitude } : {}),
+      ...(typeof longitude === 'number' ? { longitude } : {}),
+    };
+  };
+
+  const enrichedSubOrders = Array.isArray(order.subOrders)
+    ? order.subOrders.map((sub) => {
+        const meta = sub.sellerId ? resolveShopMeta(String(sub.sellerId), sub) : null;
+        if (!meta) return sub;
+        return {
+          ...sub,
+          sellerName: meta.sellerName,
+          ...(meta.ownerName ? { ownerName: meta.ownerName } : {}),
+          ...(meta.phoneE164 ? { phoneE164: meta.phoneE164 } : {}),
+          ...(meta.address ? { shopAddress: meta.address } : {}),
+          ...(meta.locality ? { locality: meta.locality } : {}),
+          ...(meta.city ? { city: meta.city } : {}),
+          ...(meta.pincode ? { pincode: meta.pincode } : {}),
+          ...(meta.latitude !== undefined ? { latitude: meta.latitude } : {}),
+          ...(meta.longitude !== undefined ? { longitude: meta.longitude } : {}),
+        };
+      })
+    : order.subOrders;
+
+  const enrichedPickupStops = Array.isArray(order.pickupStops)
+    ? order.pickupStops.map((stop) => {
+        const meta = stop.sellerId ? resolveShopMeta(String(stop.sellerId), stop) : null;
+        if (!meta) return stop;
+        return {
+          ...stop,
+          sellerName: meta.sellerName,
+          ...(meta.ownerName ? { ownerName: meta.ownerName } : {}),
+          ...(meta.phoneE164 ? { phoneE164: meta.phoneE164 } : {}),
+          ...(meta.address ? { address: meta.address } : {}),
+          ...(meta.locality ? { locality: meta.locality } : {}),
+          ...(meta.city ? { city: meta.city } : {}),
+          ...(meta.pincode ? { pincode: meta.pincode } : {}),
+          ...(meta.latitude !== undefined ? { latitude: meta.latitude } : {}),
+          ...(meta.longitude !== undefined ? { longitude: meta.longitude } : {}),
+        };
+      })
+    : order.pickupStops;
+
+  return {
+    ...order,
+    ...(enrichedSubOrders ? { subOrders: enrichedSubOrders } : {}),
+    ...(enrichedPickupStops ? { pickupStops: enrichedPickupStops } : {}),
   };
 }
 
@@ -154,8 +473,10 @@ export const createOrderController: RequestHandler = async (req, res) => {
         : input.paymentMethod === 'doorstep_upi'
           ? { method: 'doorstep_upi', instructions: 'Doorstep UPI selected: Delivery partner will present dynamic UPI QR code on arrival for 1-tap scan.' }
           : { method: 'cash', instructions: settings?.cashInstructions || 'Please keep exact cash ready upon doorstep package delivery.' };
-  const sellerPickup = await resolveOrderSellerPickup(order.toObject());
-  sendData(res, { order: toCustomerOrder({ ...order.toObject(), sellerPickup }), paymentInstructions }, created ? 201 : 200);
+  const orderObj = order.toObject();
+  const sellerPickup = await resolveOrderSellerPickup(orderObj);
+  const withShops = await enrichOrderShopDetails(orderObj as any, sellerPickup);
+  sendData(res, { order: toCustomerOrder({ ...withShops, sellerPickup }), paymentInstructions }, created ? 201 : 200);
 };
 
 async function attachOrderItemMedia<T extends { items?: Array<Record<string, unknown>> }>(order: T): Promise<T> {
@@ -168,15 +489,41 @@ async function attachOrderItemMedia<T extends { items?: Array<Record<string, unk
         .filter((id) => mongoose.Types.ObjectId.isValid(id)),
     ),
   ];
-  if (productIds.length === 0) return order;
-  const products = await Product.find({ _id: { $in: productIds } }).select('imageUrls slug').lean();
+  const products = productIds.length
+    ? await Product.find({ _id: { $in: productIds } }).select('name imageUrls slug returnAllowed').lean()
+    : [];
   const productMap = new Map(products.map((p) => [String(p._id), p]));
+  const missingNames = items
+    .filter((it) => (!it.imageUrl && (!it.productId || !productMap.get(String(it.productId))?.imageUrls?.length)) && typeof it.productName === 'string')
+    .map((it) => String(it.productName));
+  const byNameProducts = missingNames.length
+    ? await Product.find({ name: { $in: missingNames } }).select('name imageUrls slug returnAllowed').lean()
+    : [];
+  const byNameMap = new Map(byNameProducts.map((p) => [p.name.toLowerCase(), p]));
+
   return {
     ...order,
     items: items.map((it) => {
-      const prod = it.productId ? productMap.get(String(it.productId)) : undefined;
+      const prod = (it.productId ? productMap.get(String(it.productId)) : undefined)
+        || (typeof it.productName === 'string' ? byNameMap.get(it.productName.toLowerCase()) : undefined);
+      const unitPaise = Number(it.unitPricePaise ?? it.pricePaise ?? 0);
+      const qty = Number(it.quantity ?? 1);
+      const lineTotal = Number(it.lineTotalPaise ?? it.subtotalPaise ?? 0) || unitPaise * qty;
+      const existingSnap = (it.policySnapshot && typeof it.policySnapshot === 'object') ? (it.policySnapshot as Record<string, unknown>) : null;
+      const hydratedPolicySnapshot = existingSnap && typeof existingSnap.returnAllowed === 'boolean'
+        ? existingSnap
+        : {
+            ...(existingSnap ?? {}),
+            returnAllowed: Boolean(prod?.returnAllowed),
+            appliedRuleLevel: (existingSnap?.appliedRuleLevel as string | undefined) || 'product',
+            returnWindowHours: Number(existingSnap?.returnWindowHours ?? 48),
+            complaintWindowHours: Number(existingSnap?.complaintWindowHours ?? 48),
+          };
       return {
         ...it,
+        unitPricePaise: unitPaise,
+        lineTotalPaise: lineTotal,
+        policySnapshot: hydratedPolicySnapshot,
         imageUrl: (typeof it.imageUrl === 'string' && it.imageUrl) ? it.imageUrl : (prod?.imageUrls?.[0] ?? null),
         slug: (typeof it.slug === 'string' && it.slug) ? it.slug : (prod?.slug ?? null),
       };
@@ -197,7 +544,8 @@ export const listMyOrders: RequestHandler = async (req, res) => {
       resolveOrderSellerPickup(order),
       attachOrderItemMedia(order as unknown as { items?: Array<Record<string, unknown>> }),
     ]);
-    return toCustomerOrder({ ...withMedia, sellerPickup });
+    const withShops = await enrichOrderShopDetails(withMedia as any, sellerPickup);
+    return toCustomerOrder({ ...withShops, sellerPickup });
   }));
   sendPage(res, enriched, query.page, query.limit, total);
 };
@@ -214,8 +562,9 @@ export const getMyOrder: RequestHandler = async (req, res) => {
     resolveOrderSellerPickup(order),
     attachOrderItemMedia(order as unknown as { items?: Array<Record<string, unknown>> }),
   ]);
+  const withShops = await enrichOrderShopDetails(withMedia as any, sellerPickup);
   sendData(res, {
-    ...toCustomerOrder({ ...withMedia, sellerPickup }),
+    ...toCustomerOrder({ ...withShops, sellerPickup }),
     ...(settings?.pickupInstructions ? { pickupInstructions: settings.pickupInstructions } : {}),
   });
 };
@@ -368,6 +717,13 @@ export const cancelOrderDirect: RequestHandler = async (req, res) => {
           ? { $inc: { 'variants.$.stock': item.quantity } }
           : { $inc: { stock: item.quantity } };
         await Product.updateOne(filter, update, { session });
+        if (item.variantId) {
+          await Product.updateOne(
+            { _id: item.productId, variants: { $elemMatch: { _id: item.variantId, reservedStock: { $gte: item.quantity } } } },
+            { $inc: { 'variants.$.reservedStock': -item.quantity } },
+            { session },
+          );
+        }
         await InventoryAdjustment.create(
           [
             {
@@ -446,28 +802,119 @@ export const submitCustomerReturnRequest: RequestHandler = async (req, res) => {
     );
   }
 
-  if (order.fulfilmentStatus !== 'delivered' && order.fulfilmentStatus !== 'completed') {
-    throw new AppError(
-      409,
-      'RETURN_NOT_ELIGIBLE',
-      'Returns can only be requested for delivered orders.',
-    );
-  }
-
   const deliveredHistoryEntry = [...(order.statusHistory ?? [])]
     .reverse()
     .find((entry) => entry.status === 'delivered' || entry.status === 'completed');
+
+  const wasDelivered =
+    order.fulfilmentStatus === 'delivered' ||
+    order.fulfilmentStatus === 'completed' ||
+    Boolean(deliveredHistoryEntry) ||
+    Boolean(order.returnRequests && order.returnRequests.length > 0);
+
+  if (!wasDelivered) {
+    throw new AppError(
+      409,
+      'RETURN_NOT_ELIGIBLE',
+      'Returns or complaints can only be requested for delivered orders.',
+    );
+  }
+
   const deliveredAt = deliveredHistoryEntry?.changedAt
     ? new Date(deliveredHistoryEntry.changedAt)
     : new Date(order.updatedAt ?? order.createdAt);
   const elapsedMs = Date.now() - deliveredAt.getTime();
-  const twoDaysMs = 2 * 24 * 60 * 60 * 1000;
+  const twoDaysMs = 48 * 60 * 60 * 1000;
 
   if (elapsedMs > twoDaysMs) {
     throw new AppError(
       409,
       'RETURN_WINDOW_EXPIRED',
-      'Return window for this product has expired.',
+      'The 48-hour return and complaint window for this product has closed.',
+    );
+  }
+
+  // PRD §4: Every distinct Product has its own Return Request — match by exact orderItemId first, then productId + variantId
+  const targetItem = input.orderItemId
+    ? order.items.find((it) => String(it._id) === input.orderItemId)
+    : input.productId
+      ? order.items.find(
+          (it) =>
+            String(it.productId) === input.productId &&
+            (!input.variantId || String(it.variantId) === input.variantId),
+        )
+      : order.items.length === 1
+        ? order.items[0]
+        : undefined;
+
+  if (!targetItem) {
+    throw new AppError(
+      400,
+      'PRODUCT_SELECTION_REQUIRED',
+      'Select the specific product from this order for its separate Return Request.',
+    );
+  }
+
+  if (INACTIVE_ITEM_STATUSES.has(targetItem.itemStatus || '')) {
+    throw new AppError(
+      409,
+      'ITEM_NOT_DELIVERED',
+      `Cannot submit a return request for ${targetItem.productName} because it was cancelled/unavailable and not delivered.`,
+    );
+  }
+
+  // PRD §4.1: Full quantity return only — partial quantity return is not allowed
+  if (input.quantity !== undefined && input.quantity !== targetItem.quantity) {
+    throw new AppError(
+      400,
+      'PARTIAL_RETURN_NOT_ALLOWED',
+      `Partial quantity return is not allowed. All ${targetItem.quantity} unit(s) of ${targetItem.productName} must be returned together.`,
+    );
+  }
+
+  // Prevent duplicate active return request for the same purchased order item
+  const existingForProduct = (order.returnRequests || []).find((r: any) => {
+    if (['cancelled', 'rejected'].includes(r.status)) return false;
+    if (r.orderItemId && targetItem._id) {
+      return String(r.orderItemId) === String(targetItem._id);
+    }
+    return (
+      String(r.productId) === String(targetItem.productId) &&
+      (!targetItem.variantId || !r.variantId || String(r.variantId) === String(targetItem.variantId))
+    );
+  });
+  if (existingForProduct) {
+    throw new AppError(
+      409,
+      'RETURN_ALREADY_EXISTS',
+      `An active Return Request (${(existingForProduct as any).returnRequestId || 'existing'}) already exists for ${targetItem.productName}.`,
+    );
+  }
+
+  // PRD §2.3 & §3.3: Check immutable order policy snapshot Return ON/OFF
+  let effectiveReturnAllowed = targetItem.policySnapshot?.returnAllowed;
+  if (effectiveReturnAllowed === undefined) {
+    const prod = await Product.findById(targetItem.productId).select('returnAllowed').lean();
+    effectiveReturnAllowed = Boolean(prod?.returnAllowed);
+  }
+
+  const isComplaint =
+    input.requestType === 'complaint' ||
+    (input.requestType !== 'return' && COMPLAINT_REASONS.has(input.reasonCode));
+  const isOrdinaryReturn = !isComplaint || ORDINARY_RETURN_REASONS.has(input.reasonCode);
+
+  if (isOrdinaryReturn && !isComplaint && !effectiveReturnAllowed) {
+    throw new AppError(
+      409,
+      'RETURN_OFF_USE_COMPLAINT',
+      'Ordinary returns are OFF for this product. Use Report a Problem within 48 hours for damaged, defective, wrong, expired, missing quantity, or materially different items.',
+    );
+  }
+  if (ORDINARY_RETURN_REASONS.has(input.reasonCode) && !effectiveReturnAllowed) {
+    throw new AppError(
+      409,
+      'RETURN_OFF_USE_COMPLAINT',
+      'Ordinary change-of-mind returns are OFF for this product. You can still Report a Problem if the product is damaged, defective, wrong, expired, missing quantity, or materially different.',
     );
   }
 
@@ -480,61 +927,191 @@ export const submitCustomerReturnRequest: RequestHandler = async (req, res) => {
         '/images/products/terracotta-diya.jpg',
         '/images/products/multani-mitti-soap.jpg',
       ],
-      inspectionNote: 'Baseline 5-angle pre-dispatch verification photos recorded at seller handover.',
+      inspectionNote: 'Baseline pre-dispatch verification photos recorded at seller handover.',
       uploadedAt: deliveredAt,
     };
   }
 
-  const isLowValueReturn = (order.totalPaise || 0) <= 30000;
-  order.fulfilmentStatus = isLowValueReturn ? 'return_accepted' : 'return_requested';
-  order.returnRequest = {
-    status: isLowValueReturn ? 'accepted' : 'requested',
+  const now = new Date();
+  const matchedSubOrder = (order.subOrders || []).find(
+    (sub: any) => targetItem.sellerId && String(sub.sellerId) === String(targetItem.sellerId),
+  );
+  const resolvedSellerName =
+    matchedSubOrder?.sellerName ||
+    (order.pickupStops || []).find((st: any) => targetItem.sellerId && String(st.sellerId) === String(targetItem.sellerId))?.sellerName ||
+    order.sellerPickup?.sellerName ||
+    'Quicky Local Shop';
+  const variantAttrsPlain =
+    targetItem.variantAttributes instanceof Map
+      ? Object.fromEntries(targetItem.variantAttributes)
+      : targetItem.variantAttributes && typeof targetItem.variantAttributes === 'object'
+        ? { ...(targetItem.variantAttributes as Record<string, string>) }
+        : {};
+  let snapshotImageUrl = targetItem.imageUrl || undefined;
+  if (!snapshotImageUrl && targetItem.productId) {
+    const prodImg = await Product.findById(targetItem.productId).select('imageUrls').lean();
+    snapshotImageUrl = prodImg?.imageUrls?.[0] || undefined;
+  }
+
+  const nextReturnSeq = (order.returnRequests?.length || 0) + 1;
+  const returnRequestId = generateReturnRequestId(order.orderReference, nextReturnSeq);
+  const pickupTiming = resolveReturnPickupTiming(now);
+
+  const returnEntry = {
+    returnRequestId,
+    ...(targetItem._id ? { orderItemId: targetItem._id } : {}),
+    ...(matchedSubOrder?._id ? { subOrderId: matchedSubOrder._id } : {}),
+    productId: targetItem.productId,
+    ...(targetItem.variantId ? { variantId: targetItem.variantId } : {}),
+    ...(targetItem.sellerId ? { sellerId: targetItem.sellerId } : {}),
+    sellerName: resolvedSellerName,
+    productName: targetItem.productName,
+    ...(snapshotImageUrl ? { imageUrl: snapshotImageUrl } : {}),
+    variantAttributes: variantAttrsPlain,
+    quantity: targetItem.quantity,
+    unitPricePaise: targetItem.unitPricePaise,
+    eligibleAmountPaise: targetItem.lineTotalPaise,
+    returnAllowedSnapshot: Boolean(effectiveReturnAllowed),
+    requestType: isComplaint ? ('complaint' as const) : ('return' as const),
+    status: 'requested' as const,
     reasonCode: input.reasonCode,
     reasonText: input.reasonText,
     boxConditionImages: input.boxConditionImages,
     productFaultImages: input.productFaultImages,
     requestedBy: new mongoose.Types.ObjectId(customerId),
-    requestedAt: new Date(),
-    ...(isLowValueReturn
-      ? {
-          arbitration: {
-            decision: 'approved',
-            faultAttribution: 'no_fault',
-            penaltyAmountPaise: 0,
-            reviewNote: 'Automated Instant Approval: Order value under ₹300 policy threshold.',
-          },
-        }
-      : {}),
+    requestedAt: now,
+    sellerReceiptConfirmed: false,
+    sellerRefused: false,
+    pickupTimingWindow: pickupTiming.window,
+    pickupTimingMessage: pickupTiming.message,
+    auditHistory: [
+      {
+        status: 'requested',
+        changedAt: now,
+        actorType: 'user' as const,
+        actorId: new mongoose.Types.ObjectId(customerId),
+        note: `${returnRequestId}: Customer submitted ${isComplaint ? 'problem report' : 'return request'} for ${targetItem.productName} (Qty ${targetItem.quantity}, ${input.reasonCode.replaceAll('_', ' ')}).`,
+      },
+    ],
   };
+
+  order.returnRequests = order.returnRequests || [];
+  order.returnRequests.push(returnEntry as any);
+  const savedReturnEntry = order.returnRequests[order.returnRequests.length - 1];
+  syncLegacyReturnRequestSnapshot(order, savedReturnEntry);
+  order.fulfilmentStatus = deriveParentFulfilmentStatusFromReturns(order as any) as any;
   order.statusHistory.push({
-    status: isLowValueReturn ? 'return_accepted' : 'return_requested',
-    changedAt: new Date(),
-    actorType: isLowValueReturn ? 'system' : 'user',
-    ...(isLowValueReturn ? {} : { actorId: new mongoose.Types.ObjectId(customerId) }),
-    note: isLowValueReturn
-      ? 'Return automatically approved under ₹300 low-value policy. Ready for reverse pickup.'
-      : `RETURN_REQUESTED (${input.reasonCode.replaceAll('_', ' ')}): ${input.reasonText}`,
+    status: 'return_requested',
+    changedAt: now,
+    actorType: 'user',
+    actorId: new mongoose.Types.ObjectId(customerId),
+    note: `${returnRequestId} — RETURN_REQUESTED for ${targetItem.productName} (Full Qty ${targetItem.quantity}, ${input.reasonCode.replaceAll('_', ' ')}): ${input.reasonText}. ${pickupTiming.message}`,
   });
 
   await order.save();
-  if (isLowValueReturn) {
-    await autoAssignOrderById(order._id).catch(() => null);
-  }
   await AuditLog.create({
     actorId: customerId,
     action: 'order.return_requested',
     resourceType: 'order',
     resourceId: String(order._id),
     metadata: {
+      returnRequestId,
       orderReference: order.orderReference,
+      orderItemId: targetItem._id ? String(targetItem._id) : null,
+      subOrderId: matchedSubOrder?._id ? String(matchedSubOrder._id) : null,
+      productId: String(targetItem.productId),
+      productName: targetItem.productName,
+      quantity: targetItem.quantity,
+      returnAllowedSnapshot: Boolean(effectiveReturnAllowed),
+      requestType: returnEntry.requestType,
       reasonCode: input.reasonCode,
+      pickupTimingWindow: pickupTiming.window,
       boxImagesCount: input.boxConditionImages.length,
       faultImagesCount: input.productFaultImages.length,
     },
   });
 
-  const sellerPickup = await resolveOrderSellerPickup(order.toObject());
-  sendData(res, toCustomerOrder({ ...order.toObject(), sellerPickup }));
+  const [sellerPickup, withMedia] = await Promise.all([
+    resolveOrderSellerPickup(order.toObject()),
+    attachOrderItemMedia(order.toObject() as unknown as { items?: Array<Record<string, unknown>> }),
+  ]);
+  const withShops = await enrichOrderShopDetails(withMedia as any, sellerPickup);
+  sendData(res, toCustomerOrder({ ...withShops, sellerPickup }));
+};
+
+// PRD Return Policy §5: Customer may cancel a Return Request BEFORE Partner is assigned / pickup begins
+export const cancelCustomerReturnRequest: RequestHandler = async (req, res) => {
+  const { id } = orderIdParamsSchema.parse(req.params);
+  const input = cancelReturnRequestSchema.parse(req.body ?? {});
+  const customerId = authenticatedUserId(req);
+
+  const order = await Order.findOne({ _id: id, customerId });
+  if (!order) throw new AppError(404, 'NOT_FOUND', 'Order not found.');
+
+  const targetReturn = input.returnId
+    ? findReturnRequestById(order, input.returnId)
+    : (order.returnRequests || []).find((r: any) => ['requested', 'accepted'].includes(r.status)) || order.returnRequest;
+
+  if (!targetReturn) {
+    throw new AppError(404, 'RETURN_NOT_FOUND', 'No cancellable Return Request found on this order.');
+  }
+
+  if (!['requested', 'accepted'].includes(targetReturn.status) || targetReturn.reverseDeliveryPartner?.userId) {
+    throw new AppError(
+      409,
+      'RETURN_CANCEL_NOT_ALLOWED',
+      'Return cancellation is closed because a Delivery Partner has already been assigned or pickup has started. Please contact City Admin.',
+    );
+  }
+
+  const now = new Date();
+  targetReturn.status = 'cancelled';
+  targetReturn.cancelledBy = new mongoose.Types.ObjectId(customerId);
+  targetReturn.cancelledAt = now;
+  targetReturn.cancellationReason = input.reason;
+  if (!Array.isArray(targetReturn.auditHistory)) targetReturn.auditHistory = [];
+  targetReturn.auditHistory.push({
+    status: 'cancelled',
+    changedAt: now,
+    actorType: 'user',
+    actorId: new mongoose.Types.ObjectId(customerId),
+    note: `Customer cancelled return request before partner assignment: ${input.reason}`,
+  });
+
+  syncLegacyReturnRequestSnapshot(order);
+  order.fulfilmentStatus = deriveParentFulfilmentStatusFromReturns(order as any) as any;
+  const hasOtherActiveReturn = (order.returnRequests || []).some(
+    (r: any) => !['cancelled', 'rejected', 'refund_completed'].includes(r.status),
+  );
+  order.statusHistory.push({
+    status: hasOtherActiveReturn ? order.fulfilmentStatus : 'return_cancelled',
+    changedAt: now,
+    actorType: 'user',
+    actorId: new mongoose.Types.ObjectId(customerId),
+    note: `${targetReturn.returnRequestId ? `${targetReturn.returnRequestId} — ` : ''}Customer cancelled Return Request${targetReturn.productName ? ` for ${targetReturn.productName}` : ''}: ${input.reason}`,
+  });
+
+  await order.save();
+  await AuditLog.create({
+    actorId: customerId,
+    action: 'order.return_cancelled_by_customer',
+    resourceType: 'order',
+    resourceId: String(order._id),
+    metadata: {
+      returnRequestId: targetReturn.returnRequestId || null,
+      orderReference: order.orderReference,
+      productName: targetReturn.productName,
+      reason: input.reason,
+      noAutoRefundIssued: true,
+    },
+  });
+
+  const [sellerPickup, withMedia] = await Promise.all([
+    resolveOrderSellerPickup(order.toObject()),
+    attachOrderItemMedia(order.toObject() as unknown as { items?: Array<Record<string, unknown>> }),
+  ]);
+  const withShops = await enrichOrderShopDetails(withMedia as any, sellerPickup);
+  sendData(res, toCustomerOrder({ ...withShops, sellerPickup }));
 };
 
 export const requestOrderCancellation: RequestHandler = async (req, res) => {
@@ -873,22 +1450,60 @@ const INACTIVE_PARTNER_ORDER_STATES = [
   'refund_completed',
 ] as const;
 
+// PRD Step 6 & 7: Partner's return duty remains active until Seller presses "Received"
+// (or City Admin resolves a refusal / exceptional dispute), evaluated per independent Return Request.
+function activePartnerOrderCondition(): Record<string, unknown> {
+  return {
+    $or: [
+      { fulfilmentStatus: { $nin: INACTIVE_PARTNER_ORDER_STATES } },
+      {
+        fulfilmentStatus: 'return_delivered_to_seller',
+        $or: [{ returnRequests: { $exists: false } }, { returnRequests: { $size: 0 } }],
+        'returnRequest.sellerReceiptConfirmed': { $ne: true },
+        rtoSellerReceiptConfirmed: { $ne: true },
+      },
+      {
+        fulfilmentStatus: 'return_seller_refused',
+        $or: [{ returnRequests: { $exists: false } }, { returnRequests: { $size: 0 } }],
+      },
+      {
+        returnRequests: {
+          $elemMatch: {
+            status: { $in: ['partner_assigned', 'picked_up', 'seller_refused'] },
+          },
+        },
+      },
+      {
+        returnRequests: {
+          $elemMatch: {
+            status: 'delivered_to_seller',
+            sellerReceiptConfirmed: { $ne: true },
+          },
+        },
+      },
+    ],
+  };
+}
+
 function getPartnerOrderMatchFilter(partnerId: string, phone?: string): Record<string, unknown> {
   const conditions: Record<string, unknown>[] = [
     { 'deliveryPartner.userId': partnerId },
     { 'returnRequest.reverseDeliveryPartner.userId': partnerId },
+    { 'returnRequests.reverseDeliveryPartner.userId': partnerId },
   ];
   if (mongoose.Types.ObjectId.isValid(partnerId)) {
     const partnerObjectId = new mongoose.Types.ObjectId(partnerId);
     conditions.push(
       { 'deliveryPartner.userId': partnerObjectId },
-      { 'returnRequest.reverseDeliveryPartner.userId': partnerObjectId }
+      { 'returnRequest.reverseDeliveryPartner.userId': partnerObjectId },
+      { 'returnRequests.reverseDeliveryPartner.userId': partnerObjectId },
     );
   }
   if (phone) {
     conditions.push(
       { 'deliveryPartner.phoneE164': phone },
-      { 'returnRequest.reverseDeliveryPartner.phoneE164': phone }
+      { 'returnRequest.reverseDeliveryPartner.phoneE164': phone },
+      { 'returnRequests.reverseDeliveryPartner.phoneE164': phone },
     );
   }
   return { $or: conditions };
@@ -906,8 +1521,7 @@ export const getPartnerProfile: RequestHandler = async (req, res) => {
   const partnerFilter = getPartnerOrderMatchFilter(partnerId, partnerPhone);
 
   const activeCount = await Order.countDocuments({
-    ...partnerFilter,
-    fulfilmentStatus: { $nin: INACTIVE_PARTNER_ORDER_STATES },
+    $and: [partnerFilter, activePartnerOrderCondition()],
   });
 
   const isOnline = partner.isOnline ?? true;
@@ -919,19 +1533,36 @@ export const getPartnerProfile: RequestHandler = async (req, res) => {
         ? 'available'
         : (partner.availabilityStatus ?? 'available');
 
-  const [unremittedOrders, onboardingApp] = await Promise.all([
+  const [unremittedOrders, onboardingApp, completedForPay, pastPayouts] = await Promise.all([
     Order.find({
-      ...partnerFilter,
+      $and: [
+        partnerFilter,
+        { $or: [{ paymentMethod: 'cash' }, { 'doorstepPayment.mode': 'cash' }] },
+      ],
       fulfilmentStatus: { $in: ['delivered', 'completed'] },
-      $or: [{ paymentMethod: 'cash' }, { 'doorstepPayment.mode': 'cash' }],
       'doorstepPayment.remittedToCityAdmin': { $ne: true },
     }).select('totalPaise').lean(),
     DeliveryPartnerApplication.findOne({ phoneE164: partner.phoneE164 })
       .select('-identityDocNumberHash -bankDetails.accountNumberHash')
       .sort({ updatedAt: -1, createdAt: -1 })
       .lean(),
+    Order.find({
+      $or: [
+        { 'deliveryPartner.userId': partnerId },
+        { 'returnRequest.reverseDeliveryPartner.userId': partnerId },
+      ],
+      fulfilmentStatus: { $in: PARTNER_PAYOUT_FULFILMENT_STATUSES },
+    }).select('deliveryPartnerPayoutPaise deliveryPricingSnapshot fulfilmentStatus').lean(),
+    PayoutRecord.find({
+      beneficiaryId: partnerId,
+      beneficiaryType: 'delivery_partner',
+      status: { $in: ['disbursed', 'settled'] },
+    }).select('netPaidPaise').lean(),
   ]);
   const unremittedCashPaise = unremittedOrders.reduce((acc, curr) => acc + (curr.totalPaise || 0), 0);
+  const grossEarningsPaise = completedForPay.reduce((sum, o) => sum + computePartnerTripPayoutPaise(o), 0);
+  const alreadyDisbursedPaise = pastPayouts.reduce((sum, p) => sum + (p.netPaidPaise || 0), 0);
+  const pendingPayoutPaise = Math.max(0, grossEarningsPaise - alreadyDisbursedPaise);
 
   sendData(res, {
     _id: String(partner._id),
@@ -944,6 +1575,9 @@ export const getPartnerProfile: RequestHandler = async (req, res) => {
     availabilityStatus,
     activeOrderCount: activeCount,
     unremittedCashPaise,
+    grossEarningsPaise,
+    alreadyDisbursedPaise,
+    pendingPayoutPaise,
     remittancePin: (partner as any).remittancePin || '8392',
     remittancePinExpiresAt: (partner as any).remittancePinExpiresAt,
     expiresInSeconds: (partner as any).remittancePinExpiresAt
@@ -1080,20 +1714,124 @@ export const listAssignedPartnerOrders: RequestHandler = async (req, res) => {
   const [partnerProfile, orders] = await Promise.all([
     User.findById(partnerId).select('currentLocation').lean(),
     Order.find({
-      ...partnerFilter,
-      fulfilmentStatus: { $nin: INACTIVE_PARTNER_ORDER_STATES },
+      $and: [partnerFilter, activePartnerOrderCondition()],
     })
       .select('-internalNotes -paymentEvents -idempotencyKey -deliveryPartnerHistory -deliveryPartner.internalNotes -deliveryPartner.assignedBy -deliveryPartner.userId -cancellationRequest.reviewedBy -cancellationRequest.adminNote -deliveryOtp')
       .sort({ createdAt: -1 })
       .lean(),
   ]);
 
-  const enrichedOrders = await Promise.all(orders.map(async (order) => {
+  const enrichedTasks: Array<Record<string, unknown>> = [];
+  for (const order of orders) {
     const sellerPickup = await resolveOrderSellerPickup(order);
     const riderLat = partnerProfile?.currentLocation?.latitude ?? order.deliveryPartner?.latitude;
     const riderLng = partnerProfile?.currentLocation?.longitude ?? order.deliveryPartner?.longitude;
     const custLat = order.address?.latitude;
     const custLng = order.address?.longitude;
+
+    // Check independent per-product Return Requests assigned to this partner
+    const allReturns = getNormalizedReturnRequests(order as any);
+    const hasSingleOrLegacyReturn = allReturns.length <= 1;
+    const orderHasSellerReceiptInHistory = (order.statusHistory ?? []).some(
+      (h: any) =>
+        h.status === 'return_delivered_to_seller' &&
+        typeof h.note === 'string' &&
+        /confirmed physical receipt|pressed received|seller received/i.test(h.note),
+    );
+    const isReturnReceiptConfirmed = (ret: any): boolean =>
+      Boolean(
+        ret?.sellerReceiptConfirmed ||
+          (hasSingleOrLegacyReturn &&
+            ((order as any).rtoSellerReceiptConfirmed ||
+              (order as any).returnRequest?.sellerReceiptConfirmed ||
+              orderHasSellerReceiptInHistory)),
+      );
+
+    const partnerActiveReturns = allReturns.filter((ret: any) => {
+      const assignedToMe =
+        (ret.reverseDeliveryPartner?.userId && String(ret.reverseDeliveryPartner.userId) === String(partnerId)) ||
+        (partnerPhone && ret.reverseDeliveryPartner?.phoneE164 === partnerPhone) ||
+        (hasSingleOrLegacyReturn &&
+          ((order.deliveryPartner?.userId && String(order.deliveryPartner.userId) === String(partnerId)) ||
+            (partnerPhone && order.deliveryPartner?.phoneE164 === partnerPhone)));
+      if (!assignedToMe) return false;
+      if (isReturnReceiptConfirmed(ret)) return false;
+      if (['partner_assigned', 'picked_up', 'seller_refused'].includes(ret.status)) return true;
+      if (ret.status === 'delivered_to_seller') return true;
+      return false;
+    });
+
+    const isForwardActive = ['delivery_partner_assigned', 'out_for_pickup', 'picked_up', 'out_for_delivery'].includes(
+      order.fulfilmentStatus,
+    );
+
+    if (partnerActiveReturns.length > 0) {
+      const returnStatusToFulfilment: Record<string, string> = {
+        partner_assigned: 'return_partner_assigned',
+        picked_up: 'return_picked_up',
+        delivered_to_seller: 'return_delivered_to_seller',
+        seller_refused: 'return_seller_refused',
+      };
+      for (const ret of partnerActiveReturns) {
+        const matchedItem = (order.items || []).find(
+          (it: any) =>
+            (ret.orderItemId && String(it._id) === String(ret.orderItemId)) ||
+            (String(it.productId) === String(ret.productId) &&
+              (!ret.variantId || !it.variantId || String(it.variantId) === String(ret.variantId))),
+        );
+        const matchedSub = (order.subOrders || []).find(
+          (sub: any) => ret.sellerId && String(sub.sellerId) === String(ret.sellerId),
+        );
+        const matchedStop = (order.pickupStops || []).find(
+          (st: any) => ret.sellerId && String(st.sellerId) === String(ret.sellerId),
+        );
+        const returnSellerPickup = matchedSub || matchedStop
+          ? {
+              ...sellerPickup,
+              sellerId: ret.sellerId ? String(ret.sellerId) : sellerPickup.sellerId,
+              sellerName: matchedSub?.sellerName || matchedStop?.sellerName || ret.sellerName || sellerPickup.sellerName,
+              ownerName: matchedSub?.ownerName || matchedStop?.ownerName || sellerPickup.ownerName,
+              phoneE164: matchedSub?.phoneE164 || matchedStop?.phoneE164 || sellerPickup.phoneE164,
+              address: matchedSub?.shopAddress || matchedStop?.address || sellerPickup.address,
+              city: matchedSub?.city || matchedStop?.city || sellerPickup.city,
+              latitude: matchedSub?.latitude ?? matchedStop?.latitude ?? sellerPickup.latitude,
+              longitude: matchedSub?.longitude ?? matchedStop?.longitude ?? sellerPickup.longitude,
+            }
+          : sellerPickup;
+
+        enrichedTasks.push({
+          ...order,
+          taskKey: `${String(order._id)}:${String(ret._id || ret.returnRequestId || 'ret')}`,
+          fulfilmentStatus: returnStatusToFulfilment[ret.status] || order.fulfilmentStatus,
+          items: matchedItem ? [matchedItem] : order.items,
+          sellerPickup: returnSellerPickup,
+          returnRequest: ret,
+          activeReturnRequest: ret,
+          address: order.address
+            ? {
+                ...order.address,
+                ...(order.address.latitude !== undefined ? { latitude: order.address.latitude } : {}),
+                ...(order.address.longitude !== undefined ? { longitude: order.address.longitude } : {}),
+              }
+            : undefined,
+        });
+      }
+      if (!isForwardActive) continue;
+    }
+
+    // Never re-emit completed / seller-received / non-active orders when no forward delivery or active return remains
+    const hasLegacyUnconfirmedRto =
+      allReturns.length === 0 &&
+      !orderHasSellerReceiptInHistory &&
+      (order.fulfilmentStatus === 'return_partner_assigned' ||
+        order.fulfilmentStatus === 'return_picked_up' ||
+        order.fulfilmentStatus === 'return_seller_refused' ||
+        (order.fulfilmentStatus === 'return_delivered_to_seller' &&
+          !(order as any).returnRequest?.sellerReceiptConfirmed &&
+          !(order as any).rtoSellerReceiptConfirmed));
+    if (!isForwardActive && !hasLegacyUnconfirmedRto) {
+      continue;
+    }
 
     let riderPickupRoute: {
       orderedStops: Array<Record<string, unknown>>;
@@ -1137,8 +1875,9 @@ export const listAssignedPartnerOrders: RequestHandler = async (req, res) => {
       };
     }
 
-    return {
+    enrichedTasks.push({
       ...order,
+      taskKey: String(order._id),
       sellerPickup,
       ...(orderedPickupStops ? { pickupStops: orderedPickupStops } : {}),
       ...(riderPickupRoute ? { riderPickupRoute } : {}),
@@ -1149,10 +1888,10 @@ export const listAssignedPartnerOrders: RequestHandler = async (req, res) => {
           ...(order.address.longitude !== undefined ? { longitude: order.address.longitude } : {}),
         }
         : undefined,
-    };
-  }));
+    });
+  }
 
-  sendData(res, enrichedOrders);
+  sendData(res, enrichedTasks);
 };
 
 export const listPartnerDeliveryHistory: RequestHandler = async (req, res) => {
@@ -1174,7 +1913,7 @@ export const listPartnerDeliveryHistory: RequestHandler = async (req, res) => {
     },
     ...partnerFilter,
   })
-    .select('orderReference items.productName items.quantity items.unitPricePaise items.lineTotalPaise fulfilmentMethod fulfilmentStatus paymentMethod paymentStatus totalPaise deliveryFeePaise deliveryDistanceKm deliveryPartnerPayoutPaise createdAt updatedAt statusHistory.status statusHistory.changedAt deliveryPartner customerName customerPhoneE164 deliveryOtp address sellerPickup returnRequest')
+    .select('orderReference items.productName items.quantity items.unitPricePaise items.lineTotalPaise fulfilmentMethod fulfilmentStatus paymentMethod paymentStatus totalPaise deliveryFeePaise deliveryDistanceKm deliveryPartnerPayoutPaise doorstepPayment createdAt updatedAt statusHistory.status statusHistory.changedAt deliveryPartner customerName customerPhoneE164 deliveryOtp address sellerPickup returnRequest')
     .sort({ updatedAt: -1 })
     .limit(100)
     .lean();
@@ -1183,7 +1922,7 @@ export const listPartnerDeliveryHistory: RequestHandler = async (req, res) => {
 
 export const updatePartnerOrderStatus: RequestHandler = async (req, res) => {
   const { id } = orderIdParamsSchema.parse(req.params);
-  const { status, note, paymentCollected, reasonCode, reasonNotes, proofImageUrl, riderRequestedAction, deliveryOtp, paymentMode, upiUtr, pickupStopIndex } = z.object({
+  const { status, note, paymentCollected, reasonCode, reasonNotes, proofImageUrl, riderRequestedAction, deliveryOtp, paymentMode, upiUtr, pickupStopIndex, returnId } = z.object({
     status: z.enum([
       'out_for_pickup',
       'picked_up',
@@ -1203,6 +1942,7 @@ export const updatePartnerOrderStatus: RequestHandler = async (req, res) => {
     paymentMode: z.enum(['cash', 'upi_qr', 'prepaid_online']).optional(),
     upiUtr: z.string().trim().max(30).optional(),
     pickupStopIndex: z.coerce.number().int().min(1).optional(),
+    returnId: z.string().trim().min(3).max(64).optional(),
   }).strict().parse(req.body);
   const partnerId = authenticatedUserId(req);
   const partnerUser = (req as any).user;
@@ -1213,6 +1953,99 @@ export const updatePartnerOrderStatus: RequestHandler = async (req, res) => {
     ...partnerFilter,
   });
   if (!order) throw new AppError(404, 'NOT_FOUND', 'Order not found for this delivery partner.');
+
+  // Independent product-wise Return Pickup transitions (PRD Section 10)
+  if ((status === 'return_picked_up' || status === 'return_delivered_to_seller') && Array.isArray(order.returnRequests) && order.returnRequests.length > 0) {
+    const expectedPriorReturnStatus = status === 'return_picked_up' ? 'partner_assigned' : 'picked_up';
+    const nextReturnStatus = status === 'return_picked_up' ? 'picked_up' : 'delivered_to_seller';
+    const targetReturn = returnId
+      ? findReturnRequestById(order, returnId)
+      : order.returnRequests.find(
+          (r: any) =>
+            r.status === expectedPriorReturnStatus &&
+            ((r.reverseDeliveryPartner?.userId && String(r.reverseDeliveryPartner.userId) === String(partnerId)) ||
+              (partnerPhone && r.reverseDeliveryPartner?.phoneE164 === partnerPhone)),
+        ) ||
+        order.returnRequests.find((r: any) => r.status === expectedPriorReturnStatus);
+
+    if (targetReturn) {
+      if (targetReturn.status === nextReturnStatus) {
+        const sellerPickup = await resolveOrderSellerPickup(order.toObject());
+        return sendData(res, { ...order.toObject(), sellerPickup, activeReturnRequest: targetReturn });
+      }
+      if (targetReturn.status !== expectedPriorReturnStatus) {
+        throw new AppError(
+          409,
+          'INVALID_STATUS_TRANSITION',
+          `Cannot mark return ${targetReturn.returnRequestId || ''} as ${nextReturnStatus.replaceAll('_', ' ')} from ${targetReturn.status.replaceAll('_', ' ')}.`,
+        );
+      }
+
+      const now = new Date();
+      targetReturn.status = nextReturnStatus;
+      if (targetReturn.reverseDeliveryPartner) {
+        if (status === 'return_picked_up') {
+          targetReturn.reverseDeliveryPartner.pickedUpAt = now;
+        } else {
+          targetReturn.reverseDeliveryPartner.deliveredToSellerAt = now;
+        }
+      }
+      if (!Array.isArray(targetReturn.auditHistory)) targetReturn.auditHistory = [];
+      targetReturn.auditHistory.push({
+        status: nextReturnStatus,
+        changedAt: now,
+        actorType: 'user',
+        actorId: new mongoose.Types.ObjectId(partnerId),
+        note:
+          note ||
+          (status === 'return_picked_up'
+            ? `Delivery Partner collected ${targetReturn.productName || 'product'} (Qty ${targetReturn.quantity ?? 1}) from Customer.`
+            : `Delivery Partner handed over ${targetReturn.productName || 'product'} to Seller; awaiting Seller "Received" confirmation.`),
+      });
+
+      syncLegacyReturnRequestSnapshot(order, targetReturn);
+      order.fulfilmentStatus = deriveParentFulfilmentStatusFromReturns(order as any) as any;
+      order.statusHistory.push({
+        status: status as any,
+        changedAt: now,
+        actorType: 'user',
+        actorId: new mongoose.Types.ObjectId(partnerId),
+        note:
+          note ||
+          `${targetReturn.returnRequestId ? `${targetReturn.returnRequestId} — ` : ''}${
+            status === 'return_picked_up'
+              ? `Return item (${targetReturn.productName}) picked up from Customer; partner en route to Seller.`
+              : `Return item (${targetReturn.productName}) handed over to Seller; awaiting Seller "Received" confirmation.`
+          }`,
+      });
+
+      await order.save();
+      // Keep partner busy on return_picked_up and return_delivered_to_seller until Seller presses "Received"
+      await User.updateOne(
+        { _id: partnerId },
+        { $set: { isOnline: true, availabilityStatus: 'busy' } },
+      ).catch(() => null);
+      await AuditLog.create({
+        actorId: partnerId,
+        action: 'order.return_fulfilment_updated',
+        resourceType: 'order',
+        resourceId: String(order._id),
+        metadata: {
+          orderReference: order.orderReference,
+          returnRequestId: targetReturn.returnRequestId || String(targetReturn._id),
+          productName: targetReturn.productName,
+          status,
+        },
+      });
+      const sellerPickup = await resolveOrderSellerPickup(order.toObject());
+      return sendData(res, {
+        ...order.toObject(),
+        sellerPickup,
+        activeReturnRequest: targetReturn,
+        streamStatus: status === 'return_delivered_to_seller' ? 'GPS_STREAM_INACTIVE' : 'GPS_STREAM_ACTIVE',
+      });
+    }
+  }
 
   const priorStatus = order.fulfilmentStatus;
   if (priorStatus === status || (status === 'delivered' && priorStatus === 'completed')) {
@@ -1304,8 +2137,23 @@ export const updatePartnerOrderStatus: RequestHandler = async (req, res) => {
           );
           returnSubUpdates.subOrders = order.subOrders.map((sub: any) => {
             const obj = typeof sub.toObject === 'function' ? sub.toObject() : { ...sub };
+            if (obj.prepStatus === 'cancelled') return obj;
             if (pickupStopIndex === undefined || pickedSellerIds.has(String(obj.sellerId))) {
               return { ...obj, prepStatus: 'picked_up', pickedUpAt: obj.pickedUpAt || nowPicked };
+            }
+            return obj;
+          });
+        }
+
+        if (Array.isArray(order.items) && order.items.length > 0) {
+          const pickedSellerIds = new Set(
+            updatedStops.filter((s: any) => s.pickedUp && s.sellerId).map((s: any) => String(s.sellerId)),
+          );
+          returnSubUpdates.items = order.items.map((it: any) => {
+            const obj = typeof it.toObject === 'function' ? it.toObject() : { ...it };
+            if (INACTIVE_ITEM_STATUSES.has(obj.itemStatus || '')) return obj;
+            if (pickupStopIndex === undefined || !obj.sellerId || pickedSellerIds.has(String(obj.sellerId))) {
+              return { ...obj, itemStatus: 'picked_up' };
             }
             return obj;
           });
@@ -1347,8 +2195,22 @@ export const updatePartnerOrderStatus: RequestHandler = async (req, res) => {
 
       if (status === 'delivered') {
         nextDeliveryStatus = 'DELIVERED';
+        if (Array.isArray(order.items) && order.items.length > 0) {
+          returnSubUpdates.items = order.items.map((it: any) => {
+            const obj = typeof it.toObject === 'function' ? it.toObject() : { ...it };
+            if (INACTIVE_ITEM_STATUSES.has(obj.itemStatus || '')) return obj;
+            return { ...obj, itemStatus: 'delivered' };
+          });
+        }
       } else if (status === 'out_for_delivery') {
         nextDeliveryStatus = 'OUT_FOR_DELIVERY';
+        if (Array.isArray(order.items) && order.items.length > 0) {
+          returnSubUpdates.items = order.items.map((it: any) => {
+            const obj = typeof it.toObject === 'function' ? it.toObject() : { ...it };
+            if (INACTIVE_ITEM_STATUSES.has(obj.itemStatus || '')) return obj;
+            return { ...obj, itemStatus: 'out_for_delivery' };
+          });
+        }
       } else if (status === 'out_for_pickup' || status === 'picked_up') {
         nextDeliveryStatus = 'ASSIGNED';
       } else if (status === 'delivery_failed') {
@@ -1641,19 +2503,54 @@ export const updatePartnerOrderStatus: RequestHandler = async (req, res) => {
             { session },
           );
         }
-      } else if (status === 'delivered' || status === 'return_delivered_to_seller') {
+      } else if (status === 'delivered') {
         const remainingActiveOrders = await Order.countDocuments({
           _id: { $ne: changed._id },
-          $or: [
-            { 'deliveryPartner.userId': partnerId },
-            { 'returnRequest.reverseDeliveryPartner.userId': partnerId },
+          $and: [
+            {
+              $or: [
+                { 'deliveryPartner.userId': partnerId },
+                { 'returnRequest.reverseDeliveryPartner.userId': partnerId },
+              ],
+            },
+            activePartnerOrderCondition(),
           ],
-          fulfilmentStatus: { $nin: INACTIVE_PARTNER_ORDER_STATES },
         }).session(session);
         if (remainingActiveOrders === 0) {
           await User.updateOne(
             { _id: partnerId },
             { $set: { isOnline: true, availabilityStatus: 'available' } },
+            { session },
+          );
+        }
+      } else if (status === 'return_delivered_to_seller') {
+        // PRD Step 6 & 7: Partner's duty remains active until Seller presses "Received"
+        // (confirmed in seller.controller.ts confirmSellerReturnReceipt).
+        const alreadyConfirmed = Boolean(changed.returnRequest?.sellerReceiptConfirmed || (changed as any).rtoSellerReceiptConfirmed);
+        if (alreadyConfirmed) {
+          const remainingActiveOrders = await Order.countDocuments({
+            _id: { $ne: changed._id },
+            $and: [
+              {
+                $or: [
+                  { 'deliveryPartner.userId': partnerId },
+                  { 'returnRequest.reverseDeliveryPartner.userId': partnerId },
+                ],
+              },
+              activePartnerOrderCondition(),
+            ],
+          }).session(session);
+          if (remainingActiveOrders === 0) {
+            await User.updateOne(
+              { _id: partnerId },
+              { $set: { isOnline: true, availabilityStatus: 'available' } },
+              { session },
+            );
+          }
+        } else {
+          await User.updateOne(
+            { _id: partnerId },
+            { $set: { isOnline: true, availabilityStatus: 'busy' } },
             { session },
           );
         }
@@ -1705,70 +2602,65 @@ export const reportPartnerDeliveryFailure: RequestHandler = async (req, res, nex
 
 export const updatePartnerReverseOrderStatus: RequestHandler = async (req, res) => {
   const parsed = reverseOrderPartnerStatusSchema.parse(req.body);
-  req.body = { status: parsed.status, ...(parsed.note ? { note: parsed.note } : {}) };
+  req.body = {
+    status: parsed.status,
+    ...(parsed.returnId ? { returnId: parsed.returnId } : {}),
+    ...(parsed.note ? { note: parsed.note } : {}),
+  };
   return updatePartnerOrderStatus(req, res, () => undefined);
 };
 
 export const getPartnerSettlements: RequestHandler = async (req, res) => {
   const partnerId = authenticatedUserId(req);
-  const [completedOrders, penalties] = await Promise.all([
+  const [completedOrders, disbursedPayouts] = await Promise.all([
     Order.find({
       $or: [
         { 'deliveryPartner.userId': partnerId },
         { 'returnRequest.reverseDeliveryPartner.userId': partnerId },
       ],
-      fulfilmentStatus: {
-        $in: [
-          'delivered',
-          'completed',
-          'return_delivered_to_seller',
-          'ready_for_refund',
-          'refund_completed',
-        ],
-      },
+      fulfilmentStatus: { $in: PARTNER_PAYOUT_FULFILMENT_STATUSES },
     })
       .select('orderReference totalPaise deliveryFeePaise deliveryDistanceKm deliveryPartnerPayoutPaise deliveryPricingSnapshot fulfilmentStatus updatedAt createdAt')
       .sort({ updatedAt: -1 })
       .lean(),
-    PenaltyLedger.find({
-      partyType: 'delivery_partner',
-      partyId: partnerId,
-      settlementStatus: { $ne: 'WAIVED' },
+    PayoutRecord.find({
+      beneficiaryId: partnerId,
+      beneficiaryType: 'delivery_partner',
+      status: { $in: ['disbursed', 'settled'] },
     })
-      .sort({ createdAt: -1 })
+      .sort({ disbursedAt: -1, createdAt: -1 })
+      .limit(25)
       .lean(),
   ]);
 
-  const grossDeliveryEarningsPaise = completedOrders.reduce((sum, o) => {
-    const basePayout = resolveOrderPartnerPayoutPaise(o);
-    const reverseBonus =
-      o.fulfilmentStatus === 'return_delivered_to_seller' ||
-      o.fulfilmentStatus === 'ready_for_refund' ||
-      o.fulfilmentStatus === 'refund_completed'
-        ? 3500
-        : 0;
-    return sum + basePayout + reverseBonus;
-  }, 0);
+  const grossDeliveryEarningsPaise = completedOrders.reduce((sum, o) => sum + computePartnerTripPayoutPaise(o), 0);
 
   // 100% Penalty-Free Policy: No penalties or fines are ever levied on delivery partners
   const totalPenaltyDeductionsPaise = 0;
-  const netSettlementPaise = grossDeliveryEarningsPaise;
+  const alreadyDisbursedPaise = disbursedPayouts.reduce((sum, p) => sum + (p.netPaidPaise || 0), 0);
+  const netSettlementPaise = Math.max(0, grossDeliveryEarningsPaise - totalPenaltyDeductionsPaise - alreadyDisbursedPaise);
 
   sendData(res, {
     monthLabel: new Date().toLocaleString('en-IN', { month: 'long', year: 'numeric' }),
     completedDeliveriesCount: completedOrders.length,
     grossDeliveryEarningsPaise,
     totalPenaltyDeductionsPaise,
+    alreadyDisbursedPaise,
     netSettlementPaise,
+    payoutHistory: disbursedPayouts.map((p) => ({
+      _id: String(p._id),
+      payoutReference: p.payoutReference,
+      netPaidPaise: p.netPaidPaise,
+      paymentMethod: p.paymentMethod,
+      utrReference: p.utrReference,
+      disbursedAt: p.disbursedAt || p.createdAt,
+      status: p.status,
+    })),
     completedTrips: completedOrders.map((o) => ({
       orderId: String(o._id),
       orderReference: o.orderReference,
       fulfilmentStatus: o.fulfilmentStatus,
-      payoutPaise:
-        resolveOrderPartnerPayoutPaise(o) +
-        (['return_delivered_to_seller', 'ready_for_refund', 'refund_completed'].includes(o.fulfilmentStatus)
-          ? 3500
-          : 0),
+      payoutPaise: computePartnerTripPayoutPaise(o),
       completedAt: o.updatedAt ?? o.createdAt,
     })),
     penalties: [] as Array<any>,
@@ -1879,40 +2771,125 @@ export const unassignPartnerOrder: RequestHandler = async (req, res) => {
   }
 
   const now = new Date();
+  const prevPartner = order.deliveryPartner;
+  const changeReason = `${PARTNER_UNASSIGN_REASON_PREFIX}: ${reason || 'Partner released assignment before pickup'}`;
+
+  // 1. Release current assignment from this partner — order stays ACTIVE (NEVER cancelled)
   await Order.updateOne(
     { _id: order._id },
     {
-      $set: { fulfilmentStatus: 'ready_for_pickup' },
-      $unset: { deliveryPartner: 1 },
+      $set: {
+        fulfilmentStatus: 'ready_for_pickup',
+        deliveryStatus: 'UNASSIGNED',
+      },
+      $unset: {
+        deliveryPartner: 1,
+        partnerAcceptedAt: 1,
+        assignmentReminderSentAt: 1,
+        assignmentTimeoutAlertedAt: 1,
+      },
       $push: {
+        ...(prevPartner
+          ? {
+              deliveryPartnerHistory: {
+                userId: prevPartner.userId,
+                name: prevPartner.name,
+                phoneE164: prevPartner.phoneE164,
+                assignedAt: prevPartner.assignedAt,
+                assignedBy: prevPartner.assignedBy,
+                unassignedAt: now,
+                unassignedBy: new mongoose.Types.ObjectId(partnerId),
+                changeReason,
+              },
+            }
+          : {}),
         statusHistory: {
           status: 'ready_for_pickup',
-          changedBy: new mongoose.Types.ObjectId(partnerId),
-          note: `Partner unassigned before pickup${reason ? `: ${reason}` : ''}`,
+          actorType: 'user',
+          actorId: new mongoose.Types.ObjectId(partnerId),
+          note: `Delivery partner (${prevPartner?.name || 'Partner'}) selected Unassign Me before pickup${reason ? `: ${reason}` : ''}. Order remains active; initiating automatic reassignment.`,
           changedAt: now,
         },
       },
     },
   );
 
-  await User.updateOne({ _id: partnerId }, { $set: { availabilityStatus: 'available' } });
+  // Restore partner availability SUBJECT TO their current online/availability status
+  const partnerUser = await User.findById(partnerId).select('status isOnline availabilityStatus').lean();
+  if (partnerUser) {
+    const nextAvailability = resolvePostUnassignPartnerAvailability(partnerUser);
+    if (partnerUser.availabilityStatus !== nextAvailability) {
+      await User.updateOne({ _id: partnerId }, { $set: { availabilityStatus: nextAvailability } });
+    }
+  }
+
+  // 4. Notify Customer that their delivery partner is being changed
+  if (order.customerId) {
+    await CustomerNotification.create({
+      userId: order.customerId,
+      category: 'order',
+      title: 'Delivery Partner Being Changed',
+      body: CUSTOMER_PARTNER_REASSIGNING_MESSAGE,
+      orderId: order._id,
+      orderReference: order.orderReference,
+    }).catch(() => {});
+  }
 
   await AuditLog.create({
     actorId: partnerId,
     action: 'delivery.partner_unassigned',
     resourceType: 'order',
     resourceId: String(order._id),
-    metadata: { orderReference: order.orderReference, reason: reason || 'Partner requested unassign' },
+    metadata: {
+      orderReference: order.orderReference,
+      reason: reason || 'Partner selected Unassign Me',
+      orderRemainsActive: true,
+    },
   });
 
-  // Trigger automatic reassignment to another free, available, eligible partner
-  void autoAssignOrderById(String(order._id)).catch(() => {});
+  // 2. Automatically search for another eligible, available nearby Delivery Partner (excluding this partner)
+  const reassigned = await autoAssignOrderById(String(order._id), { excludePartnerIds: [partnerId] }).catch(() => false);
+
+  // 3. If no other eligible Partner is available, alert City Admin for manual reassignment (order stays active)
+  if (!reassigned) {
+    await Order.updateOne(
+      { _id: order._id, fulfilmentStatus: 'ready_for_pickup' },
+      {
+        $set: { deliveryStatus: 'ESCALATED_TO_ADMIN' },
+        $push: {
+          statusHistory: {
+            status: 'ready_for_pickup',
+            actorType: 'system',
+            note: `CITY_ADMIN_REASSIGNMENT_ALERT: No other available Delivery Partner found nearby after Unassign Me on #${order.orderReference}. City Admin alerted for manual reassignment.`,
+            changedAt: new Date(),
+          },
+        },
+      },
+    );
+
+    await AuditLog.create({
+      actorType: 'system',
+      action: 'order.unassigned_no_partner_city_admin_alerted',
+      resourceType: 'order',
+      resourceId: String(order._id),
+      metadata: {
+        orderReference: order.orderReference,
+        releasedByPartnerId: partnerId,
+        escalatedToCityAdmin: true,
+      },
+    }).catch(() => {});
+  }
 
   sendData(res, {
     orderId: String(order._id),
     orderReference: order.orderReference,
-    fulfilmentStatus: 'ready_for_pickup',
-    message: 'Assignment released and queued for automatic reassignment to another available partner.',
+    fulfilmentStatus: reassigned ? 'delivery_partner_assigned' : 'ready_for_pickup',
+    reassigned,
+    cityAdminAlerted: !reassigned,
+    customerNotified: Boolean(order.customerId),
+    message: reassigned
+      ? 'Assignment released. Quicky automatically assigned another available delivery partner (awaiting their acceptance).'
+      : 'Assignment released. No other available partner was found nearby — City Admin has been alerted for manual reassignment.',
   });
 };
 
@@ -1993,7 +2970,7 @@ export const reportPartnerPickupFailure: RequestHandler = async (req, res) => {
   if (order.customerId) {
     await CustomerNotification.create({
       userId: order.customerId,
-      category: 'cancellation',
+      category: 'cancellation_refund',
       title: `Order #${order.orderReference} Cancelled (Unable to Deliver)`,
       body: isPrepaid
         ? 'The seller was unable to hand over the confirmed product to our delivery partner. Your refund process has been initiated.'
@@ -2124,6 +3101,13 @@ export const reviewCancellation: RequestHandler = async (req, res) => {
           const restored = await Product.updateOne(filter, update, { session });
           if (restored.modifiedCount !== 1) {
             throw new AppError(409, 'INVENTORY_RESTORE_FAILED', 'Inventory could not be restored; contact support.');
+          }
+          if (item.variantId) {
+            await Product.updateOne(
+              { _id: item.productId, variants: { $elemMatch: { _id: item.variantId, reservedStock: { $gte: item.quantity } } } },
+              { $inc: { 'variants.$.reservedStock': -item.quantity } },
+              { session },
+            );
           }
           await InventoryAdjustment.create([{
             productId: item.productId,

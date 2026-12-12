@@ -39,6 +39,7 @@ describe('Seller Onboarding & Auto-Activation Schema', () => {
 
   it('validates a complete 4-step seller onboarding payload with SHG code', () => {
     const validPayload = {
+      commissionPolicyAccepted: true,
       phone: '+919876543210',
       taxDetails: {
         hasGst: false,
@@ -79,10 +80,12 @@ describe('Seller Onboarding & Auto-Activation Schema', () => {
     expect(parsed.bankDetails.ifscCode).toBe('SBIN0000358');
     expect(parsed.taxDetails.panNumber).toBe('ABCDE1234F');
     expect(parsed.pickupAddress.city).toBe('Damoh');
+    expect(sellerOnboardingSchema.safeParse({ ...validPayload, commissionPolicyAccepted: false }).success).toBe(false);
   });
 
   it('validates a food seller with 14-digit FSSAI registration number', () => {
     const foodPayload = {
+      commissionPolicyAccepted: true,
       phone: '+919876543211',
       taxDetails: {
         hasGst: true,
@@ -137,6 +140,7 @@ describe('Seller Onboarding & Auto-Activation Schema', () => {
 
   it('rejects food sellers missing a valid 14-digit FSSAI number', () => {
     const invalidFoodPayload = {
+      commissionPolicyAccepted: true,
       phone: '+919876543211',
       taxDetails: {
         hasGst: false,
@@ -174,6 +178,7 @@ describe('Seller Onboarding & Auto-Activation Schema', () => {
 
   it('rejects account numbers outside 9-18 digits range', () => {
     const invalidAccountPayload = {
+      commissionPolicyAccepted: true,
       taxDetails: {
         hasGst: false,
         hasEnrolmentId: false,
@@ -208,6 +213,7 @@ describe('Seller Onboarding & Auto-Activation Schema', () => {
 
   it('rejects invalid PAN or invalid IFSC formats', () => {
     const invalidPayload = {
+      commissionPolicyAccepted: true,
       taxDetails: {
         hasGst: false,
         hasEnrolmentId: false,
@@ -251,6 +257,7 @@ describe('Seller Onboarding & Auto-Activation Schema', () => {
     expect(generatedEnrolmentId).toContain('U1');
 
     const exemptShgPayload = {
+      commissionPolicyAccepted: true,
       phone: '+919876543299',
       taxDetails: {
         hasGst: false,

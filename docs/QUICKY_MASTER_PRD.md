@@ -7,6 +7,7 @@
 - **Return & Refund Policy (v1.0 & v1.1)** *(Confirmed PRD Requirement)*
 - **Seller Failure at Pickup (`Unable to Deliver` & 50% Seller Penalty)** *(Confirmed PRD Requirement)*
 - **Multi-Shop Delivery Pricing, Partner Payout & Rider Pickup Route** *(Confirmed PRD Requirement)*
+- **Combined Order Product-Wise Return Selection & Eligibility** *(Confirmed PRD Requirement)*
 
 > **Governance Rule:** This Master PRD is the single source of truth. All previously confirmed Quicky rules are preserved intact unless explicitly superseded. No unconfirmed fees, penalties, timelines, or authentication methods are permitted.
 
@@ -360,4 +361,121 @@ The Delivery Partner Dashboard is the operational interface within Quicky's hype
 - **Essential Notifications:** Non-disableable alerts via App, SMS, and WhatsApp for assignments, reminders, changes, pickup/delivery/payment updates, cash settlement, emergency, and City Admin instructions.
 - **City Admin Controls:** Onboarding, activate/suspend/deactivate/restore, live availability monitoring, unaccepted/manual/emergency assignment, Hub cash remittance, failed delivery & RTO oversight. Super Admin monitors but does not run routine partner operations.
 - **Explicitly Not Yet Decided in PRD:** Exact dashboard screen designs, detailed profile fields, payout frequency/schedule, minimum withdrawal/payout amount, and final visual layout.
+
+---
+
+## 11. Product-Level Seller Rejection, Availability & Multi-Seller Order Processing *(Confirmed PRD Requirement)*
+
+Quicky manages availability confirmation, rejection, cancellation, inventory restoration, and item-level refunds at the **individual order-item level** while preserving one unchanged **Parent Order ID** and per-Seller sub-orders.
+
+### 11.1 Core Order Hierarchy & Partial Continuity
+- **Parent Order ID (`orderReference`):** Remains completely unchanged across single-Seller and multi-Seller partial rejections.
+- **Seller Sub-Orders (`subOrders[]`):** Track each participating Seller's shop readiness (`placed`, `partially_confirmed`, `confirmed`, `preparing`, `ready_for_pickup`, `picked_up`, `cancelled`).
+- **Order Items (`items[]`):** Each item holds a unique `_id`, product photo, SKU, variant attributes, unit price × quantity = line total, `itemStatus` (`pending_confirmation`, `confirmed`, `rejected`, `confirmation_timeout`, `preparing`, `ready_for_pickup`, `picked_up`, `out_for_delivery`, `delivered`, `cancelled`), `itemStatusHistory[]`, `stockRestored`, `rejection`, and `refund`.
+- **Non-Cascading Rejection Rule:** Rejecting one product cancels **only** that item. Confirmed products from the same Seller and all other Sellers continue through normal preparation and delivery. A Parent Order becomes `cancelled` **only when zero eligible items remain across the entire Parent Order**.
+
+### 11.2 Seller Order Display & Mandatory Rejection Form
+- **Complete Ordered Product Details:** Seller Orders always display each ordered product's photo (zoomable), exact name, variant attributes, SKU, quantity, unit price × quantity = line total, customer area, payment mode, and 10-minute confirmation countdown so Sellers never confuse items or quantities.
+- **Per-Item & Complete-Order Controls:** Sellers can confirm or reject each product individually (`POST /api/v1/seller/orders/:orderId/items/:itemId/confirm` and `/reject`), or reject all remaining items from their shop (`POST /api/v1/seller/orders/:orderId/reject-all`).
+- **Mandatory 9 Rejection Reasons + Explanation:** Every rejection requires selecting 1 of the 9 standard reasons (`out_of_stock`, `variant_unavailable`, `quantity_unavailable`, `damaged_unsellable`, `expired`, `listing_or_price_incorrect`, `discontinued`, `shop_unable_to_fulfil`, `other`) AND entering a non-empty explanation ("Please explain why you cannot fulfil this product."), followed by an explicit confirmation step. Once submitted, the item cannot return to the active order through the same action.
+
+### 11.3 10-Minute Confirmation Timeout & Delivery Partner Assignment Rules
+- **10-Minute Confirmation Window (`confirmationDeadlineAt`):** Background worker expires **only** items still in `pending_confirmation` (`confirmation_timeout`), never cancelling already-confirmed items. Customer receives a friendly unavailability message in English or Hindi without internal timeout jargon or seller blame.
+- **Delivery Partner Assignment Gate:** A Delivery Partner is assigned only when (1) ALL Seller confirmation windows have resolved (zero `pending_confirmation` items), (2) at least one active confirmed item remains, and (3) all remaining active Sellers are `ready_for_pickup`.
+- **Filtered Pickup Manifest (`pickupStops[]`):** Excludes rejected/timed-out items and fully cancelled Sellers so the Delivery Partner is never routed to a cancelled shop.
+
+### 11.4 Payments, Idempotent Refunds, Stock Restoration & Settlement Integrity
+- **Totals & Original Snapshots:** Original subtotal/total and per-item pricing/tax/commission snapshots remain preserved for audit. Active `subtotalPaise` and `totalPaise` recalculate from eligible items; if zero eligible items remain, payable becomes `₹0`.
+- **Prepaid Orders:** Idempotent item-level refund records (`itemRefunds[]`, keyed per item) are created for rejected/timed-out items (and an additional delivery-fee refund record if ALL items are cancelled). Repeated rejection or timeout events never issue duplicate refunds.
+- **COD / Doorstep UPI Orders:** Rejected item value is deducted from payable amount; if all items are cancelled, ₹0 is collected and no rider is assigned.
+- **Inventory & Settlements:** Variant/product stock is restored and `reservedStock` released **exactly once** per rejected/timed-out item (`stockRestored: true` inside a MongoDB transaction + `InventoryAdjustment` audit). Rejected/timed-out items are excluded from Seller payouts and platform commissions.
+
+### 11.5 Customer Order Confirmation, Transparency & Shop Owner Location Details
+- **Visible Unavailable Items:** Rejected and timed-out products remain visible (never hidden) on the Customer order detail page with **"Product unavailable"**, the selected **Reason**, the **Seller's explanation**, revised totals, and refund / updated COD status (English & Hindi toggle).
+- **Shop Owner Details & Exact Shop Location:** Every Customer order confirmation & detail page displays each participating shop's **Shop Name**, **Shop Owner / Representative Name**, **Contact Phone (`tel:`)**, **Full Shop Address / Locality / City / Pincode**, and a **Google Maps Shop Location / Directions** link so Customers can contact or manually visit the shop (e.g., for inquiries or manual returns).
+
+---
+
+## 12. Combined Order Product-Wise Return Selection & Eligibility *(Confirmed PRD Requirement)*
+
+A single Parent Order can contain multiple products from one or multiple Sellers. Quicky treats return eligibility, Return Request creation, City Admin review, Return Pickup, Seller receipt verification, and Refund execution strictly at the **individual product level** — never as a single combined Return Request for the whole Parent Order.
+
+### 12.1 Customer Order Details — Product-Wise Display
+When a Customer opens a completed/delivered Parent Order, Quicky displays:
+- **Parent Order ID**, **Order Date**, and **Delivered Timestamp**.
+- **Seller-wise product grouping** (e.g., Seller A → Product A, Product B; Seller B → Product C), displaying every product separately even when multiple products belong to the same Seller.
+- For each product: **product image**, **product name**, **selected colour/design/size/variant**, **purchased quantity**, **purchased price**, **delivery status & delivered timestamp**, **product return eligibility badge** (`Return Available` / `Return Not Available`), and any submitted **Return Request ID & live status**.
+
+### 12.2 Product-Wise Return Selection & Return ON/OFF Rules
+- A clear **Return Product** action on the completed order opens the product-selection interface listing **every** delivered product in that Parent Order (never hiding ineligible products).
+- **Return ON (`policySnapshot.returnAllowed === true`):**
+  - Displays badge **Return Available** and action **Select Product to Return**.
+  - Customer can submit either an ordinary return (e.g., change of mind, size/fit — Customer-fault charges apply) or a product problem complaint.
+- **Return OFF (`policySnapshot.returnAllowed === false`):**
+  - Displays badge **Return Not Available** and disables ordinary return selection, explaining that ordinary returns are not available for this product.
+  - Keeps **Report a Problem** available for eligible complaints: **wrong product**, **damaged product**, **defective product**, **expired product**, **missing quantity**, or **product materially different from its description** (and outer box mutilated).
+  - Complaints follow the City Admin investigation and decision workflow; a complaint does not automatically guarantee a refund.
+- **Mixed Eligibility Within One Parent Order:** Products with Return ON and Return OFF coexist cleanly in the same Parent Order and are acted upon independently (e.g., returning Product A leaves Product C independently returnable and Product B eligible for Report a Problem).
+
+### 12.3 Independent Return Request Schema, Full Quantity Rule & 48-Hour Window
+- **Separate Return Request Per Product:** Each distinct product selected for return generates its own unique **Return Request ID** (e.g., `RR-<ORDER>-01`, `RR-<ORDER>-02`) while retaining the original **Parent Order ID** (`orderReference`) and **Seller sub-order ID** (`subOrderId`).
+- **Required Snapshots Per Return Request:** Unique `returnRequestId`, Parent Order ID, `subOrderId`, `orderItemId`, `productId`, `variantId`, `sellerId`, `sellerName`, `productName`, `imageUrl`, `variantAttributes`, full purchased `quantity`, `unitPricePaise`, `eligibleAmountPaise`, immutable `returnAllowedSnapshot`, reason, customer description & evidence, `requestedAt`, City Admin decision & `auditHistory[]`, separate `reverseDeliveryPartner`, Seller receipt status, and independent `refund` record.
+- **Full Quantity Rule (Per Product):** Customer must return the **full purchased quantity** of the selected product together (partial quantity return is blocked both on frontend and backend).
+- **48-Hour Window & Duplicate Guard (Backend Enforced):** Validated strictly from the actual `delivered` timestamp. Duplicate active Return Requests for the same purchased order item are blocked on the backend (`409 RETURN_ALREADY_EXISTS`); completed or rejected requests remain visible in history.
+
+### 12.4 Independent Multi-Role Processing & Role Isolation
+- **Non-Interference:** Approving, rejecting, picking up, or refunding one Return Request (`RR-001`) must never automatically alter the status of another Return Request (`RR-002`) from the same Parent Order.
+- **City Admin Dashboard:** Lists all Return Requests individually (searchable/filterable by Parent Order ID, Return Request ID, Seller, or Product) with Return ON/OFF snapshot, evidence, and independent Approve/Reject, Separate Return Pickup assignment, and Final Refund Verification actions.
+- **Seller Dashboard:** Strictly isolated to the Seller's own products and their associated Return Requests (never exposing or permitting modification of another Seller's return requests). Seller confirms physical receipt by pressing **Received** per Return Request (no handover photo required).
+- **Delivery Partner Cockpit:** Every distinct approved product Return Request creates its own **separate Return Pickup** task (even when two returned products belong to the same Seller), displaying Return Request ID, Parent Order ID, Seller destination, product identity, variant, full purchased quantity, verification checklist, and original Seller dispatch photos (no extra pickup photo required). Partner duty remains active until Seller presses **Received** (or City Admin resolves refusal).
+- **Super Admin Refund Execution:** Calculates and executes refunds **independently per Return Request** strictly on that product's paid amount (`eligibleAmountPaise`) using confirmed Seller-fault vs. Customer-fault rules (never refunding an entire Parent Order when only one product is returned). Target: **T+2 days** after City Admin final verification and approval.
+
+### 12.5 Customer Return History & Localization
+- Customers open the original Parent Order to inspect every purchased product, its eligibility, all submitted Return Request IDs, independent **10-step Return Status Flows**, City Admin decisions, Return Pickup progress, Seller Received status, and per-product refund amounts/references.
+- Clear English / Hindi labels supported (`Return Product`, `Return Available`, `Return Not Available`, `Select Product to Return`, `Report a Problem`, `Already Requested`, `Return Request Submitted`).
+
+### 12.6 Direct Physical Shop Return & Product-wise Commission Disclosure *(Confirmed PRD Statement)*
+
+#### 1. Direct Physical Shop Return Policy
+When a Customer visits the Seller's physical shop to return a product purchased through Quicky:
+1. The Customer presents the product and Quicky order bill/details to the Seller.
+2. The Seller physically verifies the product, selected variant, full purchased quantity, and condition.
+3. The Seller handles the return directly with the Customer.
+4. If the Seller accepts the return, the Seller must refund the **full actual amount paid by the Customer for that product through Quicky**.
+5. The refund **must include the Quicky commission charged on that product**. The Seller must not calculate the refund using only the net amount received after commission deduction.
+
+| Particular | Amount |
+|---|---:|
+| Product amount before Quicky commission | ₹100 |
+| Quicky commission charged | ₹12 |
+| Actual amount paid by Customer | ₹112 |
+| **Amount Seller must refund** | **₹112** |
+
+**Zero Quicky Platform Involvement:** Direct Physical Shop Return is handled entirely between the Customer and Seller outside the Quicky platform. There is no Quicky app entry, return request, status update, recordkeeping, City Admin intervention, Delivery Partner pickup, or Quicky refund execution.
+
+#### 2. Customer Bill — Product-wise Commission Disclosure
+Every Customer bill (`ORDER_RECEIPT` HTML & PDF) clearly shows, for every product:
+- Product name and selected variant
+- Quantity
+- Product amount before Quicky commission
+- Quicky commission charged on that product (with rate %)
+- Final amount paid by the Customer for that product
+
+Commission is displayed separately for transparency; it is already included in the final amount payable by the Customer and is **never** collected a second time.
+
+#### 3. Seller Bill — Product-wise Commission Disclosure
+Every Seller bill (`SELLER_TAX_INVOICE` / `SELLER_BILL_OF_SUPPLY` HTML & PDF and printable Seller Retail Slip) clearly shows, for every product:
+- Product name and selected variant
+- Quantity
+- Product amount before commission
+- Applicable Quicky commission rate
+- Exact Quicky commission amount charged
+- Net amount payable to the Seller for that product (plus Customer Paid amount for Direct Physical Shop Return clarity)
+
+#### 4. Commission Calculation & Separation of Responsibilities
+- Commission is calculated product-wise using the applicable category commission rate and the product's discounted selling price according to Quicky's commission policy, and displayed against the corresponding product on both bills.
+- Quicky displays commission transparently on Customer and Seller bills and calculates/deducts commission per policy.
+- For a Direct Physical Shop Return, the Seller independently refunds the Customer the full actual amount originally paid for that product. Quicky does **not** reimburse the Seller's commission or execute any part of this direct refund.
+
+
 

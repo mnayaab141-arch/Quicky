@@ -43,11 +43,21 @@ export function displayQuickyError(error: unknown): string {
   return error instanceof Error ? error.message : 'Something went wrong. Please try again.';
 }
 
-export function workspacePathForRole(role: User['role']): string {
+export function hasActiveDeliveryPortalAccess(user: User | null | undefined): boolean {
+  if (!user || user.role !== 'delivery_partner') return false;
+  if (user.deliveryPartnerSuspended || user.status === 'disabled') return false;
+  if (user.adminStatusLock?.state === 'suspended' || user.adminStatusLock?.state === 'deactivated') return false;
+  return true;
+}
+
+export function workspacePathForRole(role: User['role'], user?: User | null): string {
   if (role === 'super_admin') return '/super-admin';
   if (role === 'city_admin') return '/city-admin';
   if (role === 'admin' || role === 'staff') return '/admin';
-  if (role === 'delivery_partner') return '/delivery-partner';
+  if (role === 'delivery_partner') {
+    if (user && !hasActiveDeliveryPortalAccess(user)) return '/account';
+    return '/delivery-partner';
+  }
   if (role === 'seller') return '/seller';
   return '/account';
 }

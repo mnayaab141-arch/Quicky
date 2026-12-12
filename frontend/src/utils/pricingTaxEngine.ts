@@ -20,17 +20,41 @@ export const PERMITTED_CATEGORIES = [
 ] as const;
 
 export const CATEGORY_COMMISSION_RATES: Record<string, number> = {
-  packaged_fmcg_snacks: 8, // 8%
-  'food-items': 8,
+  packaged_fmcg_snacks: 7,
+  'food-items': 7,
+  'daily-grocery-staples': 5,
+  'grocery-daily-essentials': 5,
   personal_care_cosmetics: 10, // 10%
   'personal-care': 10,
-  electronics_mobile_accessories: 12, // 12%
-  fashion_apparel: 15, // 15%
-  'womens-apparel-accessories': 15,
-  'mens-apparel-accessories': 15,
-  home_kitchen_stationery: 12, // 12%
-  'home-and-living': 12,
-  'kids-toys-accessories': 12,
+  electronics_mobile_accessories: 5,
+  fashion_apparel: 12,
+  'womens-apparel-accessories': 12,
+  'mens-apparel-accessories': 12,
+  'home_kitchen_stationery': 10,
+  'home-and-living': 10,
+  'kids-toys-accessories': 10,
+  'sarees-clothing': 12,
+  'dupattas-scarves': 12,
+  'mens-clothing': 12,
+  'jewellery-accessories': 12,
+  'bags-accessories': 12,
+  'handicrafts-gifts': 12,
+  'home-decor-handicrafts': 12,
+  'handmade-soaps': 10,
+  'skin-hair-care': 10,
+  'oils-fragrance': 10,
+  'personal-hygiene': 10,
+  'chips-namkeen-snacks': 7,
+  'chocolates-biscuits-sweets': 7,
+  'papad-snacks': 7,
+  'pickles-preserves': 7,
+  'grains-pulses-spices': 7,
+  'beverages-tea-coffee': 7,
+  'honey-dairy-products': 7,
+  'wooden-traditional-toys': 10,
+  'dolls-soft-toys': 10,
+  'baby-toys-accessories': 10,
+  'kids-accessories': 10,
 };
 
 export const PROHIBITED_SCOPE_KEYWORDS = [
@@ -71,6 +95,7 @@ export interface ProductFinancialsInput {
   sellerBasePrice: number; // in Rupees
   printedUnitMrp: number; // in Rupees
   category: string;
+  categoryCommissionRate?: number;
   productGstRate: number; // 0, 5, 12, 18, 28
   sellerTaxProfile: SellerTaxProfile;
   minOrderQuantity?: number;
@@ -279,10 +304,10 @@ export function calculateProductFinancials(input: ProductFinancialsInput): Produ
 
   // 4. Commission Rate by Category
   const normalizedCat = (input.category || '').trim().toLowerCase();
-  const categoryCommissionRate =
+  const categoryCommissionRate = input.categoryCommissionRate ??
     CATEGORY_COMMISSION_RATES[normalizedCat] ??
     Object.entries(CATEGORY_COMMISSION_RATES).find(([key]) => normalizedCat.includes(key))?.[1] ??
-    10;
+    (() => { throw new Error(`No commission rate is configured for category "${input.category}".`); })();
 
   // 5. Product GST & Taxable Value Breakdown
   let taxableValue = packSellingPrice;
@@ -313,7 +338,7 @@ export function calculateProductFinancials(input: ProductFinancialsInput): Produ
   }
 
   // 6. Deductions from Seller Pack Payout
-  const commissionAmount = round2(taxableValue * (categoryCommissionRate / 100));
+  const commissionAmount = round2(packSellingPrice * (categoryCommissionRate / 100));
   const gstOnCommission = round2(commissionAmount * 0.18);
   let commissionCgst = 0;
   let commissionSgst = 0;

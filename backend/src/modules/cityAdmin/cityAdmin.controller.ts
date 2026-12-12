@@ -1,4 +1,4 @@
-import { randomInt } from 'node:crypto';
+import { createHash, randomInt } from 'node:crypto';
 import { CashRemittance } from '../orders/cashRemittance.model.js';
 import type { RequestHandler } from 'express';
 import mongoose from 'mongoose';
@@ -8,7 +8,7 @@ import { authenticatedUserId } from '../../utils/authenticatedUser.js';
 import { sendData, sendPage } from '../../utils/apiResponse.js';
 import { AuditLog } from '../audit/auditLog.model.js';
 import { DELIVERY_STATUS_ENUM, FULFILMENT_STATUS_ENUM, Order } from '../orders/order.model.js';
-import { resolveOrderSellerPickup } from '../orders/order.controller.js';
+import { resolveOrderSellerPickup, resolveOrderSellerPickupsBatch } from '../orders/order.controller.js';
 import { Settings } from '../settings/settings.model.js';
 import { SellerApplication } from '../seller/sellerApplication.model.js';
 import { Seller } from '../../models/Seller.js';
@@ -18,10 +18,12 @@ import { getCategorySelection } from '../catalog/categoryMaster.js';
 import { CityAdminProductFlag } from './cityAdminProductFlag.model.js';
 import { ServiceZoneChangeRequest } from './serviceZoneChangeRequest.model.js';
 import { DeliveryPartnerApplication } from './deliveryPartnerApplication.model.js';
+import { DeliveryPartner } from '../../models/DeliveryPartner.js';
 import { SupportTicket } from '../support/supportTicket.model.js';
 import { PayoutRecord } from '../superAdmin/payoutRecord.model.js';
+import { computeCityAdminRemuneration } from '../superAdmin/settlementPayout.controller.js';
 import { DailyClosingReport } from './dailyClosingReport.model.js';
-import { buildDistrictOrderScope } from './cityAdminActivity.controller.js';
+import { buildDistrictOrderScope, invalidateDistrictSellerCache } from './cityAdminActivity.controller.js';
 
 const orderQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -59,7 +61,7 @@ const cityAdminProductsQuerySchema = z.object({
   q: z.string().trim().max(100).optional(),
   categoryId: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).optional(),
   subcategoryId: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).optional(),
-  approvalStatus: z.enum(['pending', 'approved', 'rejected']).optional(),
+  approvalStatus: z.enum(['pending', 'correction_required', 'approved', 'rejected']).optional(),
   sellerId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
   stockStatus: z.enum(['all', 'low_stock', 'out_of_stock']).default('all'),
   listingStatus: z.enum(['all', 'active', 'inactive', 'archived']).default('all'),
@@ -98,127 +100,247 @@ export const getCityAdminDashboard: RequestHandler = async (req, res) => {
   const tomorrow = new Date(today.getTime() + 24 * 60 * 60 * 1000);
   const chartStart = new Date(today);
   chartStart.setUTCDate(chartStart.getUTCDate() - 6);
+
   const [
-    todayOrders,
-    totalOrders,
-    awaitingAssignment,
+    orderFacetResult,
     sellerApplicationsToReview,
     pendingProductApprovals,
-    outForDelivery,
-    deliveredToday,
-    ordersNeedingAction,
-    paymentsToReview,
-    ordersByStatus,
-    dailyOrders,
-    recentOrders,
-    assignmentExceptions,
-    citySellersResult,
     activePartnersCount,
     partnerApplicationsCount,
     openSupportTicketsCount,
-    waitingForAllSellersCount,
   ] = await Promise.all([
-    Order.countDocuments({ $and: [scope, { createdAt: { $gte: today, $lt: tomorrow } }] }),
-    Order.countDocuments(scope),
-    Order.countDocuments({
-      $and: [
-        scope,
-        {
-          fulfilmentMethod: 'delivery',
-          fulfilmentStatus: { $in: ['ready_for_pickup', 'delivery_failed'] },
-          'deliveryPartner.name': { $exists: false },
+    Order.aggregate([
+      { $match: scope },
+      {
+        $facet: {
+          ordersByStatus: [
+            { $group: { _id: '$fulfilmentStatus', count: { $sum: 1 } } },
+            { $sort: { _id: 1 } },
+          ],
+          dailyOrders: [
+            { $match: { createdAt: { $gte: chartStart, $lt: tomorrow } } },
+            {
+              $group: {
+                _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: cityTimeZone } },
+                count: { $sum: 1 },
+              },
+            },
+            { $sort: { _id: 1 } },
+          ],
+          todayOrders: [
+            { $match: { createdAt: { $gte: today, $lt: tomorrow } } },
+            { $count: 'total' },
+          ],
+          totalOrders: [{ $count: 'total' }],
+          awaitingAssignment: [
+            {
+              $match: {
+                fulfilmentMethod: 'delivery',
+                fulfilmentStatus: { $in: ['ready_for_pickup', 'delivery_failed'] },
+                'deliveryPartner.name': { $exists: false },
+              },
+            },
+            { $count: 'total' },
+          ],
+          outForDelivery: [
+            {
+              $match: {
+                fulfilmentStatus: { $in: ['out_for_pickup', 'picked_up', 'out_for_delivery', 'return_picked_up'] },
+              },
+            },
+            { $count: 'total' },
+          ],
+          deliveredToday: [
+            { $match: { fulfilmentStatus: { $in: ['delivered', 'completed'] } } },
+            { $project: { currentStatus: { $arrayElemAt: ['$statusHistory', -1] }, updatedAt: 1 } },
+            {
+              $match: {
+                $or: [
+                  { 'currentStatus.changedAt': { $gte: today, $lt: tomorrow } },
+                  { updatedAt: { $gte: today, $lt: tomorrow } },
+                ],
+              },
+            },
+            { $count: 'total' },
+          ],
+          ordersNeedingAction: [
+            {
+              $match: {
+                fulfilmentStatus: {
+                  $in: [
+                    'placed',
+                    'order_confirmed',
+                    'accepted',
+                    'preparing',
+                    'ready_for_pickup',
+                    'return_requested',
+                    'return_accepted',
+                    'return_delivered_to_seller',
+                  ],
+                },
+              },
+            },
+            { $count: 'total' },
+          ],
+          paymentsToReview: [
+            { $match: { paymentStatus: 'pending_verification' } },
+            { $count: 'total' },
+          ],
+          waitingForAllSellers: [
+            {
+              $match: {
+                fulfilmentStatus: { $in: ['placed', 'order_confirmed', 'accepted', 'preparing'] },
+                'subOrders.1': { $exists: true },
+                'subOrders.prepStatus': 'ready_for_pickup',
+              },
+            },
+            { $count: 'total' },
+          ],
+          assignmentExceptions: [
+            {
+              $match: {
+                fulfilmentMethod: 'delivery',
+                fulfilmentStatus: { $in: ['ready_for_pickup', 'delivery_failed'] },
+                'deliveryPartner.name': { $exists: false },
+              },
+            },
+            { $sort: { createdAt: -1 } },
+            { $limit: 10 },
+            {
+              $project: {
+                orderReference: 1,
+                'address.locality': 1,
+                fulfilmentStatus: 1,
+                'subOrders.sellerId': 1,
+                'subOrders.sellerName': 1,
+                'subOrders.prepStatus': 1,
+                createdAt: 1,
+              },
+            },
+          ],
+          recentOrders: [
+            { $sort: { createdAt: -1 } },
+            { $limit: 12 },
+            {
+              $project: {
+                orderReference: 1,
+                customerName: 1,
+                customerPhoneE164: 1,
+                'items._id': 1,
+                'items.productId': 1,
+                'items.sellerId': 1,
+                'items.productName': 1,
+                'items.quantity': 1,
+                'items.unitPricePaise': 1,
+                'items.lineTotalPaise': 1,
+                'items.itemStatus': 1,
+                subtotalPaise: 1,
+                deliveryFeePaise: 1,
+                totalPaise: 1,
+                paymentMethod: 1,
+                paymentStatus: 1,
+                fulfilmentMethod: 1,
+                fulfilmentStatus: 1,
+                deliveryPartner: 1,
+                address: 1,
+                sellerPickup: 1,
+                subOrders: 1,
+                'returnRequest._id': 1,
+                'returnRequest.returnRequestId': 1,
+                'returnRequest.productName': 1,
+                'returnRequest.status': 1,
+                'returnRequest.sellerReceiptConfirmed': 1,
+                'returnRequests._id': 1,
+                'returnRequests.returnRequestId': 1,
+                'returnRequests.productName': 1,
+                'returnRequests.status': 1,
+                'returnRequests.sellerReceiptConfirmed': 1,
+                deliveryStatus: 1,
+                doorstepPayment: 1,
+                createdAt: 1,
+              },
+            },
+          ],
+          returnLifecycleOrders: [
+            {
+              $match: {
+                $or: [
+                  {
+                    fulfilmentStatus: {
+                      $in: [
+                        'return_requested',
+                        'return_accepted',
+                        'return_partner_assigned',
+                        'return_picked_up',
+                        'return_delivered_to_seller',
+                        'return_seller_refused',
+                        'ready_for_refund',
+                      ],
+                    },
+                  },
+                  {
+                    returnRequests: {
+                      $elemMatch: {
+                        status: {
+                          $in: [
+                            'requested',
+                            'accepted',
+                            'partner_assigned',
+                            'picked_up',
+                            'delivered_to_seller',
+                            'seller_refused',
+                            'ready_for_refund',
+                          ],
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+            {
+              $project: {
+                fulfilmentStatus: 1,
+                rtoSellerReceiptConfirmed: 1,
+                'returnRequest.status': 1,
+                'returnRequest.sellerReceiptConfirmed': 1,
+                'returnRequests.status': 1,
+                'returnRequests.sellerReceiptConfirmed': 1,
+                'statusHistory.status': 1,
+                'statusHistory.note': 1,
+              },
+            },
+          ],
         },
-      ],
-    }),
+      },
+    ]),
     SellerApplication.countDocuments({ city: cityFilter(city), status: 'pending' }),
     Product.countDocuments({
       ...(sellerIds.length > 0 ? { sellerId: { $in: sellerIds } } : {}),
       isArchived: false,
+      status: { $ne: 'draft' },
       approvalStatus: 'pending',
     }),
-    Order.countDocuments({ $and: [scope, { fulfilmentStatus: { $in: ['out_for_pickup', 'picked_up', 'out_for_delivery', 'return_picked_up'] } }] }),
-    Order.aggregate([
-      { $match: { $and: [scope, { fulfilmentStatus: { $in: ['delivered', 'completed'] } }] } },
-      { $project: { currentStatus: { $arrayElemAt: ['$statusHistory', -1] }, updatedAt: 1 } },
-      {
-        $match: {
-          $or: [
-            { 'currentStatus.changedAt': { $gte: today, $lt: tomorrow } },
-            { updatedAt: { $gte: today, $lt: tomorrow } },
-          ],
-        },
-      },
-      { $count: 'total' },
-    ]),
-    Order.countDocuments({
-      $and: [
-        scope,
-        {
-          fulfilmentStatus: {
-            $in: [
-              'placed',
-              'order_confirmed',
-              'accepted',
-              'preparing',
-              'ready_for_pickup',
-              'return_requested',
-              'return_accepted',
-              'return_delivered_to_seller',
-            ],
-          },
-        },
-      ],
-    }),
-    Order.countDocuments({ $and: [scope, { paymentStatus: 'pending_verification' }] }),
-    Order.aggregate([
-      { $match: scope },
-      { $group: { _id: '$fulfilmentStatus', count: { $sum: 1 } } },
-      { $sort: { _id: 1 } },
-    ]),
-    Order.aggregate([
-      { $match: { $and: [scope, { createdAt: { $gte: chartStart, $lt: tomorrow } }] } },
-      {
-        $group: {
-          _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: cityTimeZone } },
-          count: { $sum: 1 },
-        },
-      },
-      { $sort: { _id: 1 } },
-    ]),
-    Order.find(scope)
-      .sort({ createdAt: -1 })
-      .limit(12)
-      .select('orderReference customerName customerPhoneE164 items subtotalPaise deliveryFeePaise totalPaise paymentMethod paymentStatus fulfilmentMethod fulfilmentStatus deliveryPartner address sellerPickup subOrders pickupStops preDispatchInspection returnRequest statusHistory deliveryStatus deliveryExceptions adminResolution doorstepPayment createdAt')
-      .lean(),
-    Order.find({
-      $and: [
-        scope,
-        {
-          fulfilmentMethod: 'delivery',
-          fulfilmentStatus: { $in: ['ready_for_pickup', 'delivery_failed'] },
-          'deliveryPartner.name': { $exists: false },
-        },
-      ],
-    })
-      .sort({ createdAt: -1 })
-      .limit(10)
-      .select('orderReference address.locality fulfilmentStatus subOrders createdAt')
-      .lean(),
-    findCitySellers(city),
     User.countDocuments({ role: 'delivery_partner', assignedCity: cityFilter(city), status: 'active' }),
     DeliveryPartnerApplication.countDocuments({ city: cityFilter(city), status: 'pending' }),
     SupportTicket.countDocuments({ city: cityFilter(city), status: { $in: ['open', 'under_review'] } }),
-    Order.countDocuments({
-      $and: [
-        scope,
-        {
-          fulfilmentStatus: { $in: ['placed', 'order_confirmed', 'accepted', 'preparing'] },
-          'subOrders.1': { $exists: true },
-          'subOrders.prepStatus': 'ready_for_pickup',
-        },
-      ],
-    }),
   ]);
+
+  const facet = orderFacetResult[0] ?? {};
+  const todayOrders: number = facet.todayOrders?.[0]?.total ?? 0;
+  const totalOrders: number = facet.totalOrders?.[0]?.total ?? 0;
+  const awaitingAssignment: number = facet.awaitingAssignment?.[0]?.total ?? 0;
+  const outForDelivery: number = facet.outForDelivery?.[0]?.total ?? 0;
+  const deliveredTodayCount: number = facet.deliveredToday?.[0]?.total ?? 0;
+  const ordersNeedingAction: number = facet.ordersNeedingAction?.[0]?.total ?? 0;
+  const paymentsToReview: number = facet.paymentsToReview?.[0]?.total ?? 0;
+  const waitingForAllSellersCount: number = facet.waitingForAllSellers?.[0]?.total ?? 0;
+  const ordersByStatus: Array<{ _id: string; count: number }> = facet.ordersByStatus ?? [];
+  const dailyOrders: Array<{ _id: string; count: number }> = facet.dailyOrders ?? [];
+  const recentOrders: any[] = facet.recentOrders ?? [];
+  const assignmentExceptions: any[] = facet.assignmentExceptions ?? [];
+  const returnLifecycleOrders: any[] = facet.returnLifecycleOrders ?? [];
+
   const dailyCounts = new Map(dailyOrders.map(({ _id, count }) => [_id, count]));
   const ordersOverTime = Array.from({ length: 7 }, (_, index) => {
     const date = new Date(chartStart);
@@ -239,26 +361,72 @@ export const getCityAdminDashboard: RequestHandler = async (req, res) => {
   const statusCountMap = new Map(ordersByStatus.map(({ _id, count }) => [String(_id), Number(count) || 0]));
   const sumStatuses = (...keys: string[]) => keys.reduce((acc, k) => acc + (statusCountMap.get(k) || 0), 0);
 
-  const citySellers = (citySellersResult as any[]) || [];
-  const sellerNames = new Map<string, string>(sellerShopNames);
-  for (const seller of citySellers) {
-    const sid = String(seller._id);
-    if (!sellerNames.has(sid)) sellerNames.set(sid, seller.name || seller.phoneE164 || 'Seller');
+  // Compute product-wise return & refund approval counts accurately across combined & legacy orders
+  let pendingReturnRequestsCount = 0;
+  let pendingRefundApprovalsCount = 0;
+  for (const ord of returnLifecycleOrders) {
+    const returnsList: any[] =
+      Array.isArray(ord.returnRequests) && ord.returnRequests.length > 0
+        ? ord.returnRequests
+        : ord.returnRequest?.status
+          ? [ord.returnRequest]
+          : [];
+    const singleOrLegacy = returnsList.length <= 1;
+    const historyHasSellerReceipt = (ord.statusHistory ?? []).some(
+      (h: any) =>
+        h.status === 'return_delivered_to_seller' &&
+        typeof h.note === 'string' &&
+        /confirmed physical receipt|pressed received|seller received/i.test(h.note),
+    );
+    if (returnsList.length > 0) {
+      for (const rr of returnsList) {
+        const receiptConfirmed = Boolean(
+          rr.sellerReceiptConfirmed ||
+            (singleOrLegacy &&
+              (ord.rtoSellerReceiptConfirmed || ord.returnRequest?.sellerReceiptConfirmed || historyHasSellerReceipt)),
+        );
+        if (['requested', 'accepted', 'partner_assigned', 'picked_up'].includes(rr.status)) {
+          pendingReturnRequestsCount += 1;
+        } else if (rr.status === 'delivered_to_seller') {
+          if (receiptConfirmed) {
+            pendingRefundApprovalsCount += 1;
+          } else {
+            pendingReturnRequestsCount += 1;
+          }
+        } else if (rr.status === 'seller_refused') {
+          pendingRefundApprovalsCount += 1;
+        }
+      }
+    } else if (ord.fulfilmentStatus === 'return_delivered_to_seller') {
+      if (ord.rtoSellerReceiptConfirmed || historyHasSellerReceipt) {
+        pendingRefundApprovalsCount += 1;
+      } else {
+        pendingReturnRequestsCount += 1;
+      }
+    } else if (ord.fulfilmentStatus === 'return_seller_refused') {
+      pendingRefundApprovalsCount += 1;
+    } else if (
+      ['return_requested', 'return_accepted', 'return_partner_assigned', 'return_picked_up'].includes(
+        ord.fulfilmentStatus,
+      )
+    ) {
+      pendingReturnRequestsCount += 1;
+    }
   }
 
-  const enrichedRecentOrders = await Promise.all(
-    recentOrders.map(async (order) => {
-      const sellerPickup = await resolveOrderSellerPickup(order);
-      return {
-        ...order,
-        sellerPickup,
-        items: (order.items || []).map((item) => ({
-          ...item,
-          sellerName: item.sellerId ? sellerNames.get(item.sellerId.toString()) || sellerPickup.sellerName || 'Seller' : undefined,
-        })),
-      };
-    })
-  );
+  const sellerNames = new Map<string, string>(sellerShopNames);
+  const resolvedPickups = await resolveOrderSellerPickupsBatch(recentOrders);
+  const enrichedRecentOrders = recentOrders.map((order, index) => {
+    const sellerPickup = resolvedPickups[index]!;
+    return {
+      ...order,
+      sellerPickup,
+      items: (order.items || []).map((item: any) => ({
+        ...item,
+        sellerName: item.sellerId ? sellerNames.get(item.sellerId.toString()) || sellerPickup.sellerName || 'Seller' : undefined,
+      })),
+    };
+  });
 
   sendData(res, {
     city,
@@ -267,7 +435,7 @@ export const getCityAdminDashboard: RequestHandler = async (req, res) => {
       todayOrders,
       totalOrders,
       awaitingAssignment,
-      totalSellers: citySellers.length,
+      totalSellers: sellerIds.length,
       sellerApplicationsToReview,
       pendingProductApprovals,
       pendingSellerConfirmation: sumStatuses('placed', 'order_confirmed'),
@@ -276,12 +444,12 @@ export const getCityAdminDashboard: RequestHandler = async (req, res) => {
       allSellersReady: sumStatuses('ready_for_pickup'),
       partnerAssigned: sumStatuses('delivery_partner_assigned'),
       outForDelivery,
-      deliveredToday: deliveredToday[0]?.total ?? 0,
+      deliveredToday: deliveredTodayCount,
       deliveredTotal: sumStatuses('delivered', 'completed'),
       cancelledOrders: sumStatuses('cancelled'),
       failedOrders: sumStatuses('delivery_failed'),
-      pendingReturnRequests: sumStatuses('return_requested', 'return_accepted', 'return_partner_assigned', 'return_picked_up', 'return_delivered_to_seller'),
-      pendingRefundApprovals: sumStatuses('ready_for_refund'),
+      pendingReturnRequests: pendingReturnRequestsCount,
+      pendingRefundApprovals: pendingRefundApprovalsCount,
       ordersNeedingAction,
       paymentsToReview,
       activeDeliveryPartners: activePartnersCount,
@@ -368,25 +536,35 @@ export const getCityAdminServiceZones: RequestHandler = async (req, res) => {
 export const getCityAdminProfile: RequestHandler = async (req, res) => {
   const city = cityScope(req);
   const user = await User.findById(req.user?.id)
-    .select('name phoneE164 email assignedCity status bankAccount aadhaarNumber residentialAddress compensationRate payerText createdAt')
+    .select('name phoneE164 email assignedCity status bankAccount aadhaarNumber residentialAddress compensationRate payerText remuneration createdAt')
     .lean();
   if (!user) throw new AppError(404, 'NOT_FOUND', 'City Admin profile not found.');
 
-  const cityRegex = cityFilter(city);
+  const { scopeFilter } = await buildDistrictOrderScope(city);
   const completedOrders = await Order.find({
-    fulfilmentStatus: { $in: ['delivered', 'completed'] },
-    paymentStatus: 'confirmed',
-    'address.city': cityRegex,
-  }).lean();
+    $and: [
+      scopeFilter,
+      {
+        fulfilmentStatus: { $in: ['delivered', 'completed'] },
+        paymentStatus: 'confirmed',
+      },
+    ],
+  }).select('subtotalPaise').lean();
 
   const grossSalesPaise = completedOrders.reduce((sum, o) => sum + (o.subtotalPaise || 0), 0);
-  const totalCommissionEarnedPaise = Math.round(grossSalesPaise * 0.05);
+  const rem = computeCityAdminRemuneration({
+    joiningDate: user.createdAt,
+    eligibleDays: user.remuneration?.eligibleDays,
+    ratingStars: user.remuneration?.ratingStars,
+    ratingLocked: user.remuneration?.ratingLocked,
+  });
+  const totalCommissionEarnedPaise = rem.totalRemunerationPaise;
 
   const pastPayouts = await PayoutRecord.find({
     beneficiaryId: user._id,
     beneficiaryType: 'city_admin',
     status: { $in: ['disbursed', 'settled'] },
-  }).lean();
+  }).sort({ disbursedAt: -1, createdAt: -1 }).lean();
 
   const totalDisbursedPaise = pastPayouts.reduce((sum, p) => sum + (p.netPaidPaise || 0), 0);
   const currentPayableBalancePaise = Math.max(0, totalCommissionEarnedPaise - totalDisbursedPaise);
@@ -414,7 +592,7 @@ export const getCityAdminProfile: RequestHandler = async (req, res) => {
     },
     compensation: {
       payer: user.payerText || 'Super Admin / Quicky Platform',
-      rateText: user.compensationRate || '5% commission on all completed city orders',
+      rateText: user.compensationRate || `₹${rem.dailyRatePaise / 100}/day (${rem.eligibleDays}d) + ${rem.incentivePercent}% incentive`,
       grossSalesPaise,
       totalCommissionEarnedPaise,
       totalDisbursedPaise,
@@ -435,35 +613,36 @@ export const getCityAdminProfile: RequestHandler = async (req, res) => {
 };
 
 async function findCitySellers(city: string) {
-  const cityRegex = cityFilter(city);
+  const cityContainsRegex = new RegExp(escapeRegExp(city.trim()), 'i');
   const isDefaultCity = /^damoh$/i.test(city.trim());
   const [allApplications, sellersInCity] = await Promise.all([
     SellerApplication.find(
       isDefaultCity
         ? {
             $or: [
-              { city: cityRegex },
+              { city: cityContainsRegex },
+              { registeredAddress: cityContainsRegex },
               { city: { $in: [null, undefined, ''] } },
               { city: { $exists: false } },
             ],
           }
-        : { city: cityRegex }
+        : { $or: [{ city: cityContainsRegex }, { registeredAddress: cityContainsRegex }] }
     )
       .select('sellerId phoneE164 shgName representative registeredAddress latitude longitude')
       .sort({ createdAt: -1 })
       .lean(),
     Seller.find({
       $or: [
-        { 'pickupAddress.city': cityRegex },
-        { 'supplierDetails.district': cityRegex },
+        { 'pickupAddress.city': cityContainsRegex },
+        { 'supplierDetails.district': cityContainsRegex },
         ...(isDefaultCity
           ? [
+              { 'pickupAddress.pincode': /^4706\d\d$/ },
               { 'pickupAddress.city': { $in: [null, undefined, ''] } },
               { 'pickupAddress.city': { $exists: false } },
             ]
           : []),
       ],
-      status: 'ACTIVE',
     }).select('userId supplierDetails pickupAddress status').lean(),
   ]);
 
@@ -475,7 +654,7 @@ async function findCitySellers(city: string) {
   const sellers = await User.find({
     role: 'seller',
     $or: [
-      { assignedCity: cityRegex },
+      { assignedCity: cityContainsRegex },
       ...(isDefaultCity
         ? [
             { assignedCity: { $in: [null, undefined, ''] } },
@@ -698,6 +877,7 @@ export const createCityAdminSeller: RequestHandler = async (req, res) => {
     await session.endSession();
   }
 
+  invalidateDistrictSellerCache(city);
   sendData(res, { message: 'Seller added successfully.', seller: createdUser }, 201);
 };
 
@@ -723,7 +903,7 @@ export const listCityAdminSellers: RequestHandler = async (req, res) => {
   const sellerIds = sellers.map((seller) => seller._id);
   const [productStats, orderStats] = await Promise.all([
     Product.aggregate([
-      { $match: { sellerId: { $in: sellerIds }, isArchived: false } },
+      { $match: { sellerId: { $in: sellerIds }, isArchived: false, status: { $ne: 'draft' } } },
       { $group: { _id: '$sellerId', productCount: { $sum: 1 }, categories: { $addToSet: '$categoryName' } } },
     ]),
     Order.aggregate([
@@ -769,12 +949,27 @@ export const listCityAdminProducts: RequestHandler = async (req, res) => {
 
   const filter: Record<string, unknown> = {
     sellerId: { $in: sellerIds },
+    status: { $ne: 'draft' },
     ...(query.categoryId ? { categoryId: query.categoryId } : {}),
     ...(query.subcategoryId ? { subcategoryId: query.subcategoryId } : {}),
-    ...(query.approvalStatus ? { approvalStatus: query.approvalStatus } : {}),
+    ...(query.approvalStatus
+      ? {
+          approvalStatus:
+            query.approvalStatus === 'pending'
+              ? { $in: ['pending', 'correction_required'] }
+              : query.approvalStatus,
+        }
+      : {}),
     ...(query.q ? { $or: [
-      { name: { $regex: escapeRegExp(query.q), $options: 'i' } },
-      { description: { $regex: escapeRegExp(query.q), $options: 'i' } },
+      { name: { $regex: escapeRegExp(query.q.trim()), $options: 'i' } },
+      { description: { $regex: escapeRegExp(query.q.trim()), $options: 'i' } },
+      { brand: { $regex: escapeRegExp(query.q.trim()), $options: 'i' } },
+      { slug: { $regex: escapeRegExp(query.q.trim()), $options: 'i' } },
+      { productGroupId: { $regex: escapeRegExp(query.q.trim()), $options: 'i' } },
+      { masterSku: { $regex: escapeRegExp(query.q.trim()), $options: 'i' } },
+      { barcode: { $regex: escapeRegExp(query.q.trim()), $options: 'i' } },
+      { hsnCode: { $regex: escapeRegExp(query.q.trim()), $options: 'i' } },
+      { 'variants.sku': { $regex: escapeRegExp(query.q.trim()), $options: 'i' } },
     ] } : {}),
     ...(query.sellerId ? { sellerId: new mongoose.Types.ObjectId(query.sellerId) } : {}),
     ...(query.listingStatus === 'active' ? { isActive: true, isArchived: false } : {}),
@@ -843,14 +1038,28 @@ export const reviewCityAdminProduct: RequestHandler = async (req, res) => {
   const city = cityScope(req);
   const { productId } = z.object({ productId: z.string().regex(/^[a-f\d]{24}$/i) }).parse(req.params);
   const input = z.object({
-    decision: z.enum(['approved', 'rejected']),
+    decision: z.enum(['approved', 'correction_required', 'rejected']),
+    returnAllowed: z.boolean().optional(),
     note: z.string().trim().max(1000).optional(),
     categoryId: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).optional(),
     subcategoryId: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).optional(),
     productType: z.string().trim().min(1).max(160).optional(),
   }).strict().superRefine((value, context) => {
-    if (value.decision === 'rejected' && !value.note) {
-      context.addIssue({ code: 'custom', path: ['note'], message: 'A rejection reason is required.' });
+    if ((value.decision === 'rejected' || value.decision === 'correction_required') && !value.note) {
+      context.addIssue({
+        code: 'custom',
+        path: ['note'],
+        message: value.decision === 'correction_required'
+          ? 'Correction instructions are required when requesting corrections.'
+          : 'A rejection reason is required.',
+      });
+    }
+    if (value.decision === 'approved' && typeof value.returnAllowed !== 'boolean') {
+      context.addIssue({
+        code: 'custom',
+        path: ['returnAllowed'],
+        message: 'City Admin must explicitly select Return ON or Return OFF before publishing a product.',
+      });
     }
     const classificationFields = [value.categoryId, value.subcategoryId, value.productType];
     if (classificationFields.some((field) => field !== undefined) && classificationFields.some((field) => field === undefined)) {
@@ -869,6 +1078,16 @@ export const reviewCityAdminProduct: RequestHandler = async (req, res) => {
   );
   const classificationChanged = input.categoryId !== undefined;
   if (input.decision === 'approved') {
+    if (product.status === 'draft') {
+      throw new AppError(409, 'DRAFT_CANNOT_BE_APPROVED', 'Draft products must be completed (with required photos and description) and submitted by the Seller before City Admin approval.');
+    }
+    const uniquePhotoCount = new Set([
+      ...(product.imageUrls ?? []),
+      ...(product.variants ?? []).flatMap((v) => v.imageUrls ?? []),
+    ]).size;
+    if (uniquePhotoCount < 3) {
+      throw new AppError(409, 'MIN_3_PHOTOS_REQUIRED', `Product has only ${uniquePhotoCount} unique photo(s). At least 3 unique photos are required before approval.`);
+    }
     if (!selection) {
       throw new AppError(409, 'PRODUCT_CLASSIFICATION_REQUIRED', 'Choose a valid category, subcategory, and product type before approval.');
     }
@@ -909,13 +1128,39 @@ export const reviewCityAdminProduct: RequestHandler = async (req, res) => {
           ? hasVerifiedFoodApplication ? 'verified' : 'pending'
           : 'not_required';
       }
+      const now = new Date();
+      const previousReturnAllowed = product.returnAllowed ?? null;
       product.approvalStatus = input.decision;
       product.isActive = input.decision === 'approved';
+      product.status = input.decision === 'approved' ? 'active' : 'inactive';
+      product.correctionReason =
+        input.decision === 'correction_required' || input.decision === 'rejected'
+          ? (input.note ?? null)
+          : null;
       if (input.decision === 'approved') {
         product.isArchived = false;
         product.classificationStatus = 'classified';
         product.classificationNote = null;
-        if (selection?.isFoodProduct) product.foodComplianceStatus = 'verified';
+        product.returnAllowed = input.returnAllowed!;
+        product.returnPolicySetBy = new mongoose.Types.ObjectId(actorId);
+        product.returnPolicySetAt = now;
+        product.returnPolicyRuleVersion = 'v1.5';
+        product.returnPolicyHistory = product.returnPolicyHistory || [];
+        product.returnPolicyHistory.push({
+          previousValue: previousReturnAllowed,
+          newValue: input.returnAllowed!,
+          reason: input.note || 'Mandatory Return ON/OFF decision at product publication approval.',
+          changedBy: new mongoose.Types.ObjectId(actorId),
+          changedAt: now,
+        });
+        if (selection?.isFoodProduct || product.isFoodProduct) {
+          product.foodComplianceStatus = 'verified';
+        }
+        await CityAdminProductFlag.updateMany(
+          { productId: product._id, status: 'open' },
+          { $set: { status: 'resolved' } },
+          { session },
+        );
       }
       await product.save({ session });
       await AuditLog.create([{
@@ -923,7 +1168,12 @@ export const reviewCityAdminProduct: RequestHandler = async (req, res) => {
         action: `product.city_admin_${input.decision}`,
         resourceType: 'product',
         resourceId: productId,
-        metadata: { city, ...(input.note ? { note: input.note } : {}), isFoodProduct: product.isFoodProduct },
+        metadata: {
+          city,
+          ...(input.note ? { note: input.note } : {}),
+          ...(input.decision === 'approved' ? { previousReturnAllowed, returnAllowed: input.returnAllowed } : {}),
+          isFoodProduct: product.isFoodProduct,
+        },
       }], { session });
       return product;
     });
@@ -934,7 +1184,65 @@ export const reviewCityAdminProduct: RequestHandler = async (req, res) => {
   sendData(res, {
     productId,
     approvalStatus: updatedProduct.approvalStatus,
+    correctionReason: updatedProduct.correctionReason,
+    returnAllowed: updatedProduct.returnAllowed,
     isActive: updatedProduct.isActive,
+  });
+};
+
+export const updateCityAdminProductReturnPolicy: RequestHandler = async (req, res) => {
+  const city = cityScope(req);
+  const { productId } = z.object({ productId: z.string().regex(/^[a-f\d]{24}$/i) }).parse(req.params);
+  const input = z.object({
+    returnAllowed: z.boolean(),
+    reason: z.string().trim().min(5, 'A reason of at least 5 characters is required to change Return ON/OFF.').max(500),
+  }).strict().parse(req.body);
+  const actorId = authenticatedUserId(req);
+
+  const sellers = await findCitySellers(city);
+  const product = await Product.findOne({ _id: productId, sellerId: { $in: sellers.map((s) => s._id) } });
+  if (!product) throw new AppError(404, 'NOT_FOUND', 'Product not found in your assigned city.');
+  if (product.approvalStatus !== 'approved') {
+    throw new AppError(409, 'PRODUCT_NOT_PUBLISHED', 'Only published products can undergo post-publication Return ON/OFF changes.');
+  }
+
+  const previousValue = product.returnAllowed ?? null;
+  const now = new Date();
+  product.returnAllowed = input.returnAllowed;
+  product.returnPolicySetBy = new mongoose.Types.ObjectId(actorId);
+  product.returnPolicySetAt = now;
+  product.returnPolicyHistory = product.returnPolicyHistory || [];
+  product.returnPolicyHistory.push({
+    previousValue,
+    newValue: input.returnAllowed,
+    reason: input.reason,
+    changedBy: new mongoose.Types.ObjectId(actorId),
+    changedAt: now,
+  });
+  await product.save();
+
+  await AuditLog.create([{
+    actorId,
+    action: 'product.return_policy_changed',
+    resourceType: 'product',
+    resourceId: productId,
+    metadata: {
+      city,
+      productName: product.name,
+      previousValue: previousValue === null ? 'UNSET' : previousValue ? 'Return ON' : 'Return OFF',
+      newValue: input.returnAllowed ? 'Return ON' : 'Return OFF',
+      reason: input.reason,
+      appliesToFutureOrdersOnly: true,
+    },
+  }]);
+
+  sendData(res, {
+    productId,
+    previousValue,
+    returnAllowed: product.returnAllowed,
+    returnPolicySetAt: now,
+    returnPolicyHistory: product.returnPolicyHistory,
+    message: 'Product Return ON/OFF updated for future orders and recorded in audit history.',
   });
 };
 
@@ -989,11 +1297,22 @@ export const updateCityAdminDeliveryPartnerStatus: RequestHandler = async (req, 
     };
   } else if (status === 'active') {
     partner.status = 'active';
+    partner.isOnline = true;
     partner.availabilityStatus = 'available';
-    (partner as any).adminStatusLock = undefined;
+    partner.set('adminStatusLock', undefined);
   }
 
   await partner.save();
+
+  await DeliveryPartner.updateOne(
+    { userId: partner._id },
+    {
+      $set: {
+        status: status === 'suspended' || status === 'deactivated' ? 'SUSPENDED' : 'ACTIVE',
+        isAvailable: status === 'active',
+      },
+    },
+  );
 
   if (['unavailable', 'suspended', 'deactivated'].includes(status)) {
     const activeOrders = await Order.find({
@@ -1042,8 +1361,9 @@ export const updateCityAdminDeliveryPartnerStatus: RequestHandler = async (req, 
   sendData(res, {
     partnerId: partner._id,
     status: partner.status,
+    isOnline: partner.isOnline,
     availabilityStatus: partner.availabilityStatus,
-    adminStatusLock: (partner as any).adminStatusLock,
+    adminStatusLock: partner.adminStatusLock,
     message: `Delivery partner status updated to ${status}.`,
   });
 };
@@ -1116,7 +1436,32 @@ export const listCityAdminOrders: RequestHandler = async (req, res) => {
   const { scopeFilter, sellerShopNames } = await buildDistrictOrderScope(city);
 
   const andClauses: Array<Record<string, unknown>> = [scopeFilter];
-  if (query.fulfilmentStatus) andClauses.push({ fulfilmentStatus: query.fulfilmentStatus });
+  if (query.fulfilmentStatus) {
+    if (query.fulfilmentStatus === 'return_delivered_to_seller') {
+      andClauses.push({
+        $or: [
+          { fulfilmentStatus: { $in: ['return_delivered_to_seller', 'return_seller_refused'] } },
+          { returnRequests: { $elemMatch: { status: { $in: ['delivered_to_seller', 'seller_refused'] } } } },
+        ],
+      });
+    } else if (query.fulfilmentStatus === 'return_requested') {
+      andClauses.push({
+        $or: [
+          { fulfilmentStatus: 'return_requested' },
+          { returnRequests: { $elemMatch: { status: 'requested' } } },
+        ],
+      });
+    } else if (query.fulfilmentStatus === 'ready_for_refund') {
+      andClauses.push({
+        $or: [
+          { fulfilmentStatus: 'ready_for_refund' },
+          { returnRequests: { $elemMatch: { status: 'ready_for_refund' } } },
+        ],
+      });
+    } else {
+      andClauses.push({ fulfilmentStatus: query.fulfilmentStatus });
+    }
+  }
   if (query.deliveryStatus) andClauses.push({ deliveryStatus: query.deliveryStatus });
   if (query.paymentStatus) andClauses.push({ paymentStatus: query.paymentStatus });
   if (query.sellerId) {
@@ -1153,6 +1498,7 @@ export const listCityAdminOrders: RequestHandler = async (req, res) => {
         { customerPhoneE164: { $regex: search, $options: 'i' } },
         { 'subOrders.sellerName': { $regex: search, $options: 'i' } },
         { 'deliveryPartner.name': { $regex: search, $options: 'i' } },
+        { 'returnRequests.returnRequestId': { $regex: search, $options: 'i' } },
         ...(matchingSellerIds.length > 0 ? [{ 'items.sellerId': { $in: matchingSellerIds } }] : []),
       ],
     });
@@ -1160,48 +1506,31 @@ export const listCityAdminOrders: RequestHandler = async (req, res) => {
 
   const filter: Record<string, unknown> = andClauses.length === 1 ? andClauses[0]! : { $and: andClauses };
 
-  const [orders, total, citySellers] = await Promise.all([
+  const [orders, total] = await Promise.all([
     Order.find(filter)
       .sort({ createdAt: -1 })
       .skip((query.page - 1) * query.limit)
       .limit(query.limit)
-      .select('orderReference customerName customerPhoneE164 items subtotalPaise deliveryFeePaise totalPaise paymentMethod paymentStatus fulfilmentMethod fulfilmentStatus deliveryPartner address sellerPickup subOrders pickupStops preDispatchInspection returnRequest statusHistory deliveryStatus deliveryExceptions adminResolution doorstepPayment createdAt')
+      .select(
+        'orderReference customerName customerPhoneE164 items._id items.productId items.sellerId items.productName items.quantity items.unitPricePaise items.lineTotalPaise items.itemStatus subtotalPaise deliveryFeePaise totalPaise paymentMethod paymentStatus fulfilmentMethod fulfilmentStatus deliveryPartner address sellerPickup subOrders returnRequest._id returnRequest.returnRequestId returnRequest.productName returnRequest.status returnRequest.sellerReceiptConfirmed returnRequests._id returnRequests.returnRequestId returnRequests.productName returnRequests.status returnRequests.sellerReceiptConfirmed deliveryStatus adminResolution doorstepPayment createdAt',
+      )
       .lean(),
     Order.countDocuments(filter),
-    findCitySellers(city),
   ]);
   const sellerNames = new Map<string, string>(sellerShopNames);
-  for (const seller of citySellers) {
-    const sid = String(seller._id);
-    if (!sellerNames.has(sid)) sellerNames.set(sid, seller.name || seller.phoneE164 || 'Seller');
-  }
+  const resolvedPickups = await resolveOrderSellerPickupsBatch(orders);
 
-  const productIds = Array.from(
-    new Set(
-      orders.flatMap((o) =>
-        (o.items || [])
-          .filter((it: any) => !it.imageUrl && it.productId)
-          .map((it: any) => String(it.productId)),
-      ),
-    ),
-  );
-  const products = productIds.length
-    ? await Product.find({ _id: { $in: productIds } }).select('_id imageUrls').lean()
-    : [];
-  const productImageMap = new Map(products.map((p) => [String(p._id), p.imageUrls?.[0] || '']));
-
-  const enriched = await Promise.all(orders.map(async (order) => {
-    const sellerPickup = await resolveOrderSellerPickup(order);
+  const enriched = orders.map((order, index) => {
+    const sellerPickup = resolvedPickups[index]!;
     return {
       ...order,
       sellerPickup,
       items: (order.items || []).map((item: any) => ({
         ...item,
-        imageUrl: item.imageUrl || (item.productId ? productImageMap.get(String(item.productId)) : undefined) || undefined,
         sellerName: item.sellerId ? sellerNames.get(item.sellerId.toString()) || sellerPickup.sellerName || 'Seller' : sellerPickup.sellerName,
       })),
     };
-  }));
+  });
   sendPage(res, enriched, query.page, query.limit, total);
 };
 
@@ -1533,184 +1862,709 @@ export const listCityAdminAuditLogs: RequestHandler = async (req, res) => {
 export const getCityAdminRemuneration: RequestHandler = async (req, res) => {
   const city = cityScope(req);
   const adminId = authenticatedUserId(req);
-  const admin = await User.findById(adminId).select('name phoneE164 assignedCity createdAt status').lean();
+  const admin = await User.findById(adminId).select('name phoneE164 assignedCity remuneration createdAt status').lean();
   if (!admin) throw new AppError(404, 'NOT_FOUND', 'City Admin profile not found.');
 
-  const joiningDate = admin.createdAt ? new Date(admin.createdAt) : new Date();
   const now = new Date();
-  const joinDay = joiningDate.getUTCDate();
-
-  // Compute current monthly cycle anchored to joining-date anniversary
-  let cycleStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), Math.min(joinDay, 28)));
-  if (cycleStart > now) {
-    cycleStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, Math.min(joinDay, 28)));
-  }
-  const cycleEnd = new Date(Date.UTC(cycleStart.getUTCFullYear(), cycleStart.getUTCMonth() + 1, cycleStart.getUTCDate()));
-  const elapsedDays = Math.max(1, Math.min(31, Math.floor((now.getTime() - cycleStart.getTime()) / (24 * 60 * 60 * 1000)) + 1));
-
-  const dailyRateRupees = 100;
-  const fixedMonthlyRupees = elapsedDays * dailyRateRupees;
+  const rem = computeCityAdminRemuneration({
+    joiningDate: admin.createdAt,
+    eligibleDays: admin.remuneration?.eligibleDays,
+    ratingStars: admin.remuneration?.ratingStars,
+    ratingLocked: admin.remuneration?.ratingLocked,
+    now,
+  });
 
   const [dailyReportsCount, auditActionsCount, payouts] = await Promise.all([
-    DailyClosingReport.countDocuments({ submittedBy: adminId, submittedAt: { $gte: cycleStart, $lte: now } }),
-    AuditLog.countDocuments({ actorId: adminId, createdAt: { $gte: cycleStart, $lte: now } }),
-    PayoutRecord.find({ recipientId: adminId, recipientRole: 'city_admin' }).sort({ createdAt: -1 }).limit(24).lean(),
+    DailyClosingReport.countDocuments({ submittedBy: adminId, submittedAt: { $gte: rem.cycleStart, $lte: now } }),
+    AuditLog.countDocuments({ actorId: adminId, createdAt: { $gte: rem.cycleStart, $lte: now } }),
+    PayoutRecord.find({
+      beneficiaryId: adminId,
+      beneficiaryType: 'city_admin',
+      status: { $in: ['disbursed', 'settled'] },
+    }).sort({ disbursedAt: -1, createdAt: -1 }).limit(24).lean(),
   ]);
 
-  // Incentive percentage lookup (PRD confirmed: 1-2★ = 0%, 3★ = 2%, 4★ = 4%, 5★ = 5%)
-  const incentivePctForRating = (stars: number | null): number => {
-    if (!stars || stars <= 2) return 0;
-    if (stars === 3) return 2;
-    if (stars === 4) return 4;
-    return 5;
-  };
-
-  // Current cycle rating remains pending until finalized & locked by Super Admin
-  const ratingStars: number | null = null;
-  const incentivePercent = incentivePctForRating(ratingStars);
-  const incentiveRupees = Number(((fixedMonthlyRupees * incentivePercent) / 100).toFixed(2));
-  const totalApprovedRupees = Number((fixedMonthlyRupees + incentiveRupees).toFixed(2));
+  const alreadyDisbursedPaise = payouts.reduce((sum, p) => sum + (p.netPaidPaise ?? 0), 0);
+  const pendingPaise = Math.max(0, rem.totalRemunerationPaise - alreadyDisbursedPaise);
 
   sendData(res, {
     city,
     adminName: admin.name || 'City Admin',
-    joiningDate,
-    cycleStart,
-    cycleEnd,
-    dailyRateRupees,
-    eligibleDays: elapsedDays,
-    fixedMonthlyRupees,
-    ratingStars,
-    ratingLocked: false,
-    incentivePercent,
-    incentiveRupees,
-    totalApprovedRupees,
-    paymentStatus: 'pending',
+    joiningDate: rem.joiningDate,
+    cycleStart: rem.cycleStart,
+    cycleEnd: rem.cycleEnd,
+    dailyRateRupees: rem.dailyRatePaise / 100,
+    eligibleDays: rem.eligibleDays,
+    fixedMonthlyRupees: rem.baseRemunerationPaise / 100,
+    ratingStars: rem.ratingStars,
+    ratingLocked: rem.ratingLocked,
+    incentivePercent: rem.incentivePercent,
+    incentiveRupees: Number((rem.incentivePaise / 100).toFixed(2)),
+    totalApprovedRupees: Number((rem.totalRemunerationPaise / 100).toFixed(2)),
+    pendingRupees: Number((pendingPaise / 100).toFixed(2)),
+    paymentStatus: pendingPaise === 0 && payouts.length > 0 ? 'settled' : 'pending',
     performance: {
       dailyReportsSubmitted: dailyReportsCount,
       operationalActionsLogged: auditActionsCount,
     },
     payoutHistory: payouts.map((p) => ({
       _id: String(p._id),
-      amountPaise: p.amountPaise,
+      amountPaise: p.netPaidPaise ?? 0,
       paymentMethod: p.paymentMethod,
-      transactionReference: p.transactionReference || 'Pending',
+      transactionReference: p.utrReference || p.payoutReference || 'Pending',
       status: p.status,
-      paidAt: p.paidAt || p.createdAt,
+      paidAt: p.disbursedAt || p.createdAt,
     })),
   });
 };
 
-// Priority-based District Notification Centre
+// Priority-based District Notification & Pending Work Centre
+// Every pending City Admin task stays listed (and counted in sidebar badges) until completed.
 export const listCityAdminNotifications: RequestHandler = async (req, res) => {
   const city = cityScope(req);
-  const scope = { 'address.city': cityFilter(city) };
+  const cityContainsRegex = new RegExp(escapeRegExp(city.trim()), 'i');
+  const isDefaultCity = /^damoh$/i.test(city.trim());
+  const now = Date.now();
+  const tenMinutesAgo = new Date(now - 10 * 60_000);
+
+  const [{ scopeFilter: scope }, citySellers] = await Promise.all([
+    buildDistrictOrderScope(city),
+    findCitySellers(city),
+  ]);
+  const sellerIds = citySellers.map((s) => s._id);
+
+  const partnerAppCityFilter = isDefaultCity
+    ? { $or: [{ city: cityContainsRegex }, { city: { $in: [null, undefined, ''] } }, { city: { $exists: false } }] }
+    : { city: cityContainsRegex };
+  const sellerAppCityFilter = isDefaultCity
+    ? { $or: [{ city: cityContainsRegex }, { registeredAddress: cityContainsRegex }, { city: { $in: [null, undefined, ''] } }, { city: { $exists: false } }] }
+    : { $or: [{ city: cityContainsRegex }, { registeredAddress: cityContainsRegex }] };
+
+  const pendingProductsFilter: Record<string, unknown> = {
+    ...(sellerIds.length > 0 ? { sellerId: { $in: sellerIds } } : { _id: { $in: [] } }),
+    isArchived: false,
+    status: { $ne: 'draft' },
+    approvalStatus: { $in: ['pending', 'correction_required'] },
+  };
+  const pendingPartnerAppsFilter = {
+    ...partnerAppCityFilter,
+    status: { $in: ['pending', 'needs_info', 'action_required'] },
+  };
+  const pendingSellerAppsFilter = {
+    ...sellerAppCityFilter,
+    status: { $in: ['pending', 'needs_info'] },
+  };
+  const openTicketsFilter = {
+    city: cityContainsRegex,
+    status: { $in: ['open', 'under_review'] },
+  };
 
   const [
-    failedDeliveries,
-    unassignedReady,
-    pendingReturns,
+    orderFacetResult,
     pendingPartnerApps,
+    pendingPartnerAppsTotal,
     pendingSellerApps,
+    pendingSellerAppsTotal,
     pendingProducts,
+    pendingProductsTotal,
     openTickets,
+    openTicketsTotal,
+    cityPartners,
   ] = await Promise.all([
-    Order.find({ ...scope, fulfilmentStatus: 'delivery_failed' }).select('_id orderReference customerName updatedAt').sort({ updatedAt: -1 }).limit(10).lean(),
-    Order.find({ ...scope, fulfilmentMethod: 'delivery', fulfilmentStatus: 'ready_for_pickup', 'deliveryPartner.name': { $exists: false } }).select('_id orderReference customerName createdAt').sort({ createdAt: -1 }).limit(10).lean(),
-    Order.find({ ...scope, fulfilmentStatus: { $in: ['return_requested', 'return_delivered_to_seller'] } }).select('_id orderReference fulfilmentStatus updatedAt').sort({ updatedAt: -1 }).limit(10).lean(),
-    DeliveryPartnerApplication.find({ city: cityFilter(city), status: { $in: ['pending', 'needs_info'] } }).select('_id name phoneE164 createdAt').sort({ createdAt: -1 }).limit(10).lean(),
-    SellerApplication.find({ city: cityFilter(city), status: 'pending' }).select('_id shgName representative createdAt').sort({ createdAt: -1 }).limit(10).lean(),
-    Product.find({ approvalStatus: 'pending' }).select('_id name createdAt').sort({ createdAt: -1 }).limit(10).lean(),
-    SupportTicket.find({ city: cityFilter(city), status: { $in: ['open', 'under_review'] } }).select('_id ticketReference subject priority createdAt').sort({ createdAt: -1 }).limit(10).lean(),
+    Order.aggregate([
+      { $match: scope },
+      {
+        $facet: {
+          failedDeliveries: [
+            {
+              $match: {
+                $or: [
+                  { fulfilmentStatus: 'delivery_failed' },
+                  { deliveryStatus: { $in: ['DELIVERY_FAILED', 'ESCALATED_TO_ADMIN'] } },
+                ],
+                fulfilmentStatus: { $nin: ['delivered', 'completed', 'cancelled', 'refund_completed'] },
+              },
+            },
+            { $sort: { updatedAt: -1 } },
+            { $limit: 25 },
+            { $project: { _id: 1, orderReference: 1, customerName: 1, fulfilmentStatus: 1, deliveryStatus: 1, updatedAt: 1 } },
+          ],
+          failedDeliveriesCount: [
+            {
+              $match: {
+                $or: [
+                  { fulfilmentStatus: 'delivery_failed' },
+                  { deliveryStatus: { $in: ['DELIVERY_FAILED', 'ESCALATED_TO_ADMIN'] } },
+                ],
+                fulfilmentStatus: { $nin: ['delivered', 'completed', 'cancelled', 'refund_completed'] },
+              },
+            },
+            { $count: 'total' },
+          ],
+          unassignedReady: [
+            {
+              $match: {
+                fulfilmentMethod: 'delivery',
+                fulfilmentStatus: 'ready_for_pickup',
+                'deliveryPartner.name': { $exists: false },
+              },
+            },
+            { $sort: { updatedAt: -1, createdAt: -1 } },
+            { $limit: 25 },
+            { $project: { _id: 1, orderReference: 1, customerName: 1, deliveryStatus: 1, updatedAt: 1, createdAt: 1 } },
+          ],
+          unassignedReadyCount: [
+            {
+              $match: {
+                fulfilmentMethod: 'delivery',
+                fulfilmentStatus: 'ready_for_pickup',
+                'deliveryPartner.name': { $exists: false },
+              },
+            },
+            { $count: 'total' },
+          ],
+          riderAcceptanceTimeouts: [
+            {
+              $match: {
+                fulfilmentMethod: 'delivery',
+                fulfilmentStatus: 'delivery_partner_assigned',
+                'deliveryPartner.assignedAt': { $lte: tenMinutesAgo },
+              },
+            },
+            { $sort: { 'deliveryPartner.assignedAt': 1 } },
+            { $limit: 20 },
+            { $project: { _id: 1, orderReference: 1, customerName: 1, 'deliveryPartner.name': 1, 'deliveryPartner.assignedAt': 1, updatedAt: 1 } },
+          ],
+          riderAcceptanceTimeoutsCount: [
+            {
+              $match: {
+                fulfilmentMethod: 'delivery',
+                fulfilmentStatus: 'delivery_partner_assigned',
+                'deliveryPartner.assignedAt': { $lte: tenMinutesAgo },
+              },
+            },
+            { $count: 'total' },
+          ],
+          sellerConfirmBreaches: [
+            {
+              $match: {
+                fulfilmentStatus: { $in: ['placed', 'order_confirmed'] },
+                createdAt: { $lte: tenMinutesAgo },
+              },
+            },
+            { $sort: { createdAt: 1 } },
+            { $limit: 15 },
+            { $project: { _id: 1, orderReference: 1, customerName: 1, fulfilmentStatus: 1, createdAt: 1 } },
+          ],
+          sellerConfirmBreachesCount: [
+            {
+              $match: {
+                fulfilmentStatus: { $in: ['placed', 'order_confirmed'] },
+                createdAt: { $lte: tenMinutesAgo },
+              },
+            },
+            { $count: 'total' },
+          ],
+          pendingReturns: [
+            {
+              $match: {
+                $or: [
+                  {
+                    fulfilmentStatus: {
+                      $in: ['return_requested', 'return_accepted', 'return_delivered_to_seller', 'return_seller_refused'],
+                    },
+                  },
+                  {
+                    returnRequests: {
+                      $elemMatch: {
+                        status: { $in: ['requested', 'accepted', 'delivered_to_seller', 'seller_refused'] },
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+            { $sort: { updatedAt: -1 } },
+            { $limit: 25 },
+            {
+              $project: {
+                _id: 1,
+                orderReference: 1,
+                customerName: 1,
+                fulfilmentStatus: 1,
+                'returnRequest.status': 1,
+                'returnRequest.reverseDeliveryPartner.userId': 1,
+                'returnRequests.status': 1,
+                'returnRequests.productName': 1,
+                'returnRequests.reverseDeliveryPartner.userId': 1,
+                updatedAt: 1,
+              },
+            },
+          ],
+          pendingReturnsCount: [
+            {
+              $match: {
+                $or: [
+                  {
+                    fulfilmentStatus: {
+                      $in: ['return_requested', 'return_accepted', 'return_delivered_to_seller', 'return_seller_refused'],
+                    },
+                  },
+                  {
+                    returnRequests: {
+                      $elemMatch: {
+                        status: { $in: ['requested', 'accepted', 'delivered_to_seller', 'seller_refused'] },
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+            { $count: 'total' },
+          ],
+          pendingPayments: [
+            {
+              $match: {
+                paymentStatus: 'pending_verification',
+                fulfilmentStatus: { $ne: 'cancelled' },
+              },
+            },
+            { $sort: { createdAt: -1 } },
+            { $limit: 15 },
+            { $project: { _id: 1, orderReference: 1, customerName: 1, totalPaise: 1, paymentMethod: 1, createdAt: 1 } },
+          ],
+          pendingPaymentsCount: [
+            {
+              $match: {
+                paymentStatus: 'pending_verification',
+                fulfilmentStatus: { $ne: 'cancelled' },
+              },
+            },
+            { $count: 'total' },
+          ],
+        },
+      },
+    ]),
+    DeliveryPartnerApplication.find(pendingPartnerAppsFilter).select('_id name phoneE164 status createdAt').sort({ createdAt: -1 }).limit(25).lean(),
+    DeliveryPartnerApplication.countDocuments(pendingPartnerAppsFilter),
+    SellerApplication.find(pendingSellerAppsFilter).select('_id shgName representative status createdAt').sort({ createdAt: -1 }).limit(25).lean(),
+    SellerApplication.countDocuments(pendingSellerAppsFilter),
+    Product.find(pendingProductsFilter).select('_id name approvalStatus sellerId createdAt').sort({ createdAt: -1 }).limit(30).lean(),
+    Product.countDocuments(pendingProductsFilter),
+    SupportTicket.find(openTicketsFilter).select('_id ticketReference subject priority createdAt').sort({ createdAt: -1 }).limit(20).lean(),
+    SupportTicket.countDocuments(openTicketsFilter),
+    User.find({
+      role: 'delivery_partner',
+      status: 'active',
+      $or: [{ assignedCity: cityContainsRegex }, ...(isDefaultCity ? [{ assignedCity: 'Damoh' }] : [])],
+    }).select('_id name phoneE164').lean(),
   ]);
+
+  // Check riders holding high unremitted COD cash (> ₹2,000) that needs City Admin hub collection
+  const partnerIds = cityPartners.map((p) => p._id);
+  const partnerNameMap = new Map(cityPartners.map((p) => [String(p._id), p.name || p.phoneE164 || 'Delivery Partner']));
+  const cashByPartnerAgg = partnerIds.length
+    ? await Order.aggregate<{ _id: mongoose.Types.ObjectId; totalPaise: number; count: number; latestAt: Date }>([
+        {
+          $match: {
+            'deliveryPartner.userId': { $in: partnerIds },
+            fulfilmentStatus: { $in: ['delivered', 'completed'] },
+            $or: [{ paymentMethod: 'cash' }, { 'doorstepPayment.mode': 'cash' }],
+            'doorstepPayment.remittedToCityAdmin': { $ne: true },
+          },
+        },
+        {
+          $group: {
+            _id: '$deliveryPartner.userId',
+            totalPaise: { $sum: '$totalPaise' },
+            count: { $sum: 1 },
+            latestAt: { $max: '$updatedAt' },
+          },
+        },
+        { $match: { totalPaise: { $gte: 200_000 } } },
+      ])
+    : [];
+
+  const sellerNameMap = new Map(citySellers.map((s: any) => [String(s._id), s.name || s.phoneE164 || 'Seller']));
+  const facet = orderFacetResult[0] ?? {};
+  const failedDeliveries: any[] = facet.failedDeliveries ?? [];
+  const unassignedReady: any[] = facet.unassignedReady ?? [];
+  const riderAcceptanceTimeouts: any[] = facet.riderAcceptanceTimeouts ?? [];
+  const sellerConfirmBreaches: any[] = facet.sellerConfirmBreaches ?? [];
+  const pendingReturns: any[] = facet.pendingReturns ?? [];
+  const pendingPayments: any[] = facet.pendingPayments ?? [];
+
+  const failedDeliveriesTotal: number = facet.failedDeliveriesCount?.[0]?.total ?? failedDeliveries.length;
+  const unassignedReadyTotal: number = facet.unassignedReadyCount?.[0]?.total ?? unassignedReady.length;
+  const riderTimeoutsTotal: number = facet.riderAcceptanceTimeoutsCount?.[0]?.total ?? riderAcceptanceTimeouts.length;
+  const sellerConfirmBreachesTotal: number = facet.sellerConfirmBreachesCount?.[0]?.total ?? sellerConfirmBreaches.length;
+  const pendingReturnsTotal: number = facet.pendingReturnsCount?.[0]?.total ?? pendingReturns.length;
+  const pendingPaymentsTotal: number = facet.pendingPaymentsCount?.[0]?.total ?? pendingPayments.length;
+  const cashRemittanceAlertCount = cashByPartnerAgg.length;
 
   const items: Array<{
     id: string;
     priority: 'critical' | 'high' | 'medium';
+    categoryKey:
+      | 'delivery_failure'
+      | 'rider_assignment'
+      | 'product_activation'
+      | 'seller_activation'
+      | 'partner_activation'
+      | 'return_refund'
+      | 'payment_cash'
+      | 'support_ticket';
     category: string;
     title: string;
     detail: string;
+    actionLabel: string;
     link: string;
     createdAt: Date;
   }> = [];
 
+  const seenOrderWorkIds = new Set<string>();
+
   for (const o of failedDeliveries) {
+    seenOrderWorkIds.add(String(o._id));
     items.push({
       id: `failed-${o._id}`,
       priority: 'critical',
-      category: 'Delivery Failure',
-      title: `Delivery failed for #${o.orderReference}`,
-      detail: `Customer: ${o.customerName} — requires City Admin resolution or RTO tracking.`,
+      categoryKey: 'delivery_failure',
+      category: 'Delivery Failure / Escalation',
+      title: `Delivery failed / escalated on #${o.orderReference}`,
+      detail: `Customer: ${o.customerName} — requires manual City Admin resolution, rider reassignment, or RTO.`,
+      actionLabel: 'Resolve Now',
       link: `/city-admin/orders/${o._id}`,
       createdAt: o.updatedAt ?? new Date(),
     });
   }
+
   for (const o of unassignedReady) {
+    if (seenOrderWorkIds.has(String(o._id))) continue;
+    const isReassignmentEscalation = o.deliveryStatus === 'ESCALATED_TO_ADMIN';
     items.push({
       id: `unassigned-${o._id}`,
+      priority: 'critical',
+      categoryKey: 'rider_assignment',
+      category: 'Manual Rider Assignment',
+      title: isReassignmentEscalation
+        ? `Auto-dispatch failed on #${o.orderReference} — assign rider manually`
+        : `Assign delivery rider for #${o.orderReference}`,
+      detail: isReassignmentEscalation
+        ? `Previous rider unassigned and system found no nearby free rider for ${o.customerName}. Assign manually.`
+        : `Order is Ready for Pickup for ${o.customerName} and still has no rider assigned.`,
+      actionLabel: 'Assign Rider',
+      link: `/city-admin/orders/${o._id}`,
+      createdAt: o.updatedAt ?? o.createdAt ?? new Date(),
+    });
+  }
+
+  for (const o of riderAcceptanceTimeouts) {
+    const mins = o.deliveryPartner?.assignedAt
+      ? Math.max(10, Math.round((now - new Date(o.deliveryPartner.assignedAt).getTime()) / 60_000))
+      : 10;
+    items.push({
+      id: `rider-timeout-${o._id}`,
+      priority: 'critical',
+      categoryKey: 'rider_assignment',
+      category: 'Rider Not Responding (SLA)',
+      title: `Rider hasn't accepted #${o.orderReference} (${mins}m)`,
+      detail: `${o.deliveryPartner?.name || 'Assigned rider'} has not accepted pickup for ${o.customerName}. Call rider or manually reassign.`,
+      actionLabel: 'Reassign Rider',
+      link: `/city-admin/orders/${o._id}`,
+      createdAt: o.deliveryPartner?.assignedAt ?? o.updatedAt ?? new Date(),
+    });
+  }
+
+  for (const o of pendingReturns) {
+    const returnsList: any[] = Array.isArray(o.returnRequests) && o.returnRequests.length > 0
+      ? o.returnRequests
+      : o.returnRequest?.status
+        ? [o.returnRequest]
+        : [];
+    const needsReverseRider =
+      o.fulfilmentStatus === 'return_accepted' ||
+      returnsList.some((r) => r.status === 'accepted' && !r.reverseDeliveryPartner?.userId);
+    const needsRefundApproval =
+      o.fulfilmentStatus === 'return_delivered_to_seller' ||
+      o.fulfilmentStatus === 'return_seller_refused' ||
+      returnsList.some((r) => r.status === 'delivered_to_seller' || r.status === 'seller_refused');
+
+    items.push({
+      id: `return-${o._id}`,
+      priority: needsReverseRider ? 'critical' : 'high',
+      categoryKey: needsReverseRider ? 'rider_assignment' : 'return_refund',
+      category: needsReverseRider ? 'Return Rider Assignment' : 'Return & Refund Review',
+      title: needsReverseRider
+        ? `Assign return pickup rider for #${o.orderReference}`
+        : needsRefundApproval
+          ? `Refund / arbitration decision needed on #${o.orderReference}`
+          : `Return request approval needed on #${o.orderReference}`,
+      detail: needsReverseRider
+        ? `Return accepted for ${o.customerName}, waiting for reverse pickup partner assignment.`
+        : `Status: ${String(o.fulfilmentStatus).replaceAll('_', ' ')} — review proof & complete decision.`,
+      actionLabel: needsReverseRider ? 'Assign Rider' : 'Review Return',
+      link: `/city-admin/orders/${o._id}`,
+      createdAt: o.updatedAt ?? new Date(),
+    });
+  }
+
+  for (const o of sellerConfirmBreaches) {
+    const mins = Math.max(10, Math.round((now - new Date(o.createdAt).getTime()) / 60_000));
+    items.push({
+      id: `seller-sla-${o._id}`,
       priority: 'high',
-      category: 'Assignment Needed',
-      title: `Order #${o.orderReference} ready for pickup`,
-      detail: `Awaiting Delivery Partner assignment for ${o.customerName}.`,
+      categoryKey: 'delivery_failure',
+      category: 'Seller Confirm Overdue',
+      title: `Seller hasn't confirmed #${o.orderReference} (${mins}m)`,
+      detail: `Customer ${o.customerName} is waiting — call seller to confirm or pack items.`,
+      actionLabel: 'Open Order',
       link: `/city-admin/orders/${o._id}`,
       createdAt: o.createdAt ?? new Date(),
     });
   }
-  for (const o of pendingReturns) {
+
+  for (const o of pendingPayments) {
     items.push({
-      id: `return-${o._id}`,
+      id: `payment-${o._id}`,
       priority: 'high',
-      category: 'Return & Refund',
-      title: `Return review needed on #${o.orderReference}`,
-      detail: `Status: ${o.fulfilmentStatus.replaceAll('_', ' ')} — review fault & verification.`,
+      categoryKey: 'payment_cash',
+      category: 'Payment Verification',
+      title: `Verify payment for #${o.orderReference} (₹${((o.totalPaise || 0) / 100).toFixed(2)})`,
+      detail: `Customer: ${o.customerName} · Method: ${String(o.paymentMethod || '').toUpperCase()}.`,
+      actionLabel: 'Verify Payment',
       link: `/city-admin/orders/${o._id}`,
-      createdAt: o.updatedAt ?? new Date(),
+      createdAt: o.createdAt ?? new Date(),
     });
   }
-  for (const t of openTickets) {
+
+  for (const cashRow of cashByPartnerAgg) {
+    const pName = partnerNameMap.get(String(cashRow._id)) || 'Delivery Partner';
     items.push({
-      id: `ticket-${t._id}`,
-      priority: t.priority === 'urgent' || t.priority === 'high' ? 'high' : 'medium',
-      category: 'Support / Escalation',
-      title: `Ticket ${t.ticketReference}: ${t.subject}`,
-      detail: `Priority: ${t.priority.toUpperCase()}`,
-      link: '/city-admin',
-      createdAt: t.createdAt ?? new Date(),
+      id: `cash-${cashRow._id}`,
+      priority: 'high',
+      categoryKey: 'payment_cash',
+      category: 'Cash Remittance Overdue',
+      title: `Collect ₹${((cashRow.totalPaise || 0) / 100).toFixed(2)} COD cash from ${pName}`,
+      detail: `${cashRow.count} delivered COD order(s) exceed ₹2,000 hub limit — complete PIN handover.`,
+      actionLabel: 'Collect Cash',
+      link: '/city-admin/remittance',
+      createdAt: cashRow.latestAt ?? new Date(),
     });
   }
-  for (const app of pendingPartnerApps) {
-    items.push({
-      id: `dp-app-${app._id}`,
-      priority: 'medium',
-      category: 'Delivery Partner',
-      title: `Partner verification pending: ${app.name}`,
-      detail: `Mobile: ${app.phoneE164} — review documents & hub induction.`,
-      link: '/city-admin/delivery-partners',
-      createdAt: app.createdAt ?? new Date(),
-    });
-  }
+
   for (const app of pendingSellerApps) {
     items.push({
       id: `seller-app-${app._id}`,
-      priority: 'medium',
-      category: 'Seller Approval',
-      title: `Seller application pending: ${app.shgName || app.representative}`,
-      detail: `Representative: ${app.representative}`,
-      link: '/city-admin/sellers',
+      priority: 'high',
+      categoryKey: 'seller_activation',
+      category: 'Seller Activation',
+      title: `Activate / review seller: ${app.shgName || app.representative}`,
+      detail: `Owner: ${app.representative} · Status: ${String(app.status).replaceAll('_', ' ')}.`,
+      actionLabel: 'Activate Seller',
+      link: '/city-admin/sellers?tab=approvals',
       createdAt: app.createdAt ?? new Date(),
     });
   }
+
   for (const p of pendingProducts) {
+    const sellerLabel = p.sellerId ? sellerNameMap.get(String(p.sellerId)) : undefined;
     items.push({
       id: `product-${p._id}`,
       priority: 'medium',
-      category: 'Product Approval',
-      title: `Product awaiting approval: ${p.name}`,
-      detail: 'Inspect photos, price, and stock before publishing.',
-      link: '/city-admin/products',
+      categoryKey: 'product_activation',
+      category: 'Product Activation',
+      title: `Approve & activate product: ${p.name}`,
+      detail: `${sellerLabel ? `Seller: ${sellerLabel} · ` : ''}Inspect photos, category, and Return ON/OFF before publishing.`,
+      actionLabel: 'Activate Product',
+      link: '/city-admin/products?approvalStatus=pending',
       createdAt: p.createdAt ?? new Date(),
     });
   }
 
-  sendData(res, { city, totalUnread: items.length, items });
+  for (const app of pendingPartnerApps) {
+    items.push({
+      id: `dp-app-${app._id}`,
+      priority: 'medium',
+      categoryKey: 'partner_activation',
+      category: 'Delivery Partner Activation',
+      title: `Verify & activate rider: ${app.name}`,
+      detail: `Mobile: ${app.phoneE164} · Status: ${String(app.status).replaceAll('_', ' ')} — review KYC & hub induction.`,
+      actionLabel: 'Verify Rider',
+      link: '/city-admin/delivery-partners',
+      createdAt: app.createdAt ?? new Date(),
+    });
+  }
+
+  for (const t of openTickets) {
+    items.push({
+      id: `ticket-${t._id}`,
+      priority: t.priority === 'critical' ? 'critical' : t.priority === 'high' ? 'high' : 'medium',
+      categoryKey: 'support_ticket',
+      category: 'Support / Complaint',
+      title: `Ticket ${t.ticketReference}: ${t.subject}`,
+      detail: `Priority: ${t.priority.toUpperCase()} — track or resolve escalation.`,
+      actionLabel: 'View Ticket',
+      link: '/city-admin',
+      createdAt: t.createdAt ?? new Date(),
+    });
+  }
+
+  const orderWorkTotal =
+    failedDeliveriesTotal +
+    unassignedReadyTotal +
+    riderTimeoutsTotal +
+    sellerConfirmBreachesTotal +
+    pendingReturnsTotal +
+    pendingPaymentsTotal;
+
+  const totalPendingWork =
+    orderWorkTotal +
+    pendingSellerAppsTotal +
+    pendingProductsTotal +
+    pendingPartnerAppsTotal +
+    cashRemittanceAlertCount +
+    openTicketsTotal;
+
+  const countsByCategory = {
+    rider_assignment: unassignedReadyTotal + riderTimeoutsTotal,
+    delivery_failure: failedDeliveriesTotal + sellerConfirmBreachesTotal,
+    product_activation: pendingProductsTotal,
+    seller_activation: pendingSellerAppsTotal,
+    partner_activation: pendingPartnerAppsTotal,
+    return_refund: pendingReturnsTotal,
+    payment_cash: pendingPaymentsTotal + cashRemittanceAlertCount,
+    support_ticket: openTicketsTotal,
+  };
+
+  const countsByRoute = {
+    '/city-admin/notifications': totalPendingWork,
+    '/city-admin/orders': orderWorkTotal,
+    '/city-admin/products': pendingProductsTotal,
+    '/city-admin/sellers': pendingSellerAppsTotal,
+    '/city-admin/delivery-partners': pendingPartnerAppsTotal,
+    '/city-admin/remittance': cashRemittanceAlertCount,
+  };
+
+  sendData(res, {
+    city,
+    totalUnread: totalPendingWork,
+    countsByCategory,
+    countsByRoute,
+    items,
+  });
+};
+
+// PRD Seller Policy §7.6: City Admin temporary Seller-authorized product editing (max 24h, expires on exit/logout)
+export const startCityAdminSellerEditSession: RequestHandler = async (req, res) => {
+  const city = cityScope(req);
+  const { sellerId } = z.object({ sellerId: z.string().regex(/^[a-f\d]{24}$/i) }).parse(req.params);
+  const { pin } = z.object({ pin: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit Seller authorization PIN.') }).strict().parse(req.body);
+  const actorId = authenticatedUserId(req);
+
+  const sellerUser = await User.findOne({ _id: sellerId, role: 'seller', assignedCity: cityFilter(city) }).select('_id name').lean();
+  if (!sellerUser) throw new AppError(404, 'NOT_FOUND', 'Seller not found in your assigned city.');
+
+  const sellerDoc = await Seller.findOne({ userId: sellerId }).select('+editAuthSession.pinHash editAuthSession');
+  if (!sellerDoc || !sellerDoc.editAuthSession?.pinHash || !sellerDoc.editAuthSession.expiresAt) {
+    throw new AppError(403, 'SELLER_AUTH_REQUIRED', 'Seller has not granted an active product editing authorization PIN.');
+  }
+  if (new Date(sellerDoc.editAuthSession.expiresAt).getTime() <= Date.now()) {
+    throw new AppError(403, 'SELLER_AUTH_EXPIRED', 'The Seller authorization PIN has expired. Ask Seller for a fresh authorization.');
+  }
+  const enteredHash = createHash('sha256').update(pin).digest('hex');
+  if (enteredHash !== sellerDoc.editAuthSession.pinHash) {
+    throw new AppError(403, 'INVALID_SELLER_AUTH_PIN', 'Invalid Seller authorization PIN.');
+  }
+
+  sellerDoc.editAuthSession.active = true;
+  sellerDoc.editAuthSession.authorizedCityAdminId = new mongoose.Types.ObjectId(actorId);
+  await sellerDoc.save();
+
+  await AuditLog.create([{
+    actorId,
+    action: 'city_admin.seller_edit_session_started',
+    resourceType: 'seller',
+    resourceId: sellerId,
+    metadata: { city, sellerName: sellerUser.name, expiresAt: sellerDoc.editAuthSession.expiresAt },
+  }]);
+
+  sendData(res, {
+    sellerId,
+    active: true,
+    scope: sellerDoc.editAuthSession.scope || 'add_and_edit_products',
+    expiresAt: sellerDoc.editAuthSession.expiresAt,
+  });
+};
+
+export const endCityAdminSellerEditSession: RequestHandler = async (req, res) => {
+  const city = cityScope(req);
+  const { sellerId } = z.object({ sellerId: z.string().regex(/^[a-f\d]{24}$/i) }).parse(req.params);
+  const actorId = authenticatedUserId(req);
+
+  const sellerDoc = await Seller.findOne({ userId: sellerId });
+  if (sellerDoc?.editAuthSession) {
+    sellerDoc.editAuthSession.active = false;
+    sellerDoc.editAuthSession.endedAt = new Date();
+    sellerDoc.editAuthSession.pinHash = '';
+    sellerDoc.editAuthSession.authorizedCityAdminId = null;
+    await sellerDoc.save();
+  }
+
+  await AuditLog.create([{
+    actorId,
+    action: 'city_admin.seller_edit_session_ended',
+    resourceType: 'seller',
+    resourceId: sellerId,
+    metadata: { city },
+  }]);
+
+  sendData(res, { sellerId, active: false, message: 'Authorized Seller editing session closed.' });
+};
+
+export const cityAdminAuthorizedUpdateSellerProduct: RequestHandler = async (req, res) => {
+  const city = cityScope(req);
+  const { sellerId, productId } = z.object({
+    sellerId: z.string().regex(/^[a-f\d]{24}$/i),
+    productId: z.string().regex(/^[a-f\d]{24}$/i),
+  }).parse(req.params);
+  const actorId = authenticatedUserId(req);
+
+  const sellerDoc = await Seller.findOne({ userId: sellerId }).select('editAuthSession');
+  const sess = sellerDoc?.editAuthSession;
+  if (
+    !sess ||
+    !sess.active ||
+    String(sess.authorizedCityAdminId) !== String(actorId) ||
+    !sess.expiresAt ||
+    new Date(sess.expiresAt).getTime() <= Date.now()
+  ) {
+    throw new AppError(403, 'SELLER_EDIT_AUTH_REQUIRED', 'An active Seller OTP/PIN authorization session is required to edit Seller products.');
+  }
+
+  const input = z.object({
+    name: z.string().trim().min(1).max(160).optional(),
+    description: z.string().trim().min(1).max(5000).optional(),
+    pricePaise: z.number().int().min(1).max(100_000_000).optional(),
+    stock: z.number().int().min(0).optional(),
+  }).strict().parse(req.body);
+
+  const product = await Product.findOne({ _id: productId, sellerId, isArchived: false });
+  if (!product) throw new AppError(404, 'NOT_FOUND', 'Product not found for this Seller.');
+
+  if (input.name !== undefined) product.name = input.name;
+  if (input.description !== undefined) product.description = input.description;
+  if (input.pricePaise !== undefined) product.pricePaise = input.pricePaise;
+  if (input.stock !== undefined) product.stock = input.stock;
+  await product.save();
+
+  await AuditLog.create([{
+    actorId,
+    action: 'city_admin.authorized_seller_product_updated',
+    resourceType: 'product',
+    resourceId: productId,
+    metadata: { city, sellerId, changedFields: Object.keys(input) },
+  }]);
+
+  sendData(res, product);
 };

@@ -34,7 +34,7 @@ describe('Quicky Unified Authentication, Account Linking & Seller Access (Tests 
   });
 
   it('Test A & B: New mobile OTP creates basic customer account; returning mobile OTP opens same account and preserves profile', async () => {
-    const phone = testPhones[0];
+    const phone = testPhones[0]!;
 
     const sendRes = await request(app).post('/api/v1/auth/send-otp').send({ phone });
     expect(sendRes.status).toBe(200);
@@ -68,9 +68,9 @@ describe('Quicky Unified Authentication, Account Linking & Seller Access (Tests 
   });
 
   it('Test C & F: Verified email linking and Email OTP login open the exact same account and prevent duplicate linking', async () => {
-    const phoneA = testPhones[0];
-    const phoneB = testPhones[1];
-    const emailA = testEmails[0];
+    const phoneA = testPhones[0]!;
+    const phoneB = testPhones[1]!;
+    const emailA = testEmails[0]!;
 
     // Sign in User A via mobile OTP
     await request(app).post('/api/v1/auth/send-otp').send({ phone: phoneA });
@@ -120,9 +120,9 @@ describe('Quicky Unified Authentication, Account Linking & Seller Access (Tests 
   });
 
   it('Test D, E & H: Seller registration links to existing user (pending), City Admin approval activates Seller role, both mobile & email open same Seller account', async () => {
-    const sellerPhone = testPhones[2];
-    const sellerEmail = testEmails[1];
-    const cityAdminPhone = testPhones[3];
+    const sellerPhone = testPhones[2]!;
+    const sellerEmail = testEmails[1]!;
+    const cityAdminPhone = testPhones[3]!;
 
     // 1. User enters via Mobile OTP as basic customer
     await request(app).post('/api/v1/auth/send-otp').send({ phone: sellerPhone });
@@ -156,9 +156,9 @@ describe('Quicky Unified Authentication, Account Linking & Seller Access (Tests 
         phone: sellerPhone,
         city: 'Damoh',
         address: 'Main Market Road, Damoh',
-        categoryId: 'handicrafts-decor',
-        subcategoryId: 'clay-terracotta',
-        productType: 'Terracotta Diya',
+        categoryId: 'home-and-living',
+        subcategoryId: 'home-decor-handicrafts',
+        productType: 'Terracotta decorative item',
       });
     expect(applyRes.status).toBe(201);
     expect(applyRes.body.data.status).toBe('pending');
@@ -182,7 +182,6 @@ describe('Quicky Unified Authentication, Account Linking & Seller Access (Tests 
     // 3. City Admin approves application
     await User.create({
       phoneE164: cityAdminPhone,
-      phone: cityAdminPhone,
       name: 'Damoh City Admin',
       role: 'city_admin',
       assignedCity: 'Damoh',
@@ -222,8 +221,9 @@ describe('Quicky Unified Authentication, Account Linking & Seller Access (Tests 
   });
 
   it('Test G: Invalid OTP, OTP reuse, unverified email, invalid phone, and temporary lockout are handled securely', async () => {
-    const phone = testPhones[0];
-    const unverifiedEmail = testEmails[2];
+    const phone = testPhones[0]!;
+    const lockPhone = testPhones[1]!;
+    const unverifiedEmail = testEmails[2]!;
 
     // Invalid phone rejected
     const badPhone = await request(app).post('/api/v1/auth/send-otp').send({ phone: '12345' });
@@ -243,12 +243,12 @@ describe('Quicky Unified Authentication, Account Linking & Seller Access (Tests 
     expect(reuse.status).toBe(400);
 
     // 5 consecutive wrong OTPs trigger temporary lockout (429)
-    await request(app).post('/api/v1/auth/send-otp').send({ phone });
+    await request(app).post('/api/v1/auth/send-otp').send({ phone: lockPhone });
     for (let i = 0; i < 4; i++) {
-      const fail = await request(app).post('/api/v1/auth/verify-otp').send({ phone, otp: '000000' });
+      const fail = await request(app).post('/api/v1/auth/verify-otp').send({ phone: lockPhone, otp: '000000' });
       expect(fail.status).toBe(400);
     }
-    const locked = await request(app).post('/api/v1/auth/verify-otp').send({ phone, otp: '000000' });
+    const locked = await request(app).post('/api/v1/auth/verify-otp').send({ phone: lockPhone, otp: '000000' });
     expect(locked.status).toBe(429);
     expect(locked.body.error.code).toBe('OTP_LOCKED');
   });

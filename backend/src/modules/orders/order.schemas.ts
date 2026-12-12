@@ -45,7 +45,7 @@ export const createOrderSchema = z.object({
   address: addressSchema.optional(),
   deliveryInstructions: z.string().trim().max(500).optional(),
   items: z.array(orderItemSchema).min(1).max(30),
-  paymentMethod: z.enum(['upi', 'cash', 'card', 'netbanking', 'doorstep_upi', 'razorpay']),
+  paymentMethod: z.enum(['upi', 'cash', 'card', 'netbanking', 'doorstep_upi', 'razorpay', 'payu']),
   expectedDeliveryFeePaise: z.number().int().min(0).max(100_000_000).optional(),
 }).strict().superRefine((order, context) => {
   if (order.fulfilmentMethod === 'delivery' && !order.address) {
@@ -103,16 +103,26 @@ export const customerBankAccountSchema = z.object({
   }
 });
 export const returnRequestInputSchema = z.object({
+  orderItemId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
+  productId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
+  variantId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
+  quantity: z.number().int().min(1).optional(),
+  requestType: z.enum(['return', 'complaint']).optional(),
   reasonCode: z.enum(RETURN_REASON_CODES),
   reasonText: z.string().trim().min(3).max(800),
-  boxConditionImages: z.array(z.string().trim().min(1)).min(1, 'Upload at least 1 outer box condition image').max(6),
-  productFaultImages: z.array(z.string().trim().min(1)).min(1, 'Upload at least 1 product fault/discrepancy image').max(6),
+  boxConditionImages: z.array(z.string().trim().min(1)).max(6).default([]),
+  productFaultImages: z.array(z.string().trim().min(1)).max(6).default([]),
+}).strict();
+export const cancelReturnRequestSchema = z.object({
+  returnId: z.string().trim().min(3).max(64).optional(),
+  reason: z.string().trim().min(3).max(500).default('Customer cancelled return request before pickup assignment.'),
 }).strict();
 export const sellerPreDispatchInspectionSchema = z.object({
   imageUrls: z.array(z.string().trim().min(1)).length(5, 'Exactly 5 pre-dispatch inspection images are required'),
   inspectionNote: z.string().trim().max(500).optional(),
 }).strict();
 export const cityAdminReturnArbitrationSchema = z.object({
+  returnId: z.string().trim().min(3).max(64).optional(),
   decision: z.enum(['approved', 'rejected']),
   faultAttribution: z.enum(RETURN_FAULT_ATTRIBUTIONS).optional(),
   penaltyAmountRupees: z.number().min(0).max(100000).optional(),
@@ -142,6 +152,7 @@ export const cityAdminResolveDeliveryFailureSchema = z.object({
 
 export const reverseOrderPartnerStatusSchema = z.object({
   status: z.enum(['return_picked_up', 'return_delivered_to_seller']),
+  returnId: z.string().trim().min(3).max(64).optional(),
   note: z.string().trim().max(500).optional(),
 }).strict();
 export const cancellationReviewSchema = z.object({

@@ -20,7 +20,7 @@ import { QuickyStatePanel, QuickyStatusBadge } from './QuickyPrimitives';
 import { displayQuickyError } from './quickyFormat';
 
 interface QuickyShopPageProps {
-  onAddToCart: (product: Product, quantity: number) => void;
+  onAddToCart: (product: Product, quantity: number, variantId?: string) => void;
 }
 
 export function QuickyShopPage({ onAddToCart }: QuickyShopPageProps) {
@@ -86,7 +86,7 @@ export function QuickyShopPage({ onAddToCart }: QuickyShopPageProps) {
 
     const params = new URLSearchParams({
       page: String(activePage),
-      limit: '16',
+      limit: '24',
       sort: activeSort,
       browseMode,
       locality: selectedLocality.name,
@@ -141,7 +141,7 @@ export function QuickyShopPage({ onAddToCart }: QuickyShopPageProps) {
       if (priceRange === '500_1000' && (priceRupees < 500 || priceRupees > 1000)) return false;
       if (priceRange === 'over_1000' && priceRupees <= 1000) return false;
       if (selectedBrand && (p.brand?.trim() || '') !== selectedBrand) return false;
-      if (inStockOnly && (p.isOutOfStock || (p.stock ?? 0) <= 0)) return false;
+      if (inStockOnly && (p.isOutOfStock ?? (p.totalStock ?? p.stock ?? 0) <= 0)) return false;
       if (openShopsOnly && p.isShopOpen === false) return false;
       return true;
     });
@@ -555,7 +555,7 @@ export function QuickyShopPage({ onAddToCart }: QuickyShopPageProps) {
               <QuickyProductCard
                 key={product._id || product.slug}
                 product={product}
-                onAddToCart={(p, qty) => onAddToCart(p, qty)}
+                onAddToCart={(p, qty, variantId) => onAddToCart(p, qty, variantId)}
               />
             ))}
           </div>

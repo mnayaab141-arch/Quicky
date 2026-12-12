@@ -54,7 +54,7 @@ export function QuickyCheckoutPage({ lines, onClearCart }: QuickyCheckoutPagePro
   const [addressModalOpen, setAddressModalOpen] = useState(false);
 
   const [customerName, setCustomerName] = useState(user?.name || '');
-  const [paymentMethod, setPaymentMethod] = useState<PaymentChoice>('upi');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentChoice>('cash');
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -118,7 +118,7 @@ export function QuickyCheckoutPage({ lines, onClearCart }: QuickyCheckoutPagePro
           unitPricePaise: buyNowLine.product.pricePaise,
           lineTotalPaise: buyNowLine.product.pricePaise * buyNowLine.quantity,
         }]
-      : serverCart && serverCart.items.length > 0
+      : serverCart
         ? serverCart.items.map((item) => ({
             productId: item.productId,
             variantId: item.variantId ?? undefined,
@@ -243,7 +243,8 @@ export function QuickyCheckoutPage({ lines, onClearCart }: QuickyCheckoutPagePro
   const totalPayablePaise = deliveryFeePaise !== null ? (quote?.totalPaise ?? (itemsSubtotalPaise + deliveryFeePaise)) : null;
   const canPlaceOrder = Boolean(!submitting && !quoteLoading && selectedAddress && deliveryFeePaise !== null && !quoteError);
 
-  const allowOnline = serviceArea?.upiEnabled !== false;
+  // shortcut: online prepaid checkout hidden until PayU gateway credentials are connected; re-enable once PayU is live
+  const allowOnline = false;
   const allowCash = serviceArea?.cashEnabled !== false;
   const allowDoorstepUpi = serviceArea?.upiEnabled !== false;
 
@@ -719,6 +720,10 @@ export function QuickyCheckoutPage({ lines, onClearCart }: QuickyCheckoutPagePro
                 </div>
               </label>
             )}
+
+            <p style={{ margin: '0.15rem 0 0', fontSize: '0.73rem', color: 'var(--q-text-muted)' }}>
+              Pay at your doorstep via Cash or UPI QR. Online prepaid payment will be enabled once our payment gateway is live.
+            </p>
           </div>
         </section>
 
@@ -834,7 +839,7 @@ export function QuickyCheckoutPage({ lines, onClearCart }: QuickyCheckoutPagePro
                   : totalPayablePaise === null
                     ? 'Delivery Charge Required to Place Order'
                     : paymentMethod === 'upi'
-                      ? `Pay ${formatINR(totalPayablePaise)} via Razorpay`
+                      ? `Pay ${formatINR(totalPayablePaise)} Online`
                       : `Place Order • ${formatINR(totalPayablePaise)}`}
             </span>
           </button>

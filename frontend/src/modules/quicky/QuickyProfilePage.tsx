@@ -24,7 +24,7 @@ import { useAuth } from '../../AuthContext';
 import { AddressBook, formatAddress } from '../../AddressBook';
 import type { Address, CustomerBankAccount, Order, ServiceArea } from '../../types';
 import { QuickyStatePanel } from './QuickyPrimitives';
-import { displayQuickyError, formatINR, isCustomerProfileComplete, normalizePhoneE164, workspacePathForRole } from './quickyFormat';
+import { displayQuickyError, formatINR, hasActiveDeliveryPortalAccess, isCustomerProfileComplete, normalizePhoneE164, workspacePathForRole } from './quickyFormat';
 
 interface ProfileLocationState {
   onboarding?: boolean;
@@ -587,8 +587,10 @@ export function QuickyProfilePage({ forceOnboarding = false }: { forceOnboarding
       : existingBank.upiId || 'Linked for refunds'
     : 'Not added yet';
 
-  const hubPath = user.role !== 'customer' ? workspacePathForRole(user.role) : '/seller';
-  const hubLabel = user.role !== 'customer' ? `${user.role.replace(/_/g, ' ')} Hub` : 'Seller Hub';
+  const isSuspendedDeliveryPartner = user.role === 'delivery_partner' && !hasActiveDeliveryPortalAccess(user);
+  const effectiveHubRole = isSuspendedDeliveryPartner ? 'customer' : user.role;
+  const hubPath = effectiveHubRole !== 'customer' ? workspacePathForRole(effectiveHubRole, user) : '/seller';
+  const hubLabel = effectiveHubRole !== 'customer' ? `${effectiveHubRole.replace(/_/g, ' ')} Hub` : 'Seller Hub';
 
   return (
     <div className="q-page">

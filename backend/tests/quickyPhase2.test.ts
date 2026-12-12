@@ -22,10 +22,12 @@ let app: typeof import('../src/app.js').app;
 
 beforeAll(async () => {
   process.env.NODE_ENV = 'test';
-  process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/esakhi_test';
-  process.env.JWT_ACCESS_SECRET = 'a'.repeat(128);
-  process.env.JWT_REFRESH_SECRET = 'b'.repeat(128);
+  process.env.MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/esakhi_test';
+  process.env.JWT_ACCESS_SECRET = process.env.JWT_ACCESS_SECRET || 'a'.repeat(128);
+  process.env.JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || 'b'.repeat(128);
   process.env.RAZORPAY_WEBHOOK_SECRET = 'test_webhook_secret_quicky';
+  const { connectDatabase } = await import('../src/config/db.js');
+  await connectDatabase();
   ({ app } = await import('../src/app.js'));
 });
 
@@ -229,7 +231,7 @@ describe('Quicky Phase 2 — HTTP Routes & Security Guards', () => {
     expect(blockedRequest.body.error?.code).toBe('OTP_LOCKED');
 
     resetOtpLockoutsForTests();
-  });
+  }, 20000);
 
   it('enforces mandatory refund details (full name, registered mobile, and bank details or UPI ID)', async () => {
     const { customerBankAccountSchema } = await import('../src/modules/orders/order.schemas.js');

@@ -1,40 +1,19 @@
-import { createContext, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, createContext, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent, ReactNode } from 'react';
 import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ApiError, api, getAccessToken, onSessionRefresh, refreshSession, resolveProductImageUrl, setAccessToken } from './api';
-import type { AuditLogEntry, CityAdminDeliveryPartner, CityAdminOrder, CityAdminProduct, DeliveryPricingConfig, Locality, Order, Product, Settings, SuperAdminOrder, User } from './types';
+import type { AdminCommissionRatesResponse, AuditLogEntry, CityAdminDeliveryPartner, CityAdminOrder, CityAdminProduct, DeliveryPricingConfig, HydratedCart, HydratedCartLine, Locality, Order, Product, Settings, SuperAdminOrder, User } from './types';
 import { autoRegisterPushNotifications } from './pushNotifications';
 import type { ForegroundPushMessage } from './pushNotifications';
-import { CityAdminLiveTracker } from './CityAdminLiveTracker';
-import { CityAdminCashRemittanceDesk } from './CityAdminCashRemittanceDesk';
-import { CityAdminReportsPage } from './modules/cityAdmin/CityAdminReportsPage';
-import { CityAdminDeliveryPartnerForm } from './modules/cityAdmin/CityAdminDeliveryPartnerForm';
-import { CityAdminPartnerDetailModal } from './modules/cityAdmin/CityAdminPartnerDetailModal';
-import { CityAdminRemunerationPage } from './modules/cityAdmin/CityAdminRemunerationPage';
-import { CityAdminNotificationsPage } from './modules/cityAdmin/CityAdminNotificationsPage';
-import { CityAdminCashSettlementPage } from './modules/cityAdmin/CityAdminCashSettlementPage';
-import { SuperAdminCashSettlementsPanel } from './modules/superAdmin/SuperAdminCashSettlementsPanel';
-import { OrderReceiptsModal } from './components/OrderReceiptsModal';
+import {
+  CityAdminParentOrderBreakdown,
+  CityAdminProductChangesPanel,
+  CityAdminSellerActivityPanel,
+} from './modules/cityAdmin/CityAdminActivityPanels';
 import { QuickyLogo } from './modules/quicky/QuickyLogo';
 import { QuickyThemeToggle } from './modules/quicky/QuickyPrimitives';
-import './styles/city-admin.css';
-import { DeliveryPartnerCockpit } from './modules/delivery/DeliveryPartnerCockpit';
-import { SellerPortal } from './modules/seller/SellerPortal';
-import { SellerOnboardingWizard } from './pages/seller/SellerOnboardingWizard';
 import { BazaarProvider } from './modules/bazaar/BazaarContext';
 import { ClosedShopNoticeModal } from './modules/bazaar/BazaarComponents';
-import {
-  CityAdminDeliveryResolutionPanel,
-} from './DeliveryEscalationSystem';
-import {
-  CityAdminDisputeArbitrationPanel,
-  SuperAdminRefundsAndSettlementsView,
-} from './ReturnDisputeSystem';
-import {
-  SuperAdminSupportDeskPage,
-  SuperAdminAssistedPayoutDeskPage,
-  CityAdminRaiseTicketModal,
-} from './SuperAdminWorkspace';
 import { AuthContext, useAuth } from './AuthContext';
 import { QuickyHeader } from './modules/quicky/QuickyHeader';
 import { QuickyFooter } from './modules/quicky/QuickyFooter';
@@ -53,9 +32,32 @@ import {
   QuickyContactPage,
   QuickyPrivacyPage,
   QuickyReturnsPolicyPage,
+  QuickySellerPoliciesPage,
   QuickyTermsPage,
 } from './modules/quicky/QuickyInfoPages';
 import { DeliveryPartnerCityAdminOnlyPage } from './modules/quicky/RoleGuards';
+import { hasActiveDeliveryPortalAccess } from './modules/quicky/quickyFormat';
+
+// Route-level code splitting for heavy portals, maps, and admin desks
+const CityAdminLiveTracker = lazy(() => import('./CityAdminLiveTracker').then((m) => ({ default: m.CityAdminLiveTracker })));
+const CityAdminCashRemittanceDesk = lazy(() => import('./CityAdminCashRemittanceDesk').then((m) => ({ default: m.CityAdminCashRemittanceDesk })));
+const CityAdminReportsPage = lazy(() => import('./modules/cityAdmin/CityAdminReportsPage').then((m) => ({ default: m.CityAdminReportsPage })));
+const CityAdminDeliveryPartnerForm = lazy(() => import('./modules/cityAdmin/CityAdminDeliveryPartnerForm').then((m) => ({ default: m.CityAdminDeliveryPartnerForm })));
+const CityAdminPartnerDetailModal = lazy(() => import('./modules/cityAdmin/CityAdminPartnerDetailModal').then((m) => ({ default: m.CityAdminPartnerDetailModal })));
+const CityAdminRemunerationPage = lazy(() => import('./modules/cityAdmin/CityAdminRemunerationPage').then((m) => ({ default: m.CityAdminRemunerationPage })));
+const CityAdminNotificationsPage = lazy(() => import('./modules/cityAdmin/CityAdminNotificationsPage').then((m) => ({ default: m.CityAdminNotificationsPage })));
+const CityAdminCashSettlementPage = lazy(() => import('./modules/cityAdmin/CityAdminCashSettlementPage').then((m) => ({ default: m.CityAdminCashSettlementPage })));
+const SuperAdminCashSettlementsPanel = lazy(() => import('./modules/superAdmin/SuperAdminCashSettlementsPanel').then((m) => ({ default: m.SuperAdminCashSettlementsPanel })));
+const OrderReceiptsModal = lazy(() => import('./components/OrderReceiptsModal').then((m) => ({ default: m.OrderReceiptsModal })));
+const DeliveryPartnerCockpit = lazy(() => import('./modules/delivery/DeliveryPartnerCockpit').then((m) => ({ default: m.DeliveryPartnerCockpit })));
+const SellerPortal = lazy(() => import('./modules/seller/SellerPortal').then((m) => ({ default: m.SellerPortal })));
+const SellerOnboardingWizard = lazy(() => import('./pages/seller/SellerOnboardingWizard').then((m) => ({ default: m.SellerOnboardingWizard })));
+const CityAdminDeliveryResolutionPanel = lazy(() => import('./DeliveryEscalationSystem').then((m) => ({ default: m.CityAdminDeliveryResolutionPanel })));
+const CityAdminDisputeArbitrationPanel = lazy(() => import('./ReturnDisputeSystem').then((m) => ({ default: m.CityAdminDisputeArbitrationPanel })));
+const SuperAdminRefundsAndSettlementsView = lazy(() => import('./ReturnDisputeSystem').then((m) => ({ default: m.SuperAdminRefundsAndSettlementsView })));
+const SuperAdminSupportDeskPage = lazy(() => import('./SuperAdminWorkspace').then((m) => ({ default: m.SuperAdminSupportDeskPage })));
+const SuperAdminAssistedPayoutDeskPage = lazy(() => import('./SuperAdminWorkspace').then((m) => ({ default: m.SuperAdminAssistedPayoutDeskPage })));
+const CityAdminRaiseTicketModal = lazy(() => import('./SuperAdminWorkspace').then((m) => ({ default: m.CityAdminRaiseTicketModal })));
 
 type CartLine = { product: Product; quantity: number; variantId?: string; unavailable?: boolean };
 type CartContextValue = {
@@ -70,6 +72,69 @@ const CartContext = createContext<CartContextValue | null>(null);
 
 function productKey(line: Pick<CartLine, 'product' | 'variantId'>): string {
   return `${line.product._id ?? line.product.id}:${line.variantId ?? 'base'}`;
+}
+
+const GUEST_CART_STORAGE_KEY = 'quicky-cart:guest';
+function userCartStorageKey(userId: string): string {
+  return `quicky-cart:user:${userId}`;
+}
+
+function readStoredCart(storage: Storage, key: string): CartLine[] {
+  try {
+    const stored: unknown = JSON.parse(storage.getItem(key) || '[]');
+    return Array.isArray(stored) ? stored.filter(isCartLine) : [];
+  } catch {
+    return [];
+  }
+}
+
+function hydratedLineToCartLine(item: HydratedCartLine): CartLine {
+  const product: Product = {
+    _id: item.productId,
+    id: item.productId,
+    name: item.productName,
+    slug: item.slug || item.productId,
+    description: '',
+    category: '',
+    categoryId: '',
+    categoryName: '',
+    subcategoryId: '',
+    subcategoryName: '',
+    productType: '',
+    isFoodProduct: false,
+    classificationStatus: 'classified',
+    approvalStatus: 'approved',
+    foodComplianceStatus: 'not_required',
+    pricePaise: item.currentUnitPricePaise,
+    stock: item.availableStock,
+    lowStockThreshold: 5,
+    isActive: !item.isUnavailable,
+    isArchived: false,
+    imageUrls: item.imageUrl ? [item.imageUrl] : [],
+    sellerId: item.sellerId ?? undefined,
+    shopName: item.shopName,
+    isShopOpen: item.isShopOpen,
+    nextOpenTime: item.nextOpenTime,
+    minOrderQuantity: item.effectiveMinQuantity,
+    variants: item.variantId
+      ? [
+          {
+            _id: item.variantId,
+            sku: item.variantSku ?? '',
+            attributes: item.variantAttributes ?? {},
+            pricePaise: item.currentUnitPricePaise,
+            stock: item.availableStock,
+            imageUrls: item.imageUrl ? [item.imageUrl] : [],
+          },
+        ]
+      : [],
+  };
+  return {
+    product,
+    quantity: item.quantity,
+    ...(item.variantId ? { variantId: item.variantId } : {}),
+    ...(item.isUnavailable ? { unavailable: true } : {}),
+  };
 }
 
 function isCartLine(value: unknown): value is CartLine {
@@ -117,7 +182,10 @@ function useLoad<T>(load: () => Promise<T>, dependencies: unknown[] = EMPTY_DEPE
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const inFlightRef = useRef(false);
   const reload = useCallback(async (showLoading = true) => {
+    if (!showLoading && inFlightRef.current) return;
+    inFlightRef.current = true;
     if (showLoading) setLoading(true);
     setError('');
     try {
@@ -125,6 +193,7 @@ function useLoad<T>(load: () => Promise<T>, dependencies: unknown[] = EMPTY_DEPE
     } catch (cause) {
       setError(displayError(cause));
     } finally {
+      inFlightRef.current = false;
       if (showLoading) setLoading(false);
     }
   // dependencies intentionally identify the request inputs.
@@ -134,16 +203,26 @@ function useLoad<T>(load: () => Promise<T>, dependencies: unknown[] = EMPTY_DEPE
   return { data, error, loading, reload, setData };
 }
 
-function useRefreshOnFocus(reload: (showLoading?: boolean) => Promise<void>): void {
+function useRefreshOnFocus(reload: (showLoading?: boolean) => Promise<void>, intervalMs = 30_000): void {
+  const lastTriggeredRef = useRef(Date.now());
   useEffect(() => {
-    const refresh = () => { void reload(false); };
-    const timer = window.setInterval(refresh, 5_000);
-    window.addEventListener('focus', refresh);
+    const refresh = (minGapMs = 0) => {
+      if (document.hidden) return;
+      const now = Date.now();
+      if (minGapMs > 0 && now - lastTriggeredRef.current < minGapMs) return;
+      lastTriggeredRef.current = now;
+      void reload(false);
+    };
+    const timer = window.setInterval(() => refresh(0), intervalMs);
+    const onFocusOrVisible = () => refresh(10_000);
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
     return () => {
       window.clearInterval(timer);
-      window.removeEventListener('focus', refresh);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
-  }, [reload]);
+  }, [reload, intervalMs]);
 }
 
 function App(): ReactNode {
@@ -155,13 +234,11 @@ function App(): ReactNode {
     return saved === 'dark' ? 'dark' : 'light';
   });
   const [lines, setLines] = useState<CartLine[]>(() => {
-    try {
-      const stored: unknown = JSON.parse(localStorage.getItem('esakhi-cart') || '[]');
-      return Array.isArray(stored) ? stored.filter(isCartLine) : [];
-    } catch {
-      return [];
-    }
+    // Clear legacy global cart key so items never leak across different user accounts.
+    try { localStorage.removeItem('esakhi-cart'); } catch { /* ignore */ }
+    return readStoredCart(sessionStorage, GUEST_CART_STORAGE_KEY);
   });
+  const activeCartOwnerRef = useMemo(() => ({ current: '__init__' as string | null }), []);
 
   const reloadUser = useCallback(async () => {
     const me = await api.me();
@@ -179,7 +256,14 @@ function App(): ReactNode {
     } finally {
       setAccessToken(null);
       setUser(null);
+      try { sessionStorage.removeItem(GUEST_CART_STORAGE_KEY); } catch { /* ignore */ }
+      setLines([]);
     }
+  }, []);
+
+  const syncLinesFromServerCart = useCallback((cart: HydratedCart) => {
+    const nextLines = (cart.items || []).map(hydratedLineToCartLine);
+    setLines(nextLines);
   }, []);
 
   const add = useCallback((product: Product, quantity = 1, variantId?: string) => {
@@ -195,9 +279,12 @@ function App(): ReactNode {
     });
     const productId = getId(product);
     if (user && productId) {
-      void api.addCartItem({ productId, ...(variantId ? { variantId } : {}), quantity }).catch(() => {});
+      void api
+        .addCartItem({ productId, ...(variantId ? { variantId } : {}), quantity })
+        .then(syncLinesFromServerCart)
+        .catch(() => {});
     }
-  }, [user]);
+  }, [user, syncLinesFromServerCart]);
 
   const setQuantity = useCallback((key: string, quantity: number) => {
     setLines((existing) =>
@@ -248,9 +335,66 @@ function App(): ReactNode {
     localStorage.setItem('esakhi-theme', resolved);
   }, [theme]);
 
+  const signedInUserId = user?.id ?? null;
+
+  // Keep each user's cart strictly isolated: hydrate from the signed-in user's own server cart
   useEffect(() => {
-    localStorage.setItem('esakhi-cart', JSON.stringify(lines));
-  }, [lines]);
+    if (!ready) return;
+    let active = true;
+    activeCartOwnerRef.current = signedInUserId;
+
+    if (!signedInUserId) {
+      setLines(readStoredCart(sessionStorage, GUEST_CART_STORAGE_KEY));
+      return () => { active = false; };
+    }
+
+    // Show this user's own cached cart immediately while fetching authoritative MongoDB cart
+    setLines(readStoredCart(localStorage, userCartStorageKey(signedInUserId)));
+
+    const syncUserCart = async () => {
+      try {
+        const guestLines = readStoredCart(sessionStorage, GUEST_CART_STORAGE_KEY);
+        let serverCart: HydratedCart;
+        if (guestLines.length > 0) {
+          const payload = guestLines
+            .map((l) => ({
+              productId: getId(l.product),
+              ...(l.variantId ? { variantId: l.variantId } : {}),
+              quantity: l.quantity,
+            }))
+            .filter((item) => Boolean(item.productId));
+          serverCart = payload.length > 0 ? await api.mergeCart(payload) : await api.getCart();
+          try { sessionStorage.removeItem(GUEST_CART_STORAGE_KEY); } catch { /* ignore */ }
+        } else {
+          serverCart = await api.getCart();
+        }
+        if (!active) return;
+        const nextLines = (serverCart.items || []).map(hydratedLineToCartLine);
+        setLines(nextLines);
+        try { localStorage.setItem(userCartStorageKey(signedInUserId), JSON.stringify(nextLines)); } catch { /* ignore */ }
+      } catch {
+        // Keep this user's cached cart on transient network errors
+      }
+    };
+
+    void syncUserCart();
+    return () => { active = false; };
+  }, [ready, signedInUserId, activeCartOwnerRef]);
+
+  useEffect(() => {
+    if (!ready) return;
+    // Prevent writing previous user's lines under a newly switched user's key before sync runs
+    if (activeCartOwnerRef.current !== signedInUserId) return;
+    try {
+      if (signedInUserId) {
+        localStorage.setItem(userCartStorageKey(signedInUserId), JSON.stringify(lines));
+      } else {
+        sessionStorage.setItem(GUEST_CART_STORAGE_KEY, JSON.stringify(lines));
+      }
+    } catch {
+      /* ignore storage quota errors */
+    }
+  }, [lines, ready, signedInUserId, activeCartOwnerRef]);
 
   useEffect(() => {
     let active = true;
@@ -304,7 +448,6 @@ function App(): ReactNode {
   }, []);
 
   const [pushToast, setPushToast] = useState<ForegroundPushMessage | null>(null);
-  const signedInUserId = user?.id;
   useEffect(() => {
     if (!signedInUserId) return;
     void autoRegisterPushNotifications(api.registerPushToken, setPushToast);
@@ -349,6 +492,7 @@ function App(): ReactNode {
             />
           )}
           <main id="main-content">
+            <Suspense fallback={<div className="page-container"><Loading label="Loading page…" /></div>}>
             <Routes>
               <Route path="/" element={<QuickyHomePage theme={theme} onAddToCart={add} />} />
               <Route path="/shop" element={<QuickyShopPage onAddToCart={add} />} />
@@ -363,11 +507,12 @@ function App(): ReactNode {
               <Route path="/terms" element={<QuickyTermsPage />} />
               <Route path="/privacy" element={<QuickyPrivacyPage />} />
               <Route path="/returns-policy" element={<QuickyReturnsPolicyPage />} />
+              <Route path="/seller-policies" element={<QuickySellerPoliciesPage />} />
               <Route path="/service-area" element={<ServiceAreaPage />} />
               <Route path="/help" element={<QuickyHelpPage />} />
               <Route path="/sign-in" element={<QuickySignInPage theme={theme} cartLines={lines} onAddToCart={add} />} />
               <Route path="/signin" element={<Navigate to="/sign-in" replace />} />
-              <Route path="/cart" element={<QuickyCartPage lines={lines} onSetQuantity={setQuantity} onRemove={remove} onClear={clear} />} />
+              <Route path="/cart" element={<QuickyCartPage lines={lines} onSetQuantity={setQuantity} onRemove={remove} onClear={clear} onSyncServerCart={syncLinesFromServerCart} />} />
               <Route path="/checkout" element={<QuickyCheckoutPage lines={lines} onClearCart={clear} />} />
               <Route path="/complete-profile" element={<QuickyProfilePage forceOnboarding />} />
               <Route path="/account" element={<QuickyProfilePage />} />
@@ -378,14 +523,16 @@ function App(): ReactNode {
               <Route path="/delivery-partner/apply" element={<DeliveryPartnerCityAdminOnlyPage />} />
               <Route path="/delivery" element={<Navigate to="/delivery-partner" replace />} />
               <Route path="/delivery-partner" element={<DeliveryPartnerGate><DeliveryPartnerCockpitPage /></DeliveryPartnerGate>} />
-              <Route path="/seller" element={<SellerGate><SellerPortal /></SellerGate>} />
+              <Route path="/seller" element={<SellerGate><SellerPortal theme={theme} onThemeChange={setTheme} /></SellerGate>} />
               <Route path="/seller/apply" element={<SellerOnboardingWizard />} />
               <Route path="/seller/onboarding" element={<SellerOnboardingWizard />} />
-              <Route path="/seller/orders" element={<SellerGate><SellerPortal initialView="orders" /></SellerGate>} />
-              <Route path="/seller/products" element={<SellerGate><SellerPortal initialView="products" /></SellerGate>} />
-              <Route path="/seller/products/new" element={<SellerGate><SellerPortal initialView="new_product" /></SellerGate>} />
-              <Route path="/seller/passbook" element={<SellerGate><SellerPortal initialView="passbook" /></SellerGate>} />
-              <Route path="/seller/profile" element={<SellerGate><SellerPortal initialView="profile" /></SellerGate>} />
+              <Route path="/seller/orders" element={<SellerGate><SellerPortal initialView="orders" theme={theme} onThemeChange={setTheme} /></SellerGate>} />
+              <Route path="/seller/products" element={<SellerGate><SellerPortal initialView="products" theme={theme} onThemeChange={setTheme} /></SellerGate>} />
+              <Route path="/seller/products/new" element={<SellerGate><SellerPortal initialView="new_product" theme={theme} onThemeChange={setTheme} /></SellerGate>} />
+              <Route path="/seller/products/bulk" element={<SellerGate><SellerPortal initialView="bulk_upload" theme={theme} onThemeChange={setTheme} /></SellerGate>} />
+              <Route path="/seller/passbook" element={<SellerGate><SellerPortal initialView="passbook" theme={theme} onThemeChange={setTheme} /></SellerGate>} />
+              <Route path="/seller/profile" element={<SellerGate><SellerPortal initialView="profile" theme={theme} onThemeChange={setTheme} /></SellerGate>} />
+              <Route path="/seller/policies" element={<SellerGate><SellerPortal initialView="policies" theme={theme} onThemeChange={setTheme} /></SellerGate>} />
               <Route path="/super-admin" element={<SuperAdminGate><SuperAdminOverviewPage /></SuperAdminGate>} />
               <Route path="/super-admin/cities" element={<SuperAdminGate><SuperAdminCitiesPage /></SuperAdminGate>} />
               <Route path="/super-admin/cities/:city" element={<SuperAdminGate><SuperAdminCityDetailPage /></SuperAdminGate>} />
@@ -403,11 +550,13 @@ function App(): ReactNode {
               <Route path="/super-admin/customers" element={<SuperAdminGate><SuperAdminCustomersPage /></SuperAdminGate>} />
               <Route path="/super-admin/customers/:id" element={<SuperAdminGate><SuperAdminCustomerDetailPage /></SuperAdminGate>} />
               <Route path="/super-admin/support" element={<SuperAdminGate><SuperAdminSupportPage /></SuperAdminGate>} />
-              <Route path="/super-admin/payments" element={<SuperAdminGate><SuperAdminPaymentsPage /></SuperAdminGate>} />
-              <Route path="/super-admin/refunds" element={<SuperAdminGate><SuperAdminRefundsPage /></SuperAdminGate>} />
-              <Route path="/super-admin/settlements" element={<SuperAdminGate><SuperAdminSettlementsPage /></SuperAdminGate>} />
-              <Route path="/super-admin/cash-settlements" element={<SuperAdminGate><SuperAdminCashSettlementsPanel /></SuperAdminGate>} />
-              <Route path="/super-admin/payouts" element={<SuperAdminGate><SuperAdminPayoutsPage /></SuperAdminGate>} />
+              <Route path="/super-admin/finance" element={<SuperAdminGate><SuperAdminAssistedPayoutDeskPage initialTab="customer_refunds" /></SuperAdminGate>} />
+              <Route path="/super-admin/payments" element={<SuperAdminGate><SuperAdminAssistedPayoutDeskPage initialTab="order_payments" /></SuperAdminGate>} />
+              <Route path="/super-admin/refunds" element={<SuperAdminGate><SuperAdminAssistedPayoutDeskPage initialTab="customer_refunds" /></SuperAdminGate>} />
+              <Route path="/super-admin/settlements" element={<SuperAdminGate><SuperAdminAssistedPayoutDeskPage initialTab="sellers" /></SuperAdminGate>} />
+              <Route path="/super-admin/cash-settlements" element={<SuperAdminGate><SuperAdminAssistedPayoutDeskPage initialTab="cash_deposits" /></SuperAdminGate>} />
+              <Route path="/super-admin/payouts" element={<SuperAdminGate><SuperAdminAssistedPayoutDeskPage initialTab="partners" /></SuperAdminGate>} />
+              <Route path="/super-admin/city-admin-payouts" element={<SuperAdminGate><SuperAdminAssistedPayoutDeskPage initialTab="city_admins" /></SuperAdminGate>} />
               <Route path="/super-admin/reports" element={<SuperAdminGate><SuperAdminReportsPage /></SuperAdminGate>} />
               <Route path="/super-admin/settings" element={<SuperAdminGate><SuperAdminSettingsPage /></SuperAdminGate>} />
               <Route path="/super-admin/roles" element={<SuperAdminGate><SuperAdminRolesPage /></SuperAdminGate>} />
@@ -438,6 +587,7 @@ function App(): ReactNode {
               <Route path="/admin/system" element={<AdminGate><SystemPage /></AdminGate>} />
               <Route path="*" element={<NotFoundPage />} />
             </Routes>
+            </Suspense>
           </main>
           {!location.pathname.startsWith('/super-admin')
             && !isCityAdminPortal
@@ -576,12 +726,7 @@ const superAdminNavGroups = [
   {
     label: 'Finance',
     items: [
-      { label: 'Payments & Reconciliation', icon: 'payments', path: '/super-admin/payments' },
-      { label: 'City Admin Cash Deposits', icon: 'payments', path: '/super-admin/cash-settlements' },
-      { label: 'Refunds', icon: 'refunds', path: '/super-admin/refunds' },
-      { label: 'Seller Settlements', icon: 'settlements', path: '/super-admin/settlements' },
-      { label: 'Delivery Partner Payouts', icon: 'payouts', path: '/super-admin/payouts' },
-      { label: 'City Admin Compensation', icon: 'compensation', path: '/super-admin/reports' },
+      { label: 'Finance & Payouts Hub', icon: 'payments', path: '/super-admin/finance' },
     ],
   },
   {
@@ -626,6 +771,26 @@ function SuperAdminLayout({ children }: { children: ReactNode }): ReactNode {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [signOutError, setSignOutError] = useState('');
+  const [theme, setTheme] = useState<string>(() => document.documentElement.dataset.theme || localStorage.getItem('quicky-theme') || 'light');
+  useEffect(() => {
+    const syncTheme = () => {
+      setTheme(document.documentElement.dataset.theme || localStorage.getItem('quicky-theme') || 'light');
+    };
+    syncTheme();
+    const observer = new MutationObserver(syncTheme);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => observer.disconnect();
+  }, []);
+  const handleSetTheme = useCallback((next: 'light' | 'dark') => {
+    setTheme(next);
+    document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem('quicky-theme', next);
+      localStorage.setItem('esakhi-theme', next);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   const pageTitle = {
     '/super-admin': 'Overview',
     '/super-admin/cities': 'Cities & Service Zones',
@@ -637,11 +802,13 @@ function SuperAdminLayout({ children }: { children: ReactNode }): ReactNode {
     '/super-admin/external-delivery-providers': 'External Delivery Providers',
     '/super-admin/customers': 'Customers',
     '/super-admin/support': 'Support & Disputes',
-    '/super-admin/payments': 'Payments & Reconciliation',
-    '/super-admin/cash-settlements': 'City Admin Cash Deposits & Transfers',
-    '/super-admin/refunds': 'Refunds',
-    '/super-admin/settlements': 'Seller Settlements',
-    '/super-admin/payouts': 'Delivery Partner Payouts',
+    '/super-admin/finance': 'Finance & Payouts Hub',
+    '/super-admin/payments': 'Finance & Payouts Hub',
+    '/super-admin/cash-settlements': 'Finance & Payouts Hub',
+    '/super-admin/refunds': 'Finance & Payouts Hub',
+    '/super-admin/settlements': 'Finance & Payouts Hub',
+    '/super-admin/payouts': 'Finance & Payouts Hub',
+    '/super-admin/city-admin-payouts': 'Finance & Payouts Hub',
     '/super-admin/reports': 'Reports & Analytics',
     '/super-admin/settings': 'Platform Settings',
     '/super-admin/roles': 'Roles & Permissions',
@@ -672,8 +839,10 @@ function SuperAdminLayout({ children }: { children: ReactNode }): ReactNode {
       {mobileOpen && <button className="super-admin-backdrop" aria-label="Close navigation" onClick={() => setMobileOpen(false)} />}
       <aside className={`super-admin-sidebar${mobileOpen ? ' is-open' : ''}`}>
         <Link to="/super-admin" className="super-admin-brand">
-          <img src="/images/esakhi-logo-transparent.png" alt="" />
-          <span>Quicky<small>Super Admin Portal</small></span>
+          <div style={{ display: 'flex', flexDirection: 'column', lineHeight: 1 }}>
+            <QuickyLogo theme="dark" height={24} />
+            {!collapsed && <span className="super-admin-brand-sub">SUPER ADMIN</span>}
+          </div>
         </Link>
         <nav className="super-admin-nav" aria-label="Super Admin navigation">
           {superAdminNavGroups.map((group) => (
@@ -721,6 +890,7 @@ function SuperAdminLayout({ children }: { children: ReactNode }): ReactNode {
             <span>Platform</span><b>/</b><strong>{pageTitle}</strong>
           </div>
           <div className="super-admin-topbar-actions">
+            <QuickyThemeToggle theme={theme} onChange={handleSetTheme} />
             <span className="super-admin-date">{new Date().toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}</span>
             <span className="super-admin-profile"><span className="avatar">{(user?.name || 'S').slice(0, 1).toUpperCase()}</span><span>{user?.name || 'Super Admin'}<small>Super Admin</small></span></span>
             <button className="super-admin-mobile-signout" onClick={() => void handleSignOut()}>Sign out</button>
@@ -789,7 +959,9 @@ function SuperAdminCitiesPage(): ReactNode {
   const placesResult = useLoad(() => import('./data/indiaPopulatedPlaces.json').then((module) => module.default), []);
   const [city, setCity] = useState('');
   const [state, setState] = useState('');
+  const [directorySearch, setDirectorySearch] = useState('');
   const [saving, setSaving] = useState(false);
+  const [showAddForm, setShowAddForm] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
 
@@ -832,74 +1004,228 @@ function SuperAdminCitiesPage(): ReactNode {
     }
   };
 
+  const activeCityName = settingsResult.data?.city || city || 'Damoh';
+  const activeStateName = settingsResult.data?.state || state || 'Madhya Pradesh';
+  const activeCityRecord = (citiesResult.data ?? []).find(
+    (r) => r.city.toLocaleLowerCase() === activeCityName.toLocaleLowerCase(),
+  );
+  const filteredCities = (citiesResult.data ?? []).filter((record) => {
+    const q = directorySearch.trim().toLocaleLowerCase();
+    if (!q) return true;
+    return (
+      record.city.toLocaleLowerCase().includes(q) ||
+      (record.state || '').toLocaleLowerCase().includes(q) ||
+      (record.cityAdminName || '').toLocaleLowerCase().includes(q)
+    );
+  });
+
   return (
     <div className="super-admin-page">
       <div className="super-admin-page-heading">
-        <div><p className="super-admin-eyebrow">Operations</p><h1>Cities & Service Zones</h1><p>Select the state first, then choose a city already present in platform records.</p></div>
+        <div>
+          <p className="super-admin-eyebrow">Operations</p>
+          <h1>Cities &amp; Service Zones</h1>
+          <p>Configure the active platform city, inspect city coverage, and manage delivery sectors &amp; PIN codes.</p>
+        </div>
+        <Link
+          to={`/super-admin/cities/${encodeURIComponent(activeCityName)}`}
+          className="sa-btn-mark-paid"
+          style={{ textDecoration: 'none' }}
+        >
+          Manage {activeCityName} Zones →
+        </Link>
       </div>
       {error && <Notice tone="error">{error}</Notice>}
       {message && <Notice tone="success">{message}</Notice>}
       <div className="super-admin-metrics">
-        <SuperAdminMetric label="Configured city" value={settingsResult.data?.city ?? city} icon="cities" detail="Current business city" />
+        <SuperAdminMetric label="Configured city" value={activeCityName} icon="cities" detail={activeStateName} />
         <SuperAdminMetric label="Cities in records" value={citiesResult.data?.length ?? '—'} icon="overview" detail="Observed in settings, users, and orders" />
-        <SuperAdminMetric label="Orders" value={citiesResult.data?.reduce((total, record) => total + record.orderCount, 0) ?? '—'} icon="orders" detail="Across listed cities" />
-        <SuperAdminMetric label="Service zones" value={settingsResult.data?.serviceableLocalities?.length ?? 0} icon="reports" detail="Configured localities" />
+        <SuperAdminMetric label="Total city orders" value={citiesResult.data?.reduce((total, record) => total + record.orderCount, 0) ?? '—'} icon="orders" detail="Across all listed cities" />
+        <SuperAdminMetric label="Active service zones" value={settingsResult.data?.serviceableLocalities?.length ?? 0} icon="reports" detail={`Configured for ${activeCityName}`} />
       </div>
-      <div className="super-admin-lower-grid">
-        <section className="super-admin-panel super-admin-recent-orders">
-          <div className="super-admin-panel-heading"><div><h2>City configuration</h2><p>Update the active platform city and state.</p></div></div>
-          <form className="stack-form" onSubmit={(event) => void saveCity(event)}>
-            <label className="field"><span>State / Union Territory</span><select aria-label="State or Union Territory" required value={state} onChange={(event) => { setState(event.target.value); setCity(''); }}>
-              {!indianStatesAndTerritories.includes(state) && state && <option value={state}>{state}</option>}
-              {indianStatesAndTerritories.map((item) => <option key={item} value={item}>{item}</option>)}
-            </select></label>
-            <label className="field"><span>City</span><select aria-label="City" required value={city} onChange={(event) => setCity(event.target.value)}>
-              <option value="">{placesResult.loading ? 'Loading cities…' : placesResult.error ? 'City list unavailable' : 'Select a city'}</option>
-              {cityOptions.map((item) => <option key={item} value={item}>{item}</option>)}
-            </select></label>
-            {placesResult.error && <div className="super-admin-error" role="alert">{placesResult.error}<button type="button" onClick={() => void placesResult.reload()}>Retry</button></div>}
-            <p className="super-admin-data-note">Place names: <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames cities15000</a>, CC BY 4.0 (places above 15,000 population or administrative seats). This list does not define service coverage.</p>
-            <button className="button" type="submit" disabled={saving || !settingsResult.data || !city.trim() || !state || !canSaveCity}>{saving ? 'Saving…' : 'Save city details'}</button>
+
+      <div className="sa-cities-top-grid">
+        <section className="super-admin-panel" style={{ display: 'flex', flexDirection: 'column' }}>
+          <div className="super-admin-panel-heading">
+            <div>
+              <h2>Primary City Configuration</h2>
+              <p>Select the State / Union Territory first, then choose the active business city for Quicky.</p>
+            </div>
+          </div>
+          <form
+            className="stack-form"
+            onSubmit={(event) => void saveCity(event)}
+            style={{ padding: '18px', display: 'flex', flexDirection: 'column', gap: '14px', flex: 1, justifyContent: 'space-between' }}
+          >
+            <div className="sa-city-form-grid">
+              <label className="field" style={{ margin: 0 }}>
+                <span>State / Union Territory</span>
+                <select
+                  aria-label="State or Union Territory"
+                  required
+                  value={state}
+                  onChange={(event) => { setState(event.target.value); setCity(''); }}
+                >
+                  {!indianStatesAndTerritories.includes(state) && state && <option value={state}>{state}</option>}
+                  {indianStatesAndTerritories.map((item) => <option key={item} value={item}>{item}</option>)}
+                </select>
+              </label>
+              <label className="field" style={{ margin: 0 }}>
+                <span>City</span>
+                <select aria-label="City" required value={city} onChange={(event) => setCity(event.target.value)}>
+                  <option value="">{placesResult.loading ? 'Loading cities…' : placesResult.error ? 'City list unavailable' : 'Select a city'}</option>
+                  {cityOptions.map((item) => <option key={item} value={item}>{item}</option>)}
+                </select>
+              </label>
+            </div>
+            {placesResult.error && (
+              <div className="super-admin-error" role="alert">
+                {placesResult.error}
+                <button type="button" onClick={() => void placesResult.reload()}>Retry</button>
+              </div>
+            )}
+            <div className="sa-city-form-footer">
+              <p className="super-admin-data-note" style={{ margin: 0, flex: '1 1 240px' }}>
+                Place names: <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames cities15000</a>, CC BY 4.0. This list does not define service coverage.
+              </p>
+              <button
+                className="sa-btn-mark-paid"
+                type="submit"
+                disabled={saving || !settingsResult.data || !city.trim() || !state || !canSaveCity}
+                style={{ padding: '10px 22px', fontSize: '0.84rem' }}
+              >
+                {saving ? 'Saving…' : '✓ Save City Details'}
+              </button>
+            </div>
           </form>
         </section>
+
+        <aside className="sa-city-hub-card">
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+              <span style={{ fontSize: '0.68rem', fontWeight: 800, letterSpacing: '0.1em', textTransform: 'uppercase', color: '#8EE3B6' }}>
+                ACTIVE PLATFORM HUB
+              </span>
+              <span style={{ fontSize: '0.7rem', fontWeight: 800, padding: '2px 9px', borderRadius: 999, background: 'rgba(34, 197, 94, 0.2)', color: '#86EFAC', border: '1px solid rgba(134, 239, 172, 0.35)' }}>
+                ● Live
+              </span>
+            </div>
+            <h2 style={{ margin: '8px 0 2px', fontSize: '1.35rem', fontWeight: 800, color: '#FFFFFF' }}>
+              {activeCityName}
+            </h2>
+            <p style={{ margin: 0, fontSize: '0.78rem', color: '#D8CEF2' }}>
+              {activeStateName} · Admin: <strong style={{ color: '#FFFFFF' }}>{activeCityRecord?.cityAdminName || 'Unassigned'}</strong>
+            </p>
+          </div>
+
+          <div className="sa-city-hub-stats">
+            <div className="sa-city-hub-stat">
+              <span>Service Zones</span>
+              <strong>{activeCityRecord?.serviceZoneCount ?? settingsResult.data?.serviceableLocalities?.length ?? 0}</strong>
+            </div>
+            <div className="sa-city-hub-stat">
+              <span>Sellers &amp; SHGs</span>
+              <strong>{activeCityRecord?.sellerCount ?? 0}</strong>
+            </div>
+            <div className="sa-city-hub-stat">
+              <span>Delivery Partners</span>
+              <strong>{activeCityRecord?.deliveryPartnerCount ?? 0}</strong>
+            </div>
+            <div className="sa-city-hub-stat">
+              <span>Orders</span>
+              <strong>{activeCityRecord?.orderCount ?? 0}</strong>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <Link
+              to={`/super-admin/cities/${encodeURIComponent(activeCityName)}`}
+              className="sa-btn-mark-paid"
+              style={{ textDecoration: 'none', flex: '1 1 auto', justifyContent: 'center' }}
+            >
+              + Add / Manage Zones
+            </Link>
+            <Link
+              to="/super-admin/city-administrators"
+              style={{
+                textDecoration: 'none',
+                padding: '9px 14px',
+                borderRadius: 9,
+                fontSize: '0.78rem',
+                fontWeight: 700,
+                color: '#FFFFFF',
+                background: 'rgba(255, 255, 255, 0.1)',
+                border: '1px solid rgba(255, 255, 255, 0.22)',
+              }}
+            >
+              City Admins
+            </Link>
+          </div>
+        </aside>
       </div>
+
       <section className="super-admin-panel super-admin-order-directory">
-        <div className="super-admin-panel-heading"><div><h2>City directory</h2><p>City records are derived from configured settings, user assignments, and customer delivery addresses.</p></div></div>
+        <div className="super-admin-panel-heading" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+          <div>
+            <h2>City Directory ({filteredCities.length})</h2>
+            <p>City records derived from configured settings, City Admin assignments, sellers, and customer delivery addresses.</p>
+          </div>
+          <label className="search-field" style={{ minWidth: 220, maxWidth: 300 }}>
+            <span className="sr-only">Filter cities</span>
+            <input
+              type="search"
+              placeholder="Search city, state, or admin…"
+              value={directorySearch}
+              onChange={(e) => setDirectorySearch(e.target.value)}
+            />
+            <span>⌕</span>
+          </label>
+        </div>
         {citiesResult.error && <div className="super-admin-error" role="alert">{citiesResult.error}<button onClick={() => void citiesResult.reload()}>Retry</button></div>}
-        {citiesResult.loading ? <Loading label="Loading cities…" /> : citiesResult.data?.length ? (
+        {citiesResult.loading ? <Loading label="Loading cities…" /> : filteredCities.length ? (
           <div className="super-admin-table-wrap"><table className="super-admin-table">
-            <thead><tr><th>City</th><th>State</th><th>City Admin</th><th>Sellers</th><th>Partners</th><th>Zones</th><th>Orders</th><th>Configured</th><th>Service Zones Action</th></tr></thead>
-            <tbody>{citiesResult.data.map((record) => (
-              <tr key={record.city}>
-                <td><Link to={`/super-admin/cities/${encodeURIComponent(record.city)}`}><strong>{record.city}</strong></Link></td>
-                <td>{record.state || '—'}</td>
-                <td>{record.cityAdminName || 'Unassigned'} <small>{record.cityAdminCount} account(s)</small></td>
-                <td>{record.sellerCount}</td><td>{record.deliveryPartnerCount}</td><td>{record.serviceZoneCount}</td><td>{record.orderCount}</td>
-                <td><StatusBadge value={record.configured ? 'active' : 'observed'} /></td>
-                <td>
-                  <Link
-                    to={`/super-admin/cities/${encodeURIComponent(record.city)}`}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '4px',
-                      color: '#0284c7',
-                      fontWeight: 600,
-                      fontSize: '12px',
-                      textDecoration: 'none',
-                      background: '#f0f9ff',
-                      padding: '4px 10px',
-                      borderRadius: '4px',
-                      border: '1px solid #bae6fd'
-                    }}
-                  >
-                    Manage &amp; Add Zones ({record.serviceZoneCount}) →
-                  </Link>
-                </td>
-              </tr>
-            ))}</tbody>
+            <thead><tr><th>City</th><th>State</th><th>City Admin</th><th>Sellers</th><th>Partners</th><th>Zones</th><th>Orders</th><th>Status</th><th style={{ textAlign: 'right' }}>Service Zones Action</th></tr></thead>
+            <tbody>{filteredCities.map((record) => {
+              const displayCity = record.city.charAt(0).toUpperCase() + record.city.slice(1);
+              return (
+                <tr key={record.city}>
+                  <td>
+                    <Link to={`/super-admin/cities/${encodeURIComponent(record.city)}`} style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                      <strong style={{ fontSize: '0.84rem' }}>{displayCity}</strong>
+                      {record.configured && (
+                        <span style={{ fontSize: '0.64rem', fontWeight: 800, padding: '1px 6px', borderRadius: 999, background: 'var(--sa-plum-soft)', color: 'var(--sa-plum)', border: '1px solid var(--sa-border-strong)' }}>
+                          Primary
+                        </span>
+                      )}
+                    </Link>
+                  </td>
+                  <td>{record.state || '—'}</td>
+                  <td>
+                    <span style={{ display: 'block', fontWeight: 600, color: 'var(--sa-text)' }}>{record.cityAdminName || 'Unassigned'}</span>
+                    <small>{record.cityAdminCount} account(s)</small>
+                  </td>
+                  <td><strong>{record.sellerCount}</strong></td>
+                  <td><strong>{record.deliveryPartnerCount}</strong></td>
+                  <td><strong>{record.serviceZoneCount}</strong></td>
+                  <td><strong>{record.orderCount}</strong></td>
+                  <td>
+                    <span className={`sa-city-badge ${record.configured ? 'is-active' : 'is-observed'}`}>
+                      {record.configured ? '● Active' : 'Observed'}
+                    </span>
+                  </td>
+                  <td style={{ textAlign: 'right' }}>
+                    <Link
+                      to={`/super-admin/cities/${encodeURIComponent(record.city)}`}
+                      className="sa-zone-action-btn"
+                    >
+                      Manage &amp; Add Zones ({record.serviceZoneCount}) →
+                    </Link>
+                  </td>
+                </tr>
+              );
+            })}</tbody>
           </table></div>
-        ) : <div className="super-admin-empty">No city records exist yet. Configure a platform city or add city-scoped users and orders to populate this directory.</div>}
+        ) : <div className="super-admin-empty">{directorySearch.trim() ? `No cities match “${directorySearch.trim()}”.` : 'No city records exist yet. Configure a platform city or add city-scoped users and orders to populate this directory.'}</div>}
       </section>
     </div>
   );
@@ -1015,21 +1341,8 @@ function SuperAdminCityDetailPage(): ReactNode {
           </div>
           <button
             type="button"
-            className="super-admin-btn-primary"
+            className="sa-btn-mark-paid"
             onClick={openAddZone}
-            style={{
-              background: '#0f172a',
-              color: '#ffffff',
-              border: 'none',
-              padding: '8px 16px',
-              borderRadius: '6px',
-              fontSize: '13px',
-              fontWeight: 600,
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px'
-            }}
           >
             <span>+</span> Add Service Zone
           </button>
@@ -1052,36 +1365,26 @@ function SuperAdminCityDetailPage(): ReactNode {
                     <td><strong>{zone.name}</strong></td>
                     <td>
                       {zone.coveredLocalities && zone.coveredLocalities.length > 0 ? (
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
                           {zone.coveredLocalities.map((loc) => (
-                            <span
-                              key={loc}
-                              style={{
-                                background: '#f1f5f9',
-                                border: '1px solid #cbd5e1',
-                                borderRadius: '4px',
-                                padding: '2px 8px',
-                                fontSize: '12px',
-                                color: '#1e293b'
-                              }}
-                            >
+                            <span key={loc} className="sa-locality-chip">
                               {loc}
                             </span>
                           ))}
                         </div>
                       ) : (
-                        <span style={{ color: '#64748b' }}>{zone.name}</span>
+                        <span style={{ color: 'var(--sa-muted, #64748b)' }}>{zone.name}</span>
                       )}
                     </td>
                     <td>{zone.postalCodes.join(', ') || '470661'}</td>
                     <td>{zone.deliveryFeePaise === undefined ? '₹29.00' : formatMoney(zone.deliveryFeePaise)}</td>
                     <td>
-                      <div style={{ display: 'flex', gap: '8px' }}>
+                      <div style={{ display: 'flex', gap: '10px' }}>
                         <button
                           type="button"
                           className="text-button"
                           onClick={() => openEditZone(zone, idx)}
-                          style={{ color: '#0284c7', fontWeight: 600, fontSize: '12px', cursor: 'pointer' }}
+                          style={{ color: 'var(--sa-blue-text, #0284c7)', fontWeight: 700, fontSize: '12px', cursor: 'pointer' }}
                         >
                           Edit
                         </button>
@@ -1089,7 +1392,7 @@ function SuperAdminCityDetailPage(): ReactNode {
                           type="button"
                           className="text-button"
                           onClick={() => void handleDeleteZone(idx, zone.name)}
-                          style={{ color: '#dc2626', fontWeight: 600, fontSize: '12px', cursor: 'pointer' }}
+                          style={{ color: 'var(--sa-red-text, #dc2626)', fontWeight: 700, fontSize: '12px', cursor: 'pointer' }}
                         >
                           Delete
                         </button>
@@ -1107,44 +1410,54 @@ function SuperAdminCityDetailPage(): ReactNode {
 
       {/* ADD / EDIT SERVICE ZONE MODAL */}
       {zoneModalOpen && (
-        <div style={{
-          position: 'fixed',
-          inset: 0,
-          background: 'rgba(15, 23, 42, 0.65)',
-          zIndex: 9999,
-          display: 'grid',
-          placeItems: 'center',
-          padding: '20px'
-        }}>
-          <div style={{
-            background: '#ffffff',
-            borderRadius: '12px',
-            maxWidth: '560px',
-            width: '100%',
-            boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.2)',
-            overflow: 'hidden'
-          }}>
-            <div style={{ padding: '20px 24px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h3 style={{ margin: 0, fontSize: '17px', color: '#0f172a' }}>
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(10, 7, 20, 0.72)',
+            backdropFilter: 'blur(4px)',
+            zIndex: 9999,
+            display: 'grid',
+            placeItems: 'center',
+            padding: '20px',
+          }}
+          onClick={() => setZoneModalOpen(false)}
+        >
+          <div
+            style={{
+              background: 'var(--sa-surface, #ffffff)',
+              color: 'var(--sa-text, #0f172a)',
+              border: '1px solid var(--sa-border-strong, #cbd5e1)',
+              borderRadius: '16px',
+              maxWidth: '560px',
+              width: '100%',
+              boxShadow: '0 24px 48px rgba(0, 0, 0, 0.35)',
+              overflow: 'hidden',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ padding: '18px 22px', borderBottom: '1px solid var(--sa-border, #e2e8f0)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: 'var(--sa-text, #0f172a)' }}>
                 {editingZoneIndex !== null ? `Edit Service Zone: ${zoneName}` : `Add New Service Zone for ${record.city}`}
               </h3>
               <button
                 type="button"
                 onClick={() => setZoneModalOpen(false)}
-                style={{ border: 'none', background: 'transparent', fontSize: '18px', cursor: 'pointer', color: '#64748b' }}
+                className="sa-btn-outline"
+                style={{ padding: '4px 9px', fontSize: '13px' }}
               >
                 ✕
               </button>
             </div>
-            <form onSubmit={handleSaveZone} style={{ padding: '24px' }}>
+            <form onSubmit={handleSaveZone} style={{ padding: '22px' }}>
               {zoneActionError && (
-                <div style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', padding: '10px 14px', borderRadius: '6px', fontSize: '13px', marginBottom: '16px' }}>
+                <div style={{ background: 'var(--sa-red-soft, #fef2f2)', border: '1px solid var(--sa-red-border, #fecaca)', color: 'var(--sa-red-text, #b91c1c)', padding: '10px 14px', borderRadius: '8px', fontSize: '13px', marginBottom: '16px' }}>
                   {zoneActionError}
                 </div>
               )}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
                 <div>
-                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', textTransform: 'uppercase', marginBottom: '6px' }}>
+                  <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: 'var(--sa-muted, #334155)', textTransform: 'uppercase', marginBottom: '6px' }}>
                     Zone / Sector Name *
                   </label>
                   <input
@@ -1153,15 +1466,15 @@ function SuperAdminCityDetailPage(): ReactNode {
                     value={zoneName}
                     onChange={(e) => setZoneName(e.target.value)}
                     placeholder="e.g. Damoh Civil Lines & Station Area"
-                    style={{ width: '100%', padding: '10px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '14px' }}
+                    style={{ width: '100%', padding: '10px 12px', borderRadius: '8px', fontSize: '14px' }}
                   />
-                  <small style={{ color: '#64748b', fontSize: '12px', marginTop: '4px', display: 'block' }}>
+                  <small style={{ color: 'var(--sa-muted, #64748b)', fontSize: '12px', marginTop: '4px', display: 'block' }}>
                     Descriptive name of the operational zone or delivery sector.
                   </small>
                 </div>
 
                 <div>
-                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', textTransform: 'uppercase', marginBottom: '6px' }}>
+                  <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: 'var(--sa-muted, #334155)', textTransform: 'uppercase', marginBottom: '6px' }}>
                     Covered Localities (Comma Separated) *
                   </label>
                   <textarea
@@ -1169,16 +1482,16 @@ function SuperAdminCityDetailPage(): ReactNode {
                     value={coveredLocalitiesInput}
                     onChange={(e) => setCoveredLocalitiesInput(e.target.value)}
                     placeholder="e.g. Civil Lines, Station Road, Collectorate, Mission Compound, Police Lines"
-                    style={{ width: '100%', padding: '10px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '14px' }}
+                    style={{ width: '100%', padding: '10px 12px', borderRadius: '8px', fontSize: '14px' }}
                   />
-                  <small style={{ color: '#64748b', fontSize: '12px', marginTop: '4px', display: 'block' }}>
+                  <small style={{ color: 'var(--sa-muted, #64748b)', fontSize: '12px', marginTop: '4px', display: 'block' }}>
                     Comma-separated list of colonies, mohallas, and landmarks inside this delivery sector.
                   </small>
                 </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
                   <div>
-                    <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', textTransform: 'uppercase', marginBottom: '6px' }}>
+                    <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: 'var(--sa-muted, #334155)', textTransform: 'uppercase', marginBottom: '6px' }}>
                       Postal / PIN Codes
                     </label>
                     <input
@@ -1186,11 +1499,11 @@ function SuperAdminCityDetailPage(): ReactNode {
                       value={postalCodesInput}
                       onChange={(e) => setPostalCodesInput(e.target.value)}
                       placeholder="e.g. 470661"
-                      style={{ width: '100%', padding: '10px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '14px' }}
+                      style={{ width: '100%', padding: '10px 12px', borderRadius: '8px', fontSize: '14px' }}
                     />
                   </div>
                   <div>
-                    <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#334155', textTransform: 'uppercase', marginBottom: '6px' }}>
+                    <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: 'var(--sa-muted, #334155)', textTransform: 'uppercase', marginBottom: '6px' }}>
                       Express Delivery Fee (₹)
                     </label>
                     <input
@@ -1200,27 +1513,27 @@ function SuperAdminCityDetailPage(): ReactNode {
                       value={deliveryFeeRupees}
                       onChange={(e) => setDeliveryFeeRupees(e.target.value)}
                       placeholder="e.g. 29"
-                      style={{ width: '100%', padding: '10px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '14px' }}
+                      style={{ width: '100%', padding: '10px 12px', borderRadius: '8px', fontSize: '14px' }}
                     />
                   </div>
                 </div>
               </div>
 
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '24px', paddingTop: '16px', borderTop: '1px solid #e2e8f0' }}>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '22px', paddingTop: '16px', borderTop: '1px solid var(--sa-border, #e2e8f0)' }}>
                 <button
                   type="button"
                   onClick={() => setZoneModalOpen(false)}
                   disabled={savingZone}
-                  style={{ padding: '8px 16px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#ffffff', cursor: 'pointer', fontSize: '13px', fontWeight: 600, color: '#475569' }}
+                  className="sa-btn-outline"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={savingZone}
-                  style={{ padding: '8px 20px', borderRadius: '6px', border: 'none', background: '#0f172a', color: '#ffffff', cursor: 'pointer', fontSize: '13px', fontWeight: 600 }}
+                  className="sa-btn-mark-paid"
                 >
-                  {savingZone ? 'Saving...' : editingZoneIndex !== null ? 'Update Zone' : 'Create Zone'}
+                  {savingZone ? 'Saving…' : editingZoneIndex !== null ? '✓ Update Zone' : '+ Create Zone'}
                 </button>
               </div>
             </form>
@@ -1272,6 +1585,7 @@ function SuperAdminCityAdministratorsPage(): ReactNode {
     upiId: '',
   });
   const [saving, setSaving] = useState(false);
+  const [showAddForm, setShowAddForm] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const result = useLoad(() => api.superAdminCityAdmins(page, 20), [page]);
@@ -1385,88 +1699,174 @@ function SuperAdminCityAdministratorsPage(): ReactNode {
   return (
     <div className="super-admin-page">
       <div className="super-admin-page-heading">
-        <div><p className="super-admin-eyebrow">Operations</p><h1>City Administrators</h1><p>Add and appoint City Admin accounts with mandatory address, ID, bank details, and operational city scope.</p></div>
+        <div>
+          <p className="super-admin-eyebrow">Operations</p>
+          <h1>City Administrators</h1>
+          <p>Manage city-scoped administrators, account status, and locked disbursement bank accounts.</p>
+        </div>
+        <button
+          type="button"
+          className={showAddForm ? 'sa-btn-outline' : 'sa-btn-mark-paid'}
+          onClick={() => setShowAddForm((open) => !open)}
+        >
+          {showAddForm ? '✕ Close Form' : '+ Appoint City Admin'}
+        </button>
       </div>
       {error && <Notice tone="error">{error}</Notice>}
       {message && <Notice tone="success">{message}</Notice>}
-      <div className="super-admin-lower-grid">
-        <section className="super-admin-panel super-admin-recent-orders">
-          <div className="super-admin-panel-heading"><div><h2>Add city admin</h2><p>Provision a user with City Admin role, verified credentials, and locked banking coordinates.</p></div></div>
-          <form className="stack-form" onSubmit={(event) => void submit(event)}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px' }}>
+
+      {/* Full-Width City Admin Directory (no cramped horizontal scrollbar) */}
+      <section className="super-admin-panel super-admin-order-directory">
+        <div className="super-admin-panel-heading">
+          <div>
+            <h2>City Admin Directory ({result.data?.pagination.total ?? result.data?.data.length ?? 0})</h2>
+            <p>All City Admin accounts, assigned cities, and verified payout bank accounts.</p>
+          </div>
+        </div>
+        {result.error && <div className="super-admin-error" role="alert">{result.error}<button onClick={() => void result.reload()}>Retry</button></div>}
+        {result.loading ? <Loading label="Loading city administrators…" /> : result.data?.data.length ? (
+          <div className="super-admin-table-wrap">
+            <table className="super-admin-table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Phone</th>
+                  <th>City</th>
+                  <th>Disbursement Bank</th>
+                  <th>Status</th>
+                  <th style={{ textAlign: 'right' }}>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {result.data.data.map((admin) => (
+                  <tr key={getId(admin)}>
+                    <td>
+                      <Link to={`/super-admin/city-administrators/${getId(admin)}`}>
+                        <strong>{admin.name || 'City Admin'}</strong>
+                      </Link>
+                    </td>
+                    <td>{admin.phoneE164 || admin.phone || '—'}</td>
+                    <td>
+                      {admin.assignedCity ? (
+                        <Link to={`/super-admin/cities/${encodeURIComponent(admin.assignedCity)}`}>{admin.assignedCity}</Link>
+                      ) : '—'}
+                    </td>
+                    <td>
+                      {admin.bankAccount?.accountNumber ? (
+                        <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--sa-green-text, #047857)' }}>
+                          ✓ {admin.bankAccount.bankName || 'Bank'} (••••{admin.bankAccount.accountNumber.slice(-4)})
+                        </span>
+                      ) : (
+                        <span style={{ fontSize: '12px', color: 'var(--sa-amber-text, #b45309)', fontWeight: 700 }}>
+                          ⚠️ Pending Setup
+                        </span>
+                      )}
+                    </td>
+                    <td><StatusBadge value={admin.status ?? 'active'} /></td>
+                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <div style={{ display: 'inline-flex', gap: 10, alignItems: 'center' }}>
+                        <Link to={`/super-admin/city-administrators/${getId(admin)}`} className="sa-zone-action-btn" style={{ padding: '4px 10px', fontSize: '12px' }}>
+                          View Profile
+                        </Link>
+                        <button
+                          type="button"
+                          className="sa-btn-outline"
+                          style={{ padding: '5px 11px', fontSize: '12px' }}
+                          onClick={() => void toggleStatus(admin)}
+                        >
+                          {admin.status === 'disabled' ? 'Activate' : 'Disable'}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="super-admin-empty">No city administrators have been created yet. Click “+ Appoint City Admin” to add one.</div>
+        )}
+        {result.data && result.data.pagination.totalPages > 1 && <Pagination page={page} pages={result.data.pagination.totalPages} onChange={setPage} />}
+      </section>
+
+      {/* Clean Full-Width Add City Admin Form (Toggleable, Dual Light/Dark Themed) */}
+      {showAddForm && (
+        <section className="super-admin-panel">
+          <div className="super-admin-panel-heading">
+            <div>
+              <h2>Appoint New City Administrator</h2>
+              <p>Provision a City Admin account with verified credentials, assigned city scope, and disbursement bank account.</p>
+            </div>
+          </div>
+          <form className="stack-form" style={{ padding: '18px 20px' }} onSubmit={(event) => void submit(event)}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
               <label className="field"><span>Phone number (Contact / Login) *</span><input required aria-label="City admin phone" value={form.phone} onChange={(event) => setForm((current) => ({ ...current, phone: event.target.value }))} placeholder="+91xxxxxxxxxx" /></label>
               <label className="field"><span>Full Name (As per Govt ID) *</span><input required aria-label="City admin name" value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} placeholder="e.g. Ramesh Patel" /></label>
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px' }}>
               <label className="field"><span>Email (Optional)</span><input aria-label="City admin email" type="email" value={form.email} onChange={(event) => setForm((current) => ({ ...current, email: event.target.value }))} placeholder="admin@city.in" /></label>
               <label className="field"><span>Assigned City Scope *</span><input aria-label="Assigned city" list="super-admin-city-options" value={form.city} onChange={(event) => setForm((current) => ({ ...current, city: event.target.value }))} required placeholder="e.g. Damoh" /></label>
             </div>
             <datalist id="super-admin-city-options">{citiesResult.data?.map((record) => <option key={record.city} value={record.city} />)}</datalist>
 
-            {/* IDENTITY & ADDRESS DETAILS */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px', marginTop: '4px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
               <label className="field"><span>Aadhaar / Government ID Number</span><input aria-label="Aadhaar number" value={form.aadhaarNumber} onChange={(event) => setForm((current) => ({ ...current, aadhaarNumber: event.target.value }))} placeholder="e.g. 1234 5678 9012" /></label>
               <label className="field"><span>Who Is Paying (Disbursing Entity)</span><input aria-label="Paying entity" value={form.payerText} onChange={(event) => setForm((current) => ({ ...current, payerText: event.target.value }))} placeholder="Super Admin / Quicky Platform" /></label>
+              <label className="field"><span>Payment Structure / Pay Terms</span><input aria-label="Compensation terms" value={form.compensationRate} onChange={(event) => setForm((current) => ({ ...current, compensationRate: event.target.value }))} placeholder="₹100/eligible day + rating incentive" /></label>
             </div>
 
             <label className="field">
-              <span>Residential / Living Address (Where person lives) *</span>
+              <span>Residential / Living Address *</span>
               <input required aria-label="Residential address" value={form.residentialAddress} onChange={(event) => setForm((current) => ({ ...current, residentialAddress: event.target.value }))} placeholder="e.g. House No. 12, Civil Lines, Near Circuit House, Damoh" />
             </label>
 
-            <label className="field">
-              <span>Payment Structure / Pay Terms (What they get)</span>
-              <input aria-label="Compensation terms" value={form.compensationRate} onChange={(event) => setForm((current) => ({ ...current, compensationRate: event.target.value }))} placeholder="e.g. 5% commission on completed city orders" />
-            </label>
-
-            {/* MANDATORY BANK DETAILS CARD */}
-            <div style={{ marginTop: '14px', padding: '14px 16px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '10px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 800, fontSize: '13px', color: '#0f172a', marginBottom: '12px' }}>
+            {/* MANDATORY BANK DETAILS CARD (Dark & Light Theme Safe) */}
+            <div style={{ marginTop: '8px', padding: '16px 18px', background: 'var(--sa-surface-subtle, #f8fafc)', border: '1px solid var(--sa-border-strong, #cbd5e1)', borderRadius: '12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 800, fontSize: '13px', color: 'var(--sa-text, #0f172a)', marginBottom: '4px' }}>
                 <span>🏦</span> MANDATORY DISBURSEMENT BANK ACCOUNT
               </div>
-              <p style={{ fontSize: '12px', color: '#64748b', marginTop: 0, marginBottom: '12px' }}>
-                City Admin will receive their compensation into this account. Profile is locked as read-only for City Admins to prevent unauthorized edits.
+              <p style={{ fontSize: '12px', color: 'var(--sa-muted, #64748b)', marginTop: 0, marginBottom: '14px' }}>
+                City Admin receives compensation in this account (locked as read-only for City Admins to prevent unauthorized edits).
               </p>
-              <label className="field" style={{ marginBottom: '10px' }}>
-                <span>Account Holder Name (As per Bank Passbook) *</span>
-                <input required value={form.accountHolderName} onChange={(e) => setForm((c) => ({ ...c, accountHolderName: e.target.value }))} placeholder="e.g. Ramesh Patel" />
-              </label>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px', marginBottom: '10px' }}>
-                <label className="field">
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '12px', marginBottom: '12px' }}>
+                <label className="field" style={{ margin: 0 }}>
+                  <span>Account Holder Name *</span>
+                  <input required value={form.accountHolderName} onChange={(e) => setForm((c) => ({ ...c, accountHolderName: e.target.value }))} placeholder="e.g. Ramesh Patel" />
+                </label>
+                <label className="field" style={{ margin: 0 }}>
                   <span>Bank Name *</span>
                   <input required value={form.bankName} onChange={(e) => setForm((c) => ({ ...c, bankName: e.target.value }))} placeholder="e.g. State Bank of India" />
                 </label>
-                <label className="field">
+                <label className="field" style={{ margin: 0 }}>
                   <span>IFSC Code (11 Chars) *</span>
                   <input required maxLength={11} style={{ textTransform: 'uppercase', letterSpacing: '1px', fontWeight: 700 }} value={form.ifscCode} onChange={(e) => setForm((c) => ({ ...c, ifscCode: e.target.value.toUpperCase().trim() }))} placeholder="e.g. SBIN0000358" />
                 </label>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px', marginBottom: '10px' }}>
-                <label className="field">
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '12px' }}>
+                <label className="field" style={{ margin: 0 }}>
                   <span>Bank Account Number *</span>
                   <input required type="password" inputMode="numeric" maxLength={18} value={form.accountNumber} onChange={(e) => setForm((c) => ({ ...c, accountNumber: e.target.value.replace(/\D/g, '') }))} placeholder="Enter account number" />
                 </label>
-                <label className="field">
+                <label className="field" style={{ margin: 0 }}>
                   <span>Confirm Account Number *</span>
                   <input required inputMode="numeric" maxLength={18} value={form.confirmAccountNumber} onChange={(e) => setForm((c) => ({ ...c, confirmAccountNumber: e.target.value.replace(/\D/g, '') }))} placeholder="Re-type to match" />
                 </label>
+                <label className="field" style={{ margin: 0 }}>
+                  <span>UPI ID (Optional)</span>
+                  <input value={form.upiId} onChange={(e) => setForm((c) => ({ ...c, upiId: e.target.value.trim() }))} placeholder="e.g. name@okhdfcbank" />
+                </label>
               </div>
-              <label className="field" style={{ marginBottom: 0 }}>
-                <span>UPI VPA ID (Optional — e.g. name@okhdfcbank)</span>
-                <input value={form.upiId} onChange={(e) => setForm((c) => ({ ...c, upiId: e.target.value.trim() }))} placeholder="Optional for fast UPI QR payments" />
-              </label>
             </div>
 
-            <button style={{ marginTop: '14px' }} className="button" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Create City Admin with Verified Details'}</button>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '10px' }}>
+              <button type="button" className="sa-btn-outline" onClick={() => setShowAddForm(false)}>
+                Cancel
+              </button>
+              <button className="sa-btn-mark-paid" type="submit" disabled={saving} style={{ padding: '10px 22px', fontSize: '0.84rem' }}>
+                {saving ? 'Saving…' : '✓ Create City Admin'}
+              </button>
+            </div>
           </form>
         </section>
-        <section className="super-admin-panel super-admin-attention-panel">
-          <div className="super-admin-panel-heading"><div><h2>City admin directory</h2><p>All City Admin accounts and linked disbursement accounts.</p></div></div>
-          {result.error && <div className="super-admin-error" role="alert">{result.error}<button onClick={() => void result.reload()}>Retry</button></div>}
-          {result.loading ? <Loading label="Loading city administrators…" /> : result.data?.data.length ? <div className="super-admin-table-wrap"><table className="super-admin-table"><thead><tr><th>Name</th><th>Phone</th><th>City</th><th>Disbursement Bank</th><th>Status</th><th>Actions</th></tr></thead><tbody>{result.data.data.map((admin) => <tr key={getId(admin)}><td><Link to={`/super-admin/city-administrators/${getId(admin)}`}>{admin.name || 'City Admin'}</Link></td><td>{admin.phoneE164 || admin.phone || '—'}</td><td>{admin.assignedCity ? <Link to={`/super-admin/cities/${encodeURIComponent(admin.assignedCity)}`}>{admin.assignedCity}</Link> : '—'}</td><td>{admin.bankAccount?.accountNumber ? <span style={{ fontSize: '12px', fontWeight: 600, color: '#047857' }}>✓ {admin.bankAccount.bankName || 'Bank'} (••••{admin.bankAccount.accountNumber.slice(-4)})</span> : <span style={{ fontSize: '12px', color: '#b45309', fontWeight: 600 }}>⚠️ Pending Setup</span>}</td><td><StatusBadge value={admin.status ?? 'active'} /></td><td><button className="text-button" onClick={() => void toggleStatus(admin)}>{admin.status === 'disabled' ? 'Activate' : 'Disable'}</button></td></tr>)}</tbody></table></div> : <div className="super-admin-empty">No city administrators have been created yet.</div>}
-          {result.data && result.data.pagination.totalPages > 1 && <Pagination page={page} pages={result.data.pagination.totalPages} onChange={setPage} />}
-        </section>
-      </div>
+      )}
     </div>
   );
 }
@@ -1483,8 +1883,17 @@ function SuperAdminCityAdminDetailPage(): ReactNode {
       <div className="super-admin-metrics">
         <SuperAdminMetric label="Role" value="City Admin" icon="administrators" />
         <SuperAdminMetric label="Assigned city" value={admin.assignedCity || 'Unassigned'} icon="cities" />
+        <SuperAdminMetric
+          label="Pending payable"
+          value={formatMoney(admin.remunerationSummary?.netLockedPayablePaise ?? 0)}
+          icon="payments"
+          detail={
+            admin.remunerationSummary
+              ? `${admin.remunerationSummary.eligibleDays}d × ₹100 + ${admin.remunerationSummary.incentivePercent}% (${admin.remunerationSummary.ratingStars ? `${admin.remunerationSummary.ratingStars}★` : 'Unrated'})`
+              : '₹100/eligible day + rating incentive'
+          }
+        />
         <SuperAdminMetric label="Account status" value={admin.status || 'active'} icon="security" />
-        <SuperAdminMetric label="Registered" value={admin.createdAt ? new Date(admin.createdAt).toLocaleDateString('en-IN') : '—'} icon="overview" />
       </div>
       <section className="super-admin-panel super-admin-profile-panel">
         <div className="super-admin-panel-heading"><div><h2>Administrator profile</h2><p>Identity and scope recorded on the account.</p></div></div>
@@ -1494,28 +1903,28 @@ function SuperAdminCityAdminDetailPage(): ReactNode {
           <div><dt>Living / Residence Address</dt><dd>{admin.residentialAddress || 'Not recorded'}</dd></div>
           <div><dt>Aadhaar / ID Card</dt><dd><code>{admin.aadhaarNumber || 'Not recorded'}</code></dd></div>
           <div><dt>Assigned City Jurisdiction</dt><dd>{admin.assignedCity ? <Link to={`/super-admin/cities/${encodeURIComponent(admin.assignedCity)}`}>{admin.assignedCity}</Link> : 'Not assigned'}</dd></div>
-          <div><dt>Payment Terms (Pay)</dt><dd><strong>{admin.compensationRate || '5% commission on completed city orders'}</strong></dd></div>
+          <div><dt>Payment Terms (Pay)</dt><dd><strong>₹100/eligible day + performance rating incentive (1–2★ 0%, 3★ 2%, 4★ 4%, 5★ 5%)</strong></dd></div>
           <div><dt>Who Is Paying</dt><dd>{admin.payerText || 'Super Admin / Quicky Platform'}</dd></div>
           <div><dt>Account ID</dt><dd><code>{getId(admin)}</code></dd></div>
         </dl>
       </section>
 
-      {/* VERIFIED BANKING COORDINATES (READ ONLY FOR CITY ADMIN) */}
+      {/* VERIFIED BANKING COORDINATES & PAYABLE AMOUNT */}
       <section className="super-admin-panel" style={{ marginTop: '20px' }}>
         <div className="super-admin-panel-heading">
           <div>
-            <h2>Verified Disbursement Bank Account</h2>
-            <p>Non-tamperable banking coordinates where 5% city commissions are disbursed. Read-only for City Admin.</p>
+            <h2>Disbursement Bank Account &amp; Payable Remuneration</h2>
+            <p>Full banking details for Super Admin remuneration payouts. <Link to="/super-admin/settlements">Open Payout Desk →</Link></p>
           </div>
         </div>
-        {admin.bankAccount?.accountNumber ? (
+        {admin.resolvedBankAccount && !admin.resolvedBankAccount.isPending ? (
           <dl className="super-admin-definition-list">
-            <div><dt>Account Holder</dt><dd><strong>{admin.bankAccount.accountHolderName || admin.name}</strong></dd></div>
-            <div><dt>Bank Name</dt><dd>{admin.bankAccount.bankName || 'State Bank of India'}</dd></div>
-            <div><dt>Account Number</dt><dd><code>••••••••{admin.bankAccount.accountNumber.slice(-4)}</code></dd></div>
-            <div><dt>IFSC Code</dt><dd><code>{admin.bankAccount.ifscCode}</code></dd></div>
-            <div><dt>UPI VPA ID</dt><dd>{admin.bankAccount.upiId || '— (IMPS Mode)'}</dd></div>
-            <div><dt>Verification Status</dt><dd><span style={{ color: '#047857', fontWeight: 700 }}>✓ Verified by Super Admin</span></dd></div>
+            <div><dt>Account Holder</dt><dd><strong>{admin.resolvedBankAccount.accountHolderName}</strong></dd></div>
+            <div><dt>Bank Name</dt><dd>{admin.resolvedBankAccount.bankName}</dd></div>
+            <div><dt>Account Number</dt><dd><code>{admin.resolvedBankAccount.accountNumber || admin.resolvedBankAccount.accountNumberMasked}</code></dd></div>
+            <div><dt>IFSC Code</dt><dd><code>{admin.resolvedBankAccount.ifscCode}</code></dd></div>
+            <div><dt>UPI VPA ID</dt><dd><code>{admin.resolvedBankAccount.upiId || '— (IMPS/NEFT Mode)'}</code></dd></div>
+            <div><dt>Net Payable Amount</dt><dd><strong style={{ color: '#047857' }}>{formatMoney(admin.remunerationSummary?.netLockedPayablePaise ?? 0)}</strong> (Disbursed: {formatMoney(admin.remunerationSummary?.alreadyDisbursedPaise ?? 0)})</dd></div>
           </dl>
         ) : (
           <div style={{ padding: '16px', background: '#fef3c7', borderRadius: '8px', color: '#92400e', fontWeight: 600, fontSize: '13px' }}>
@@ -1694,8 +2103,11 @@ function SuperAdminSellersPage(): ReactNode {
 function SuperAdminSellerDetailPage(): ReactNode {
   const { id = '' } = useParams();
   const [page, setPage] = useState(1);
+  const [skuSearch, setSkuSearch] = useState('');
   const sellerResult = useLoad(() => api.superAdminSeller(id), [id]);
-  const productsResult = useLoad(() => api.adminProducts(new URLSearchParams({ sellerId: id, page: String(page), limit: '20', archived: 'false' })), [id, page]);
+  const productParams = new URLSearchParams({ sellerId: id, page: String(page), limit: '20', archived: 'false' });
+  if (skuSearch.trim()) productParams.set('q', skuSearch.trim());
+  const productsResult = useLoad(() => api.adminProducts(productParams), [id, page, skuSearch]);
   const seller = sellerResult.data;
   if (sellerResult.loading) return <div className="super-admin-page"><Loading label="Loading seller profile…" /></div>;
   if (!seller) return <div className="super-admin-page"><Notice tone="error">{sellerResult.error || 'Seller not found.'}</Notice><Link className="super-admin-text-link" to="/super-admin/sellers">← Back to Sellers</Link></div>;
@@ -1736,10 +2148,50 @@ function SuperAdminSellerDetailPage(): ReactNode {
           <div><dt>Account ID</dt><dd><code>{getId(seller)}</code></dd></div>
         </dl>
       </section>
+      <section className="super-admin-panel super-admin-profile-panel">
+        <div className="super-admin-panel-heading">
+          <div>
+            <h2>Seller Bank Account &amp; Pending Settlement</h2>
+            <p>Full bank details and calculated net payable amount (T+3 settlement cycle). <Link to="/super-admin/settlements">Disburse in Payout Desk →</Link></p>
+          </div>
+        </div>
+        {seller.resolvedBankAccount && !seller.resolvedBankAccount.isPending ? (
+          <dl className="super-admin-definition-list">
+            <div><dt>Account Holder</dt><dd><strong>{seller.resolvedBankAccount.accountHolderName}</strong></dd></div>
+            <div><dt>Bank Name</dt><dd>{seller.resolvedBankAccount.bankName}</dd></div>
+            <div><dt>Account Number</dt><dd><code>{seller.resolvedBankAccount.accountNumber || seller.resolvedBankAccount.accountNumberMasked}</code></dd></div>
+            <div><dt>IFSC Code</dt><dd><code>{seller.resolvedBankAccount.ifscCode}</code></dd></div>
+            <div><dt>UPI ID</dt><dd><code>{seller.resolvedBankAccount.upiId || '—'}</code></dd></div>
+            <div><dt>Net Payable Balance</dt><dd><strong style={{ color: '#047857' }}>{formatMoney(seller.netLockedPayablePaise ?? 0)}</strong> (Comm: −{formatMoney(seller.commissionDeductionsPaise ?? 0)} · Return Adj: −{formatMoney(seller.returnAdjustmentsPaise ?? 0)} · Disbursed: {formatMoney(seller.alreadyDisbursedPaise ?? 0)})</dd></div>
+          </dl>
+        ) : (
+          <div style={{ padding: '14px', background: '#fef3c7', borderRadius: '8px', color: '#92400e', fontWeight: 600, fontSize: '13px' }}>
+            ⚠️ Bank details pending registration. Net Payable Balance: <strong>{formatMoney(seller.netLockedPayablePaise ?? 0)}</strong>.
+          </div>
+        )}
+      </section>
       <section className="super-admin-panel super-admin-order-directory">
         <div className="super-admin-panel-heading"><div><h2>Seller products & SKUs</h2><p>Inventory records, Master SKUs, Variant SKUs, and HSN/GST compliance linked to this seller.</p></div></div>
+        <div className="admin-toolbar" style={{ marginBottom: 14 }}>
+          <label className="search-field" style={{ flex: '1 1 300px', minWidth: 240 }}>
+            <span className="sr-only">Search seller products by SKU</span>
+            <input
+              type="search"
+              aria-label="Search seller products by Master SKU, Variant SKU, Barcode, or Name"
+              placeholder="Search by Master SKU, Variant SKU, Barcode, HSN, or Product Name…"
+              value={skuSearch}
+              onChange={(event) => { setPage(1); setSkuSearch(event.target.value); }}
+            />
+            <span>⌕</span>
+          </label>
+          {skuSearch && (
+            <button type="button" className="super-admin-secondary-button" onClick={() => { setPage(1); setSkuSearch(''); }}>
+              ✕ Clear
+            </button>
+          )}
+        </div>
         {productsResult.error && <div className="super-admin-error" role="alert">{productsResult.error}<button onClick={() => void productsResult.reload()}>Retry</button></div>}
-        {productsResult.loading ? <Loading label="Loading seller products…" /> : productsResult.data?.data.length ? <div className="super-admin-table-wrap"><table className="super-admin-table"><thead><tr><th>Product</th><th>Master SKU & Barcode</th><th>Variant SKUs</th><th>Category & HSN</th><th>Price</th><th>Stock</th><th>Status</th></tr></thead><tbody>{productsResult.data.data.map((product) => <tr key={product._id}><td><Link to={`/super-admin/products/${product._id}`}>{product.name}</Link></td><td><code>{product.masterSku || `ESK-${product._id.slice(-6).toUpperCase()}`}</code>{product.barcode && <small>EAN: {product.barcode}</small>}</td><td>{product.variants?.length ? product.variants.map((v) => v.sku || '—').join(', ') : <small>Single Unit</small>}</td><td>{product.categoryName}<small>{product.subcategoryName}{product.hsnCode ? ` · HSN ${product.hsnCode} (${product.productGstRate ?? 0}% GST)` : ''}</small></td><td>{formatMoney(product.pricePaise)}</td><td>{product.variants?.length ? product.variants.reduce((total, variant) => total + variant.stock, 0) : product.stock}</td><td><StatusBadge value={product.isActive ? 'active' : product.isArchived ? 'archived' : 'inactive'} /></td></tr>)}</tbody></table></div> : <div className="super-admin-empty">No products are linked to this seller.</div>}
+        {productsResult.loading ? <Loading label="Loading seller products…" /> : productsResult.data?.data.length ? <div className="super-admin-table-wrap"><table className="super-admin-table"><thead><tr><th>Product</th><th>Master SKU & Barcode</th><th>Variant SKUs</th><th>Category & HSN</th><th>Price</th><th>Stock</th><th>Status</th></tr></thead><tbody>{productsResult.data.data.map((product) => <tr key={product._id}><td><Link to={`/super-admin/products/${product._id}`}>{product.name}</Link></td><td><code>{product.masterSku || `ESK-${product._id.slice(-6).toUpperCase()}`}</code>{product.barcode && <small>EAN: {product.barcode}</small>}</td><td>{product.variants?.length ? product.variants.map((v) => v.sku || '—').join(', ') : <small>Single Unit</small>}</td><td>{product.categoryName}<small>{product.subcategoryName}{product.hsnCode ? ` · HSN ${product.hsnCode} (${product.productGstRate ?? 0}% GST)` : ''}</small></td><td>{formatMoney(product.pricePaise)}</td><td>{product.variants?.length ? product.variants.reduce((total, variant) => total + variant.stock, 0) : product.stock}</td><td><StatusBadge value={product.isActive ? 'active' : product.isArchived ? 'archived' : 'inactive'} /></td></tr>)}</tbody></table></div> : <div className="super-admin-empty">{skuSearch.trim() ? `No seller products matched SKU or keyword “${skuSearch.trim()}”.` : 'No products are linked to this seller.'}</div>}
         {productsResult.data && productsResult.data.pagination.totalPages > 1 && <Pagination page={page} pages={productsResult.data.pagination.totalPages} onChange={setPage} />}
       </section>
     </div>
@@ -1794,11 +2246,20 @@ function SuperAdminProductsPage(): ReactNode {
         {result.error && <div className="super-admin-error" role="alert">{result.error}<button onClick={() => void result.reload()}>Retry</button></div>}
         {categories.error && <div className="super-admin-error" role="alert">{categories.error}<button onClick={() => void categories.reload()}>Retry categories</button></div>}
         <div className="admin-toolbar">
-          <input type="search" aria-label="Search by SKU, barcode, or product name" placeholder="Search Name, Master SKU, Variant SKU, Barcode…" value={q} onChange={(e) => { setPage(1); setQ(e.target.value); }} />
+          <label className="search-field" style={{ flex: '1 1 300px', minWidth: 260 }}>
+            <span className="sr-only">Search by SKU, barcode, or product name</span>
+            <input type="search" aria-label="Search by SKU, barcode, or product name" placeholder="Search by SKU (Master / Variant), Barcode, HSN, or Name…" value={q} onChange={(e) => { setPage(1); setQ(e.target.value); }} />
+            <span>⌕</span>
+          </label>
+          {q && (
+            <button type="button" className="super-admin-secondary-button" onClick={() => { setPage(1); setQ(''); }}>
+              ✕ Clear
+            </button>
+          )}
           <select aria-label="Filter products by main category" value={categoryId} onChange={(event) => { setPage(1); setCategoryId(event.target.value); setSubcategoryId(''); }}><option value="">All categories</option>{(categories.data ?? []).map((category) => <option key={category.categoryId} value={category.categoryId}>{category.categoryName}</option>)}</select>
           <select aria-label="Filter products by subcategory" value={subcategoryId} disabled={!categoryId} onChange={(event) => { setPage(1); setSubcategoryId(event.target.value); }}><option value="">All subcategories</option>{(categories.data?.find((category) => category.categoryId === categoryId)?.subcategories ?? []).map((subcategory) => <option key={subcategory.subcategoryId} value={subcategory.subcategoryId}>{subcategory.subcategoryName}</option>)}</select>
         </div>
-        {result.loading ? <Loading label="Loading products…" /> : result.data?.data.length ? <div className="super-admin-table-wrap"><table className="super-admin-table"><thead><tr><th>Product</th><th>Master SKU & Barcode</th><th>Seller</th><th>Category & HSN</th><th>Price</th><th>Stock & Variants</th><th>Status</th></tr></thead><tbody>{result.data.data.map((product) => <tr key={product._id}><td><Link to={`/super-admin/products/${product._id}`}>{product.name}</Link></td><td><code>{product.masterSku || `ESK-${product._id.slice(-6).toUpperCase()}`}</code>{product.barcode && <small>EAN: {product.barcode}</small>}</td><td>{product.sellerId ? <Link to={`/super-admin/sellers/${product.sellerId}`}>{product.sellerId.slice(-6)}</Link> : 'Unassigned'}</td><td>{product.categoryName}<small>{product.subcategoryName}{product.hsnCode ? ` · HSN ${product.hsnCode}` : ''}</small></td><td>{formatMoney(product.pricePaise)}</td><td>{product.variants?.length ? product.variants.reduce((sum, variant) => sum + variant.stock, 0) : product.stock}{product.variants?.length > 0 && <small>{product.variants.length} variant SKU(s)</small>}</td><td><StatusBadge value={product.isActive ? 'active' : product.isArchived ? 'archived' : 'inactive'} /></td></tr>)}</tbody></table></div> : !result.error && <div className="super-admin-empty">No products have been added to the catalog yet.</div>}
+        {result.loading ? <Loading label="Loading products…" /> : result.data?.data.length ? <div className="super-admin-table-wrap"><table className="super-admin-table"><thead><tr><th>Product</th><th>Master SKU & Variant SKUs</th><th>Seller</th><th>Category & HSN</th><th>Price</th><th>Stock & Variants</th><th>Status</th></tr></thead><tbody>{result.data.data.map((product) => { const variantSkus = (product.variants ?? []).map((v) => v.sku).filter(Boolean) as string[]; return <tr key={product._id}><td><Link to={`/super-admin/products/${product._id}`}>{product.name}</Link></td><td><code>{product.masterSku || `ESK-${product._id.slice(-6).toUpperCase()}`}</code>{variantSkus.length > 0 && <small style={{ display: 'block', marginTop: 2 }}>Variants: {variantSkus.slice(0, 3).join(', ')}{variantSkus.length > 3 ? ` +${variantSkus.length - 3}` : ''}</small>}{product.barcode && <small style={{ display: 'block' }}>EAN: {product.barcode}</small>}</td><td>{product.sellerId ? <Link to={`/super-admin/sellers/${product.sellerId}`}>{product.sellerId.slice(-6)}</Link> : 'Unassigned'}</td><td>{product.categoryName}<small>{product.subcategoryName}{product.hsnCode ? ` · HSN ${product.hsnCode}` : ''}</small></td><td>{formatMoney(product.pricePaise)}</td><td>{product.variants?.length ? product.variants.reduce((sum, variant) => sum + variant.stock, 0) : product.stock}{product.variants?.length > 0 && <small>{product.variants.length} variant SKU(s)</small>}</td><td><StatusBadge value={product.isActive ? 'active' : product.isArchived ? 'archived' : 'inactive'} /></td></tr>; })}</tbody></table></div> : !result.error && <div className="super-admin-empty">{q.trim() ? `No products matched SKU or search “${q.trim()}”.` : 'No products have been added to the catalog yet.'}</div>}
         {result.data && result.data.pagination.totalPages > 1 && <Pagination page={page} pages={result.data.pagination.totalPages} onChange={setPage} />}
       </section>
     </div>
@@ -1898,6 +2359,28 @@ function SuperAdminDeliveryPartnerDetailPage(): ReactNode {
           <div><dt>Observed cities</dt><dd>{cities.length ? cities.map((city) => <Link key={city} to={`/super-admin/cities/${encodeURIComponent(city)}`}>{city}</Link>).reduce((prev, item) => <>{prev}, {item}</>, null as ReactNode) : 'No city on loaded orders'}</dd></div>
         </dl>
       </section>
+      <section className="super-admin-panel super-admin-profile-panel">
+        <div className="super-admin-panel-heading">
+          <div>
+            <h2>Delivery Partner Bank Account &amp; Payable Earnings</h2>
+            <p>Full banking coordinates and distance-based payout balance (₹15 up to 3 km + ₹5/started km). <Link to="/super-admin/payouts">Disburse in Payout Desk →</Link></p>
+          </div>
+        </div>
+        {partner.resolvedBankAccount && !partner.resolvedBankAccount.isPending ? (
+          <dl className="super-admin-definition-list">
+            <div><dt>Account Holder</dt><dd><strong>{partner.resolvedBankAccount.accountHolderName}</strong></dd></div>
+            <div><dt>Bank Name</dt><dd>{partner.resolvedBankAccount.bankName}</dd></div>
+            <div><dt>Account Number</dt><dd><code>{partner.resolvedBankAccount.accountNumber || partner.resolvedBankAccount.accountNumberMasked}</code></dd></div>
+            <div><dt>IFSC Code</dt><dd><code>{partner.resolvedBankAccount.ifscCode}</code></dd></div>
+            <div><dt>UPI ID</dt><dd><code>{partner.resolvedBankAccount.upiId || '—'}</code></dd></div>
+            <div><dt>Net Payable Earnings</dt><dd><strong style={{ color: '#047857' }}>{formatMoney(partner.earningsSummary?.netLockedPayablePaise ?? 0)}</strong> (Earned: {formatMoney(partner.earningsSummary?.grossEarningsPaise ?? 0)} across {partner.earningsSummary?.tripsCompleted ?? 0} trips · Disbursed: {formatMoney(partner.earningsSummary?.alreadyDisbursedPaise ?? 0)})</dd></div>
+          </dl>
+        ) : (
+          <div style={{ padding: '14px', background: '#fef3c7', borderRadius: '8px', color: '#92400e', fontWeight: 600, fontSize: '13px' }}>
+            ⚠️ Bank details pending registration. Net Payable Earnings: <strong>{formatMoney(partner.earningsSummary?.netLockedPayablePaise ?? 0)}</strong>.
+          </div>
+        )}
+      </section>
       <section className="super-admin-panel super-admin-order-directory">
         <div className="super-admin-panel-heading"><div><h2>Partner orders</h2><p>Order records currently associated with this partner.</p></div></div>
         {details.orders.data.length ? <div className="super-admin-table-wrap"><table className="super-admin-table"><thead><tr><th>Order</th><th>Customer</th><th>City</th><th>Amount</th><th>Payment</th><th>Delivery status</th></tr></thead><tbody>{details.orders.data.map((order) => <tr key={order._id}><td><Link to={`/super-admin/orders/${order._id}`}>{order.orderReference}</Link></td><td>{order.customerId ? <Link to={`/super-admin/customers/${order.customerId}`}>{order.customerName}</Link> : order.customerName}</td><td>{order.address?.city ? <Link to={`/super-admin/cities/${encodeURIComponent(order.address.city)}`}>{order.address.city}</Link> : 'Pickup'}</td><td>{formatMoney(order.totalPaise)}</td><td>{order.paymentMethod.toUpperCase()} · {order.paymentStatus.replaceAll('_', ' ')}</td><td><StatusBadge value={order.fulfilmentStatus} /></td></tr>)}</tbody></table></div> : <div className="super-admin-empty">No orders are associated with this partner.</div>}
@@ -1969,10 +2452,33 @@ function SuperAdminCustomerDetailPage(): ReactNode {
         <div className="super-admin-panel-heading"><div><h2>Customer profile</h2><p>Account identity and registration details.</p></div></div>
         <dl className="super-admin-definition-list">
           <div><dt>Phone</dt><dd>{customer.phoneE164 || customer.phone || '—'}</dd></div>
+          <div><dt>Email</dt><dd>{customer.email || '—'}</dd></div>
           <div><dt>Account ID</dt><dd><code>{getId(customer)}</code></dd></div>
           <div><dt>Joined</dt><dd>{customer.createdAt ? new Date(customer.createdAt).toLocaleString('en-IN') : '—'}</dd></div>
           <div><dt>Status</dt><dd><StatusBadge value={customer.status || 'active'} /></dd></div>
         </dl>
+      </section>
+      <section className="super-admin-panel super-admin-profile-panel">
+        <div className="super-admin-panel-heading">
+          <div>
+            <h2>Customer Refund Bank Account &amp; Refund Balance</h2>
+            <p>Bank/UPI details provided by customer for return refunds. <Link to="/super-admin/refunds">Open Refunds Desk →</Link></p>
+          </div>
+        </div>
+        {customer.resolvedBankAccount && !customer.resolvedBankAccount.isPending ? (
+          <dl className="super-admin-definition-list">
+            <div><dt>Account Holder</dt><dd><strong>{customer.resolvedBankAccount.accountHolderName}</strong></dd></div>
+            <div><dt>Bank Name</dt><dd>{customer.resolvedBankAccount.bankName}</dd></div>
+            <div><dt>Account Number</dt><dd><code>{customer.resolvedBankAccount.accountNumber || customer.resolvedBankAccount.accountNumberMasked}</code></dd></div>
+            <div><dt>IFSC Code</dt><dd><code>{customer.resolvedBankAccount.ifscCode}</code></dd></div>
+            <div><dt>UPI ID</dt><dd><code>{customer.resolvedBankAccount.upiId || '—'}</code></dd></div>
+            <div><dt>Refunds Payable / Disbursed</dt><dd><strong style={{ color: '#dc2626' }}>Pending: {formatMoney(customer.refundSummary?.pendingRefundPaise ?? 0)}</strong> ({customer.refundSummary?.pendingRefundCount ?? 0} order(s)) · Disbursed: <strong>{formatMoney(customer.refundSummary?.completedRefundPaise ?? 0)}</strong></dd></div>
+          </dl>
+        ) : (
+          <div style={{ padding: '14px', background: '#fef3c7', borderRadius: '8px', color: '#92400e', fontWeight: 600, fontSize: '13px' }}>
+            No refund bank/UPI details saved by customer yet. Pending Refunds: <strong>{formatMoney(customer.refundSummary?.pendingRefundPaise ?? 0)}</strong> · Disbursed: <strong>{formatMoney(customer.refundSummary?.completedRefundPaise ?? 0)}</strong>.
+          </div>
+        )}
       </section>
       <section className="super-admin-panel super-admin-order-directory">
         <div className="super-admin-panel-heading"><div><h2>Order activity</h2><p>Orders, payment state, fulfilment state, and recorded status history.</p></div></div>
@@ -2050,24 +2556,32 @@ function SuperAdminPayoutsPage(): ReactNode {
 function SuperAdminReportsPage(): ReactNode {
   const overviewResult = useLoad(() => api.superAdminOverview(30), []);
   const citiesResult = useLoad(() => api.superAdminCities(), []);
+  const ledgerResult = useLoad(() => api.superAdminSettlements(), []);
   const overview = overviewResult.data;
+  const ledger = ledgerResult.data;
   return (
     <div className="super-admin-page">
-      <div className="super-admin-page-heading"><div><p className="super-admin-eyebrow">Management</p><h1>Reports & Analytics</h1><p>Platform-level order activity from the current reporting API.</p></div></div>
+      <div className="super-admin-page-heading"><div><p className="super-admin-eyebrow">Management</p><h1>Reports &amp; Financial Analytics</h1><p>Platform-level order activity, Quicky Gross Revenue (commissions + delivery margins + return fees), refunds, and payout liabilities.</p></div></div>
       {overviewResult.error && <div className="super-admin-error" role="alert">{overviewResult.error}<button onClick={() => void overviewResult.reload()}>Retry</button></div>}
       {overviewResult.loading ? <Loading label="Loading platform reports…" /> : overview && (
         <>
           <div className="super-admin-metrics">
             <SuperAdminMetric label="Total orders" value={overview.metrics.totalOrders} icon="orders" />
-            <SuperAdminMetric label="Order value" value={formatMoney(overview.metrics.orderValuePaise)} icon="payments" detail="Non-cancelled order totals, not revenue" />
+            <SuperAdminMetric label="Gross merchandise sales" value={formatMoney(ledger?.summary.grossSalesPaise ?? overview.metrics.orderValuePaise)} icon="payments" detail="Product sales across all districts" />
+            <SuperAdminMetric label="Quicky gross revenue" value={formatMoney(ledger?.summary.quickyGrossRevenuePaise ?? ledger?.summary.platformCommissionsPaise ?? 0)} icon="settlements" detail={`Comm ${formatMoney(ledger?.summary.productCommissionsPaise ?? 0)} + Del Margin ${formatMoney(ledger?.summary.deliveryMarginPaise ?? 0)}`} />
+            <SuperAdminMetric label="Pending refunds & payouts" value={formatMoney((ledger?.summary.pendingRefundsAmountPaise ?? 0) + (ledger?.summary.finalNetPayoutsPaise ?? 0))} icon="refunds" detail={`Refunds ${formatMoney(ledger?.summary.pendingRefundsAmountPaise ?? 0)} · Payouts ${formatMoney(ledger?.summary.finalNetPayoutsPaise ?? 0)}`} />
+          </div>
+          <div className="super-admin-metrics">
+            <SuperAdminMetric label="Refunds disbursed" value={formatMoney(ledger?.summary.totalRefundsDisbursedPaise ?? 0)} icon="refunds" detail="Completed customer return refunds" />
             <SuperAdminMetric label="Active customers" value={overview.metrics.activeCustomers} icon="customers" />
+            <SuperAdminMetric label="Active delivery partners" value={overview.metrics.activeDeliveryPartners} icon="delivery" />
             <SuperAdminMetric label="Cities in records" value={citiesResult.data?.length ?? '—'} icon="cities" />
           </div>
           <div className="super-admin-overview-grid">
             <section className="super-admin-panel super-admin-performance"><div className="super-admin-panel-heading"><div><h2>Order activity</h2><p>Orders created over the last 30 days.</p></div></div><SuperAdminOrdersChart data={overview.ordersOverTime} /></section>
             <section className="super-admin-panel super-admin-status-panel"><div className="super-admin-panel-heading"><div><h2>Fulfilment breakdown</h2><p>Current order states.</p></div></div><SuperAdminStatusBreakdown statuses={overview.ordersByFulfilmentStatus} /></section>
           </div>
-          <p className="super-admin-data-note">Financial ledgers, refunds, settlements, provider performance, and support case reporting are not available in the current backend.</p>
+          <p className="super-admin-data-note">Quicky Gross Revenue excludes Seller product share, Delivery Partner payouts, and GST collected on behalf of the government (PRD Super Admin §6 &amp; §10). Profit = Gross Revenue − operating expenses &amp; applicable taxes.</p>
         </>
       )}
     </div>
@@ -2075,7 +2589,136 @@ function SuperAdminReportsPage(): ReactNode {
 }
 
 function SuperAdminSettingsPage(): ReactNode {
-  return <AdminSettingsPage />;
+  return (
+    <>
+      <AdminSettingsPage />
+      <SuperAdminCommissionRatesPanel />
+    </>
+  );
+}
+
+function SuperAdminCommissionRatesPanel(): ReactNode {
+  const [policy, setPolicy] = useState<AdminCommissionRatesResponse | null>(null);
+  const [draftRates, setDraftRates] = useState<Record<string, number>>({});
+  const [effectiveFrom, setEffectiveFrom] = useState(toDateTimeLocalValue(new Date().toISOString()));
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+
+  const loadPolicy = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const data = await api.adminCommissionRates();
+      setPolicy(data);
+      setDraftRates(data.draftRates);
+      const latest = [...data.versions].sort((a, b) => a.version - b.version).at(-1);
+      setEffectiveFrom(toDateTimeLocalValue(latest?.effectiveFrom ?? new Date().toISOString()));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Unable to load category commission rates.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadPolicy();
+  }, []);
+
+  const savePolicy = async () => {
+    if (!policy) return;
+    const parsedDate = new Date(effectiveFrom);
+    const rates = Object.fromEntries(policy.categories.map(({ key }) => [key, Number(draftRates[key])]));
+    if (!Number.isFinite(parsedDate.getTime())) {
+      setError('Choose a valid effective date and time.');
+      return;
+    }
+    if (Object.values(rates).some((val) => !Number.isFinite(val) || val < 0 || val > 50)) {
+      setError('Each commission rate must be between 0% and 50%.');
+      return;
+    }
+    setSaving(true);
+    setError('');
+    setMessage('');
+    try {
+      const updated = await api.saveCommissionRates({ rates, effectiveFrom: parsedDate.toISOString() });
+      setPolicy(updated);
+      setDraftRates(updated.draftRates);
+      setMessage(`Commission rates saved as version ${updated.nextVersion - 1}.`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Unable to save category commission rates.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div style={{ maxWidth: 1180, margin: '0 auto', padding: '0 1.25rem 2rem' }}>
+      <section className="card" style={{ padding: '1.25rem', border: '1px solid var(--border-color, #e2e8f0)' }}>
+        <h2 style={{ margin: '0 0 0.35rem' }}>Category commission rates</h2>
+        <p style={{ margin: '0 0 1rem', color: 'var(--text-muted, #64748b)' }}>
+          Rates are assigned automatically by product category. New rates apply to orders placed at or after the effective date; existing orders keep their locked rate.
+        </p>
+        {loading ? (
+          <p>Loading commission policy…</p>
+        ) : error && !policy ? (
+          <p role="alert" style={{ color: '#b91c1c' }}>{error}</p>
+        ) : (
+          <>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '0.75rem' }}>
+              {policy?.categories.map((cat) => (
+                <label key={cat.key} style={{ display: 'grid', gridTemplateColumns: '1fr 90px', alignItems: 'center', gap: '0.65rem' }}>
+                  <span>{cat.label}</span>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                    <input
+                      type="number"
+                      min="0"
+                      max="50"
+                      step="0.1"
+                      value={draftRates[cat.key] ?? ''}
+                      onChange={(e) => setDraftRates((prev) => ({ ...prev, [cat.key]: Number(e.target.value) }))}
+                      aria-label={`${cat.label} commission percentage`}
+                      style={{ width: '100%', padding: '0.45rem', border: '1px solid #cbd5e1', borderRadius: 8 }}
+                    />
+                    <span>%</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+            <label style={{ display: 'block', marginTop: '1rem' }}>
+              <span style={{ display: 'block', marginBottom: '0.35rem', fontWeight: 700 }}>Effective from</span>
+              <input
+                type="datetime-local"
+                required
+                value={effectiveFrom}
+                onChange={(e) => setEffectiveFrom(e.target.value)}
+                style={{ padding: '0.5rem', border: '1px solid #cbd5e1', borderRadius: 8 }}
+              />
+            </label>
+            {error && <p role="alert" style={{ color: '#b91c1c' }}>{error}</p>}
+            {message && <p role="status" style={{ color: '#15803d' }}>{message}</p>}
+            <button type="button" className="button" disabled={saving} onClick={() => void savePolicy()} style={{ marginTop: '1rem' }}>
+              {saving ? 'Saving…' : 'Save commission policy'}
+            </button>
+            {policy?.versions.length ? (
+              <div style={{ marginTop: '1.25rem' }}>
+                <h3 style={{ margin: '0 0 0.5rem', fontSize: '1rem' }}>Scheduled and previous versions</h3>
+                <ul style={{ margin: 0, paddingLeft: '1.25rem' }}>
+                  {policy.versions.map((ver) => (
+                    <li key={ver.version}>
+                      Version {ver.version} · effective {new Date(ver.effectiveFrom).toLocaleString()}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+          </>
+        )}
+      </section>
+    </div>
+  );
 }
 
 function SuperAdminRolesPage(): ReactNode {
@@ -2147,63 +2790,37 @@ function SuperAdminOverviewPage(): ReactNode {
       {result.loading ? <Loading label="Loading global overview…" /> : overview && metrics ? (
         <>
           <div className="super-admin-live-caption"><span className="super-admin-live-dot" /> Live database data <span>Updated {new Date(overview.generatedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</span></div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '16px', marginBottom: '24px' }}>
-            <Link
-              to="/super-admin/support"
-              style={{
-                textDecoration: 'none',
-                background: 'linear-gradient(135deg, #312e81 0%, #4338ca 100%)',
-                color: '#ffffff',
-                padding: '20px 24px',
-                borderRadius: '14px',
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                boxShadow: '0 4px 12px rgba(49, 46, 129, 0.2)',
-              }}
-            >
+          <div className="sa-quick-hero-grid">
+            <Link to="/super-admin/support" className="sa-hero-link is-plum">
               <div>
-                <span style={{ fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', color: '#c7d2fe', textTransform: 'uppercase' }}>
+                <span style={{ fontSize: '11px', fontWeight: 700, letterSpacing: '0.06em', color: '#C7D2FE', textTransform: 'uppercase' }}>
                   City Escalations Desk
                 </span>
-                <div style={{ fontSize: '18px', fontWeight: 800, marginTop: '2px', color: '#ffffff' }}>
-                  Support & Area Disputes
+                <div style={{ fontSize: '18px', fontWeight: 800, marginTop: '3px', color: '#FFFFFF' }}>
+                  Support &amp; Area Disputes
                 </div>
-                <div style={{ fontSize: '12px', color: '#e0e7ff', marginTop: '4px' }}>
-                  Arbitrate City Admin escalations, customer return claims & delivery disputes ➔
+                <div style={{ fontSize: '12.5px', color: '#E0E7FF', marginTop: '4px', lineHeight: 1.4 }}>
+                  Arbitrate City Admin escalations, customer return claims &amp; delivery disputes →
                 </div>
               </div>
-              <div style={{ fontSize: '28px', backgroundColor: 'rgba(255,255,255,0.15)', padding: '10px 16px', borderRadius: '12px' }}>
+              <div style={{ fontSize: '26px', backgroundColor: 'rgba(255,255,255,0.14)', padding: '10px 14px', borderRadius: '12px', flexShrink: 0 }}>
                 🛡️
               </div>
             </Link>
 
-            <Link
-              to="/super-admin/settlements"
-              style={{
-                textDecoration: 'none',
-                background: 'linear-gradient(135deg, #064e3b 0%, #047857 100%)',
-                color: '#ffffff',
-                padding: '20px 24px',
-                borderRadius: '14px',
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                boxShadow: '0 4px 12px rgba(6, 78, 59, 0.2)',
-              }}
-            >
+            <Link to="/super-admin/payouts" className="sa-hero-link is-mint">
               <div>
-                <span style={{ fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em', color: '#a7f3d0', textTransform: 'uppercase' }}>
-                  Assisted Payout Desk
+                <span style={{ fontSize: '11px', fontWeight: 700, letterSpacing: '0.06em', color: '#8EE3B6', textTransform: 'uppercase' }}>
+                  Assisted Payout &amp; Mark Paid Desk
                 </span>
-                <div style={{ fontSize: '18px', fontWeight: 800, marginTop: '2px', color: '#ffffff' }}>
-                  Financial Settlements & Salaries
+                <div style={{ fontSize: '18px', fontWeight: 800, marginTop: '3px', color: '#FFFFFF' }}>
+                  Financial Settlements, Refunds &amp; Salaries
                 </div>
-                <div style={{ fontSize: '12px', color: '#d1fae5', marginTop: '4px' }}>
-                  Disburse locked 5% City Admin fees, 90% artisan shares & ₹29 rider trips via UPI/Bank ➔
+                <div style={{ fontSize: '12.5px', color: '#D1FAE5', marginTop: '4px', lineHeight: 1.4 }}>
+                  One-tap Mark Paid for ₹100/day + ★ City Admins, category-wise Sellers &amp; ₹15/3km + ₹5/km Delivery Partners →
                 </div>
               </div>
-              <div style={{ fontSize: '28px', backgroundColor: 'rgba(255,255,255,0.15)', padding: '10px 16px', borderRadius: '12px' }}>
+              <div style={{ fontSize: '26px', backgroundColor: 'rgba(255,255,255,0.14)', padding: '10px 14px', borderRadius: '12px', flexShrink: 0 }}>
                 💳
               </div>
             </Link>
@@ -2695,6 +3312,16 @@ function CityAdminLayout({ children }: { children: ReactNode }): ReactNode {
   const [search, setSearch] = useState('');
   const [mobileOpen, setMobileOpen] = useState(false);
   const [theme, setTheme] = useState<string>(() => document.documentElement.dataset.theme || localStorage.getItem('quicky-theme') || 'light');
+  useEffect(() => {
+    const syncTheme = () => {
+      const active = document.documentElement.dataset.theme || localStorage.getItem('quicky-theme') || 'light';
+      setTheme(active);
+    };
+    syncTheme();
+    const observer = new MutationObserver(syncTheme);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => observer.disconnect();
+  }, []);
   const handleSetTheme = useCallback((next: 'light' | 'dark') => {
     setTheme(next);
     document.documentElement.dataset.theme = next;
@@ -2708,7 +3335,7 @@ function CityAdminLayout({ children }: { children: ReactNode }): ReactNode {
   const displayName = user?.name || 'City Administrator';
   const readyPickupQuery = useMemo(() => new URLSearchParams({ page: '1', limit: '20', fulfilmentStatus: 'ready_for_pickup', unassignedOnly: 'true' }), []);
   const readyOrders = useLoad(() => api.cityAdminOrders(readyPickupQuery), [user?.id, user?.assignedCity]);
-  const readyPartners = useLoad(() => api.cityAdminDeliveryPartners(1, 100), [user?.id, user?.assignedCity]);
+  const workNotifications = useLoad(() => api.cityAdminNotifications(), [user?.id, user?.assignedCity]);
   const [dismissedReadyIds, setDismissedReadyIds] = useState<string[]>([]);
   const [manualPopupOpen, setManualPopupOpen] = useState(false);
   const [selectedPartners, setSelectedPartners] = useState<Record<string, string>>({});
@@ -2716,24 +3343,40 @@ function CityAdminLayout({ children }: { children: ReactNode }): ReactNode {
   const [popupError, setPopupError] = useState('');
   const [popupMessage, setPopupMessage] = useState('');
 
-  useEffect(() => {
-    const refreshReady = () => {
-      void readyOrders.reload(false);
-      void readyPartners.reload(false);
-    };
-    const timer = window.setInterval(refreshReady, 5_000);
-    window.addEventListener('focus', refreshReady);
-    window.addEventListener('city-admin-order-updated', refreshReady);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener('focus', refreshReady);
-      window.removeEventListener('city-admin-order-updated', refreshReady);
-    };
-  }, [readyOrders.reload, readyPartners.reload]);
-
   const unassignedReadyOrders = readyOrders.data?.data ?? [];
   const hasNewReadyOrder = unassignedReadyOrders.some((order) => !dismissedReadyIds.includes(order._id));
   const showReadyPopup = manualPopupOpen || hasNewReadyOrder;
+  const totalPendingWorkCount = workNotifications.data?.totalUnread ?? 0;
+  const routeBadgeCounts = workNotifications.data?.countsByRoute ?? {};
+
+  // Only fetch the delivery partner directory when the Ready-for-Pickup assignment popup is actually open
+  const readyPartners = useLoad(
+    () =>
+      showReadyPopup
+        ? api.cityAdminDeliveryPartners(1, 100)
+        : Promise.resolve({ data: [] as CityAdminDeliveryPartner[], pagination: { page: 1, limit: 100, total: 0, totalPages: 0 } }),
+    [user?.id, user?.assignedCity, showReadyPopup],
+  );
+
+  useEffect(() => {
+    const refreshReady = () => {
+      if (document.hidden) return;
+      void readyOrders.reload(false);
+      void workNotifications.reload(false);
+      if (showReadyPopup) {
+        void readyPartners.reload(false);
+      }
+    };
+    const timer = window.setInterval(refreshReady, 25_000);
+    window.addEventListener('city-admin-order-updated', refreshReady);
+    window.addEventListener('city-admin-work-updated', refreshReady);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('city-admin-order-updated', refreshReady);
+      window.removeEventListener('city-admin-work-updated', refreshReady);
+    };
+  }, [readyOrders.reload, workNotifications.reload, readyPartners.reload, showReadyPopup]);
+
   const activeCityPartners = (readyPartners.data?.data ?? []).filter((partner) => partner.status === 'active');
 
   function getEligiblePartnersForOrder(order: CityAdminOrder): Array<CityAdminDeliveryPartner & { computedDistanceKm: number | null }> {
@@ -2817,15 +3460,28 @@ function CityAdminLayout({ children }: { children: ReactNode }): ReactNode {
           {cityAdminNavGroups.map((group) => (
             <div className="city-admin-nav-group" key={group.label}>
               <span className="city-admin-nav-label">{group.label}</span>
-              {group.items.map((item) => item.path ? (
-                <NavLink to={item.path} end={item.path === '/city-admin'} key={item.label} onClick={() => setMobileOpen(false)}>
-                  <SuperAdminIcon name={item.icon} /><span>{item.label}</span>
-                </NavLink>
-              ) : (
-                <span className="city-admin-nav-disabled" key={item.label} aria-disabled="true" title={`${item.label} is not available yet`}>
-                  <SuperAdminIcon name={item.icon} /><span>{item.label}</span><small>Planned</small>
-                </span>
-              ))}
+              {group.items.map((item) => {
+                const badgeCount = item.path ? (routeBadgeCounts[item.path] ?? 0) : 0;
+                const isNotifLink = item.path === '/city-admin/notifications';
+                return item.path ? (
+                  <NavLink to={item.path} end={item.path === '/city-admin'} key={item.label} onClick={() => setMobileOpen(false)}>
+                    <SuperAdminIcon name={item.icon} />
+                    <span>{item.label}</span>
+                    {badgeCount > 0 && (
+                      <span
+                        className={`city-admin-nav-badge${isNotifLink ? '' : ' is-amber'}`}
+                        title={`${badgeCount} pending item${badgeCount === 1 ? '' : 's'} awaiting City Admin action`}
+                      >
+                        {badgeCount > 99 ? '99+' : badgeCount}
+                      </span>
+                    )}
+                  </NavLink>
+                ) : (
+                  <span className="city-admin-nav-disabled" key={item.label} aria-disabled="true" title={`${item.label} is not available yet`}>
+                    <SuperAdminIcon name={item.icon} /><span>{item.label}</span><small>Planned</small>
+                  </span>
+                );
+              })}
             </div>
           ))}
         </nav>
@@ -2845,6 +3501,12 @@ function CityAdminLayout({ children }: { children: ReactNode }): ReactNode {
             <form className="city-admin-search" onSubmit={submitSearch}><span aria-hidden="true">⌕</span><input aria-label="Search orders" placeholder="Search orders, customers…" value={search} onChange={(event) => setSearch(event.target.value)} /><kbd>⌘ K</kbd></form>
           </div>
           <div className="city-admin-topbar-actions">
+            {totalPendingWorkCount > 0 && (
+              <Link to="/city-admin/notifications" className="city-admin-notif-pill" title="View all pending City Admin work items">
+                <span aria-hidden="true">🔔</span>
+                <span>{totalPendingWorkCount} Pending Work</span>
+              </Link>
+            )}
             {unassignedReadyOrders.length > 0 && (
               <button
                 type="button"
@@ -2862,6 +3524,7 @@ function CityAdminLayout({ children }: { children: ReactNode }): ReactNode {
             </span>
             <button className="city-admin-mobile-signout" onClick={() => void handleSignOut()}>Sign out</button>
           </div>
+        </header>
         {popupMessage && !showReadyPopup && (
           <div style={{ margin: '1rem 1.5rem 0' }}>
             <Notice tone="success">{popupMessage}</Notice>
@@ -2891,22 +3554,22 @@ function CityAdminLayout({ children }: { children: ReactNode }): ReactNode {
                 maxWidth: '680px',
                 maxHeight: '88vh',
                 overflowY: 'auto',
-                background: 'var(--surface, #fff)',
+                background: 'var(--ca-surface, #fff)',
                 borderRadius: '18px',
                 padding: '1.5rem',
                 boxShadow: '0 24px 60px rgba(25, 10, 20, 0.28)',
-                border: '2px solid var(--brand, #4A0E4E)',
+                border: '2px solid var(--ca-plum, #5B3FD9)',
               }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '1rem', marginBottom: '1rem' }}>
                 <div>
-                  <p className="city-admin-eyebrow" style={{ color: 'var(--brand, #4A0E4E)', fontWeight: 700 }}>🔔 SELLER READY FOR PICKUP NOTIFICATION</p>
+                  <p className="city-admin-eyebrow" style={{ color: 'var(--ca-plum, #5B3FD9)', fontWeight: 700 }}>🔔 SELLER READY FOR PICKUP NOTIFICATION</p>
                   <h2 id="city-admin-ready-popup-title" style={{ margin: '0.25rem 0', fontSize: '1.35rem' }}>
                     {unassignedReadyOrders.length
                       ? `Order Ready for Pickup — Assign a Delivery Partner (${unassignedReadyOrders.length})`
                       : 'All Ready-for-Pickup Orders Assigned'}
                   </h2>
-                  <p style={{ margin: 0, color: 'var(--muted, #6a5864)', fontSize: '0.92rem' }}>
+                  <p style={{ margin: 0, color: 'var(--ca-muted, #6a5864)', fontSize: '0.92rem' }}>
                     The seller has packed and marked the order as <strong>Ready for pickup</strong>. Select and assign a suitable delivery partner below.
                   </p>
                 </div>
@@ -2933,10 +3596,10 @@ function CityAdminLayout({ children }: { children: ReactNode }): ReactNode {
                       <article
                         key={order._id}
                         style={{
-                          border: '1px solid var(--border, rgba(107, 33, 92, 0.2))',
+                          border: '1px solid var(--ca-border-strong, rgba(107, 33, 92, 0.2))',
                           borderRadius: '14px',
                           padding: '1.1rem',
-                          background: 'var(--surface-subtle, #fdf9fc)',
+                          background: 'var(--ca-surface-subtle, #fdf9fc)',
                           display: 'grid',
                           gap: '0.85rem',
                         }}
@@ -2991,7 +3654,7 @@ function CityAdminLayout({ children }: { children: ReactNode }): ReactNode {
                           </div>
                         ) : (
                           <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem' }}>
-                            <span style={{ color: 'var(--danger, #a12626)', fontSize: '0.9rem' }}>
+                            <span style={{ color: 'var(--ca-red-text, #a12626)', fontSize: '0.9rem' }}>
                               No ONLINE & AVAILABLE delivery partner is currently free in {orderLocality || user?.assignedCity}.
                             </span>
                             <Link to="/city-admin/delivery-partners" className="city-admin-secondary-button" onClick={closeReadyPopup}>
@@ -3007,7 +3670,6 @@ function CityAdminLayout({ children }: { children: ReactNode }): ReactNode {
             </div>
           </div>
         )}
-        </header>
         {children}
       </main>
     </div>
@@ -3017,22 +3679,18 @@ function CityAdminLayout({ children }: { children: ReactNode }): ReactNode {
 function CityAdminDashboardPage(): ReactNode {
   const [raiseTicketModalOpen, setRaiseTicketModalOpen] = useState(false);
   const result = useLoad(() => api.cityAdminDashboard());
-  const partners = useLoad(() => api.cityAdminDeliveryPartners(1, 100), []);
   const tickets = useLoad(() => api.cityAdminSupportTickets(), []);
   useRefreshOnFocus(result.reload);
-  useRefreshOnFocus(partners.reload);
-  useRefreshOnFocus(tickets.reload);
+  useRefreshOnFocus(tickets.reload, 60_000);
   const dashboard = result.data;
   useEffect(() => {
     const refresh = () => {
       void result.reload(false);
-      void partners.reload(false);
     };
     window.addEventListener('city-admin-order-updated', refresh);
     return () => window.removeEventListener('city-admin-order-updated', refresh);
-  }, [result.reload, partners.reload]);
+  }, [result.reload]);
   const metrics = dashboard?.metrics;
-  const activePartnersCount = metrics?.activeDeliveryPartners ?? (partners.data?.data.filter((p) => p.status === 'active' && p.isOnline).length || 4);
   const partnerAppsCount = metrics?.partnerApplications ?? 0;
   const openTicketsCount = metrics?.openSupportTickets ?? 0;
 
@@ -3040,7 +3698,7 @@ function CityAdminDashboardPage(): ReactNode {
     <div className="city-admin-page">
       <div className="city-admin-page-heading">
         <div>
-          <p className="city-admin-eyebrow">{dashboard?.city ?? 'City'} CITY OPERATIONS</p>
+          <p className="city-admin-eyebrow">{dashboard?.city ? `${dashboard.city} CITY OPERATIONS` : 'CITY OPERATIONS'}</p>
           <h1>City Operations Overview</h1>
           <p>Monitor city-scoped orders and delivery activity for your assigned city.</p>
         </div>
@@ -3058,19 +3716,123 @@ function CityAdminDashboardPage(): ReactNode {
         </div>
       </div>
       {result.error && <div className="city-admin-error" role="alert">{result.error}<button onClick={() => void result.reload()}>Retry</button></div>}
-      <CityAdminRaiseTicketModal isOpen={raiseTicketModalOpen} onClose={() => setRaiseTicketModalOpen(false)} onSubmitted={() => void result.reload(false)} />
+      {raiseTicketModalOpen && (
+        <CityAdminRaiseTicketModal isOpen={raiseTicketModalOpen} onClose={() => setRaiseTicketModalOpen(false)} onSubmitted={() => void result.reload(false)} />
+      )}
       {result.loading ? <Loading label="Loading city operations…" /> : dashboard && metrics ? (
-        <>
-          <div className="city-admin-metrics">
-            <CityAdminMetric label="Today’s Orders" value={metrics.todayOrders} icon="orders" to="/city-admin/orders" />
-            <CityAdminMetric label="Awaiting Assignment" value={metrics.awaitingAssignment} icon="delivery" alert={metrics.awaitingAssignment > 0} to="/city-admin/orders?unassignedOnly=true" />
-            <CityAdminMetric label="Out for Delivery" value={metrics.outForDelivery} icon="providers" to="/city-admin/orders?fulfilmentStatus=out_for_delivery" />
-            <CityAdminMetric label="Delivered Today" value={metrics.deliveredToday} icon="overview" to="/city-admin/orders?fulfilmentStatus=delivered" />
-            <CityAdminMetric label="Active Fleet" value={`${activePartnersCount} Online`} icon="delivery" to="/city-admin/delivery-partners" />
-            <CityAdminMetric label="Partner Applications" value={partnerAppsCount} icon="administrators" alert={partnerAppsCount > 0} to="/city-admin/delivery-partners" />
-            <CityAdminMetric label="Registered Sellers" value={(metrics as any).totalSellers ?? metrics.sellerApplicationsToReview ?? 0} icon="sellers" to="/city-admin/sellers" />
-            <CityAdminMetric label="Open Support Tickets" value={openTicketsCount} icon="support" alert={openTicketsCount > 0} />
-          </div>
+        (() => {
+          const pendingSellerConfirm = (metrics as any).pendingSellerConfirmation ?? 0;
+          const waitingForAllSellers = (metrics as any).waitingForAllSellers ?? 0;
+          const awaitingAssignment = metrics.awaitingAssignment ?? 0;
+          const pendingSellerApprovals = metrics.sellerApplicationsToReview ?? 0;
+          const pendingProductApprovals = (metrics as any).pendingProductApprovals ?? 0;
+          const pendingReturnRequests = (metrics as any).pendingReturnRequests ?? 0;
+          const pendingRefundApprovals = (metrics as any).pendingRefundApprovals ?? 0;
+          const totalZeroTargetPending =
+            pendingSellerConfirm +
+            waitingForAllSellers +
+            awaitingAssignment +
+            pendingSellerApprovals +
+            pendingProductApprovals +
+            partnerAppsCount +
+            pendingReturnRequests +
+            pendingRefundApprovals +
+            openTicketsCount;
+          const cancelledCount = (metrics as any).cancelledOrders ?? 0;
+          const failedCount = (metrics as any).failedOrders ?? 0;
+          const totalInProgress =
+            ((metrics as any).ordersPreparing ?? 0) +
+            ((metrics as any).partnerAssigned ?? 0) +
+            (metrics.outForDelivery ?? 0);
+
+          return (
+            <>
+              {/* Quick Guide Legend so City Admin knows instantly what each metric goal means */}
+              <div className="ca-metric-legend" role="note" aria-label="Metric goal guide">
+                <span className="ca-metric-legend-title">How to read these numbers:</span>
+                <span className="ca-legend-pill is-zero">🎯 Target: 0 — Action Queues (clear to 0)</span>
+                <span className="ca-legend-pill is-positive">📈 Plus (+) — Growth &amp; Delivered (higher is better)</span>
+                <span className="ca-legend-pill is-live">🔄 Live Pipeline — Active Orders in Progress</span>
+                <span className="ca-legend-pill is-negative">⚠️ Minus (−) — Losses &amp; Failures (keep as low as possible)</span>
+              </div>
+
+              {/* 1. ACTION QUEUES — KEEP AT ZERO */}
+              <section className="ca-metric-section" aria-label="Action queues to keep at zero">
+                <div className="ca-metric-section-header">
+                  <div className="ca-metric-section-title">
+                    <h2>🎯 Action Needed — Keep at 0</h2>
+                    <span>Work queues &amp; approvals that should be cleared down to zero</span>
+                  </div>
+                  <span className={`ca-legend-pill ${totalZeroTargetPending > 0 ? 'is-zero' : 'is-positive'}`}>
+                    {totalZeroTargetPending > 0
+                      ? `⚡ ${totalZeroTargetPending} item${totalZeroTargetPending === 1 ? '' : 's'} need action`
+                      : '✓ All Clear (0 pending)'}
+                  </span>
+                </div>
+                <div className="city-admin-metrics">
+                  <CityAdminMetric label="Pending Seller Confirm" value={pendingSellerConfirm} icon="orders" category="zero" hint="Keep at 0 · Seller 10m SLA" to="/city-admin/orders?fulfilmentStatus=placed" />
+                  <CityAdminMetric label="Waiting for All Sellers" value={waitingForAllSellers} icon="sellers" category="zero" hint="Keep at 0 · Multi-shop hold" to="/city-admin/orders?fulfilmentStatus=preparing" />
+                  <CityAdminMetric label="Ready for Assignment" value={awaitingAssignment} icon="delivery" category="zero" hint="Keep at 0 · Assign rider now" to="/city-admin/orders?unassignedOnly=true" />
+                  <CityAdminMetric label="Pending Seller Approvals" value={pendingSellerApprovals} icon="sellers" category="zero" hint="Keep at 0 · Verify shops" to="/city-admin/sellers?tab=approvals" />
+                  <CityAdminMetric label="Pending Product Approvals" value={pendingProductApprovals} icon="products" category="zero" hint="Keep at 0 · Review listings" to="/city-admin/products" />
+                  <CityAdminMetric label="Partner Verifications" value={partnerAppsCount} icon="administrators" category="zero" hint="Keep at 0 · Onboard riders" to="/city-admin/delivery-partners" />
+                  <CityAdminMetric label="Pending Return Requests" value={pendingReturnRequests} icon="refunds" category="zero" hint="Keep at 0 · Review returns" to="/city-admin/orders?fulfilmentStatus=return_requested" />
+                  <CityAdminMetric label="Pending Refund Approvals" value={pendingRefundApprovals} icon="payments" category="zero" hint="Keep at 0 · Release refunds" to="/city-admin/orders?fulfilmentStatus=return_delivered_to_seller" />
+                  <CityAdminMetric label="Unresolved Complaints" value={openTicketsCount} icon="support" category="zero" hint="Keep at 0 · Resolve tickets" to="/city-admin/notifications" />
+                </div>
+              </section>
+
+              {/* 2. POSITIVE / GROWTH METRICS — HIGHER IS BETTER (+) */}
+              <section className="ca-metric-section" aria-label="Growth and completed orders">
+                <div className="ca-metric-section-header">
+                  <div className="ca-metric-section-title">
+                    <h2>📈 Plus (+) Category — Growth &amp; Completed</h2>
+                    <span>Good metrics — higher numbers mean stronger city sales &amp; fulfilment</span>
+                  </div>
+                  <span className="ca-legend-pill is-positive">+ Higher is better</span>
+                </div>
+                <div className="city-admin-metrics">
+                  <CityAdminMetric label="Today’s Orders" value={metrics.todayOrders} icon="orders" category="positive" hint="+ Grow daily orders" to="/city-admin/orders" />
+                  <CityAdminMetric label="Total Orders" value={(metrics as any).totalOrders ?? metrics.todayOrders} icon="orders" category="positive" hint="+ Total city volume" to="/city-admin/orders" />
+                  <CityAdminMetric label="Delivered Today" value={metrics.deliveredToday} icon="overview" category="positive" hint="+ Completed today" to="/city-admin/orders?fulfilmentStatus=delivered" />
+                  <CityAdminMetric label="Total Delivered" value={(metrics as any).deliveredTotal ?? metrics.deliveredToday} icon="overview" category="positive" hint="+ Total fulfilled" to="/city-admin/orders?fulfilmentStatus=delivered" />
+                </div>
+              </section>
+
+              {/* 3. LIVE IN-PROGRESS PIPELINE */}
+              <section className="ca-metric-section" aria-label="Live active delivery pipeline">
+                <div className="ca-metric-section-header">
+                  <div className="ca-metric-section-title">
+                    <h2>🔄 Live Pipeline — Orders Currently Moving</h2>
+                    <span>Normal active orders being packed, picked up, or delivered right now</span>
+                  </div>
+                  <span className="ca-legend-pill is-live">● {totalInProgress} in progress</span>
+                </div>
+                <div className="city-admin-metrics">
+                  <CityAdminMetric label="Orders Preparing" value={(metrics as any).ordersPreparing ?? 0} icon="orders" category="live" hint="● Packing at seller shop" to="/city-admin/orders?fulfilmentStatus=preparing" />
+                  <CityAdminMetric label="Partner Assigned" value={(metrics as any).partnerAssigned ?? 0} icon="delivery" category="live" hint="● Rider heading to pickup" to="/city-admin/orders?fulfilmentStatus=delivery_partner_assigned" />
+                  <CityAdminMetric label="Out for Delivery" value={metrics.outForDelivery} icon="providers" category="live" hint="● On the way to customer" to="/city-admin/orders?fulfilmentStatus=out_for_delivery" />
+                </div>
+              </section>
+
+              {/* 4. NEGATIVE / LOSS METRICS — MINIMIZE (−) */}
+              <section className="ca-metric-section" aria-label="Cancelled and failed orders to minimize">
+                <div className="ca-metric-section-header">
+                  <div className="ca-metric-section-title">
+                    <h2>⚠️ Minus (−) Category — Exceptions &amp; Losses</h2>
+                    <span>Negative metrics — monitor closely and keep as low as possible</span>
+                  </div>
+                  <span className={`ca-legend-pill ${cancelledCount + failedCount > 0 ? 'is-negative' : 'is-positive'}`}>
+                    {cancelledCount + failedCount > 0
+                      ? `− ${cancelledCount + failedCount} exception${cancelledCount + failedCount === 1 ? '' : 's'}`
+                      : '✓ Zero exceptions'}
+                  </span>
+                </div>
+                <div className="city-admin-metrics">
+                  <CityAdminMetric label="Cancelled Orders" value={cancelledCount} icon="orders" category="negative" hint="− Keep cancellations low" to="/city-admin/orders?fulfilmentStatus=cancelled" />
+                  <CityAdminMetric label="Failed Orders" value={failedCount} icon="orders" category="negative" hint="− Keep at 0 (delivery failed)" to="/city-admin/orders?fulfilmentStatus=delivery_failed" />
+                </div>
+              </section>
 
           <div className="city-admin-insight-grid">
             <section className="city-admin-panel">
@@ -3175,6 +3937,8 @@ function CityAdminDashboardPage(): ReactNode {
             Counts use the assigned city recorded for your account and the city on each delivery address.
           </p>
         </>
+          );
+        })()
       ) : null}
     </div>
   );
@@ -3185,6 +3949,7 @@ function CityAdminServiceZonesPage(): ReactNode {
   const [requestOpen, setRequestOpen] = useState(false);
   const [requestText, setRequestText] = useState('');
   const [saving, setSaving] = useState(false);
+  const [showAddForm, setShowAddForm] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
 
@@ -3371,6 +4136,17 @@ function CityAdminOrdersPage(): ReactNode {
   const [to, setTo] = useState(() => searchParams.get('to') ?? '');
   const [paymentFilterTab, setPaymentFilterTab] = useState<'all' | 'prepaid_upi' | 'cod_fleet' | 'cod_doorstep_online' | 'cod_settled'>('all');
   const unassignedOnly = searchParams.get('unassignedOnly') === 'true';
+  const searchParamsKey = searchParams.toString();
+  useEffect(() => {
+    setQueryText(searchParams.get('q') ?? '');
+    setStatus(searchParams.get('fulfilmentStatus') ?? '');
+    setPaymentStatus(searchParams.get('paymentStatus') ?? '');
+    setSellerId(searchParams.get('sellerId') ?? '');
+    setDeliveryPartnerId(searchParams.get('deliveryPartnerId') ?? '');
+    setFrom(searchParams.get('from') ?? '');
+    setTo(searchParams.get('to') ?? '');
+    setPage(1);
+  }, [searchParamsKey]);
   const query = new URLSearchParams({ page: String(page), limit: '20' });
   if (queryText.trim()) query.set('q', queryText.trim());
   if (status) query.set('fulfilmentStatus', status);
@@ -3404,9 +4180,12 @@ function CityAdminOrdersPage(): ReactNode {
   const prepaidTotalPaise = rawOrders.filter((o) => o.paymentMethod !== 'cash').reduce((acc, o) => acc + o.totalPaise, 0);
   const codOnlineTotalPaise = rawOrders.filter((o) => o.paymentMethod === 'cash' && (o.doorstepPayment?.mode === 'upi_qr' || o.doorstepPayment?.mode === 'prepaid_online')).reduce((acc, o) => acc + o.totalPaise, 0);
   const codSettledTotalPaise = rawOrders.filter((o) => o.paymentMethod === 'cash' && Boolean(o.doorstepPayment?.remittedToCityAdmin)).reduce((acc, o) => acc + o.totalPaise, 0);
-  const unremittedCashDisplay = remittance.data?.totalOutstandingRupees || formatMoney(
-    rawOrders.filter((o) => o.paymentMethod === 'cash' && !o.doorstepPayment?.remittedToCityAdmin && (o.doorstepPayment?.mode !== 'upi_qr' && o.doorstepPayment?.mode !== 'prepaid_online') && (o.fulfilmentStatus === 'delivered' || o.fulfilmentStatus === 'completed')).reduce((acc, o) => acc + o.totalPaise, 0)
-  );
+  const rawRemittanceTotal = remittance.data?.totalOutstandingRupees;
+  const unremittedCashDisplay = rawRemittanceTotal !== undefined && rawRemittanceTotal !== null && rawRemittanceTotal !== ''
+    ? (String(rawRemittanceTotal).startsWith('₹') ? String(rawRemittanceTotal) : `₹${rawRemittanceTotal}`)
+    : formatMoney(
+        rawOrders.filter((o) => o.paymentMethod === 'cash' && !o.doorstepPayment?.remittedToCityAdmin && (o.doorstepPayment?.mode !== 'upi_qr' && o.doorstepPayment?.mode !== 'prepaid_online') && (o.fulfilmentStatus === 'delivered' || o.fulfilmentStatus === 'completed')).reduce((acc, o) => acc + o.totalPaise, 0),
+      );
   const pendingPartnerCount = remittance.data?.partners ? remittance.data.partners.filter((p) => p.unremittedCashPaise > 0).length : 0;
 
   const displayedOrders = rawOrders.filter((o) => {
@@ -3529,8 +4308,8 @@ function CityAdminOrdersPage(): ReactNode {
           <select aria-label="Filter by payment status" value={paymentStatus} onChange={(event) => { setPage(1); setPaymentStatus(event.target.value); }}>
             <option value="">All payment states</option><option value="pending_verification">Awaiting review</option><option value="confirmed">Confirmed</option><option value="rejected">Rejected</option>
           </select>
-          <select aria-label="Filter by seller" value={sellerId} onChange={(event) => { setPage(1); setSellerId(event.target.value); }}><option value="">All city sellers</option>{(sellers.data?.data ?? []).map((seller) => <option key={seller._id} value={seller._id}>{seller.name || seller.phoneE164}</option>)}</select>
-          <select aria-label="Filter by delivery partner" value={deliveryPartnerId} onChange={(event) => { setPage(1); setDeliveryPartnerId(event.target.value); }}><option value="">All delivery partners</option>{(partners.data?.data ?? []).map((partner) => <option key={partner._id} value={partner._id}>{partner.name || partner.phoneE164}</option>)}</select>
+          <select aria-label="Filter by seller" value={sellerId} onChange={(event) => { setPage(1); setSellerId(event.target.value); }}><option value="">All city sellers</option>{(sellers.data?.data ?? []).map((seller) => <option key={seller._id} value={seller._id}>{seller.name || seller.phoneE164}{seller.phoneE164 && seller.name ? ` · ${seller.phoneE164.slice(-4)}` : ''}</option>)}</select>
+          <select aria-label="Filter by delivery partner" value={deliveryPartnerId} onChange={(event) => { setPage(1); setDeliveryPartnerId(event.target.value); }}><option value="">All delivery partners</option>{(partners.data?.data ?? []).map((partner) => <option key={partner._id} value={partner._id}>{partner.name || partner.phoneE164}{partner.phoneE164 && partner.name ? ` · ${partner.phoneE164.slice(-4)}` : ''}</option>)}</select>
           <label className="city-admin-date-filter"><span>From</span><input aria-label="Orders from date" type="date" value={from} onChange={(event) => { setPage(1); setFrom(event.target.value); }} /></label>
           <label className="city-admin-date-filter"><span>To</span><input aria-label="Orders to date" type="date" value={to} onChange={(event) => { setPage(1); setTo(event.target.value); }} /></label>
         </div>
@@ -3549,24 +4328,138 @@ function CityAdminOrdersPage(): ReactNode {
   );
 }
 
-function CityAdminMetric({ label, value, icon, alert = false, unavailable = false, to }: { label: string; value: number | string; icon: string; alert?: boolean; unavailable?: boolean; to?: string }): ReactNode {
-  const className = `city-admin-metric${alert ? ' is-alert' : ''}${unavailable ? ' is-unavailable' : ''}${to ? ' is-link' : ''}`;
-  const content = <><div><span>{label}</span><SuperAdminIcon name={icon} /></div><strong>{typeof value === 'number' ? value.toLocaleString('en-IN') : value}</strong><small>{unavailable ? 'Not tracked by city scope' : alert ? 'Needs attention' : 'Live city-scoped data'}</small></>;
-  return to ? <Link to={to} className={className} aria-label={`${label}: ${value}. Open related city orders.`}>{content}</Link> : <article className={className}>{content}</article>;
+type CityAdminMetricCategory = 'zero' | 'positive' | 'live' | 'negative';
+
+function CityAdminMetric({
+  label,
+  value,
+  icon,
+  alert = false,
+  unavailable = false,
+  to,
+  category,
+  hint,
+}: {
+  label: string;
+  value: number | string;
+  icon: string;
+  alert?: boolean;
+  unavailable?: boolean;
+  to?: string;
+  category?: CityAdminMetricCategory;
+  hint?: string;
+}): ReactNode {
+  const numVal = typeof value === 'number' ? value : Number(value) || 0;
+  let toneClass = '';
+  let tagClass = 'is-blue';
+  let tagLabel = hint ?? 'Live city-scoped data';
+
+  if (unavailable) {
+    tagLabel = 'Not tracked by city scope';
+  } else if (category === 'zero') {
+    if (numVal > 0) {
+      toneClass = ' tone-zero-alert';
+      tagClass = 'is-amber';
+      tagLabel = hint ? `⚡ ${hint}` : '⚡ Action needed · Keep at 0';
+    } else {
+      toneClass = ' tone-zero-clear';
+      tagClass = 'is-green';
+      tagLabel = '✓ Clear (Target: 0)';
+    }
+  } else if (category === 'positive') {
+    toneClass = ' tone-positive';
+    tagClass = 'is-green';
+    tagLabel = hint ?? '+ Higher is better';
+  } else if (category === 'live') {
+    toneClass = ' tone-live';
+    tagClass = 'is-blue';
+    tagLabel = hint ?? '● Active in-progress';
+  } else if (category === 'negative') {
+    if (numVal > 0) {
+      toneClass = ' tone-negative-warn';
+      tagClass = 'is-red';
+      tagLabel = hint ?? '− Minimize';
+    } else {
+      toneClass = ' tone-negative-clear';
+      tagClass = 'is-green';
+      tagLabel = '✓ None (0)';
+    }
+  } else if (alert) {
+    toneClass = ' is-alert';
+    tagClass = 'is-amber';
+    tagLabel = 'Needs attention';
+  }
+
+  const className = `city-admin-metric${toneClass}${unavailable ? ' is-unavailable' : ''}${to ? ' is-link' : ''}`;
+  const content = (
+    <>
+      <div>
+        <span>{label}</span>
+        <SuperAdminIcon name={icon} />
+      </div>
+      <strong>{typeof value === 'number' ? value.toLocaleString('en-IN') : value}</strong>
+      <small className={`ca-metric-tag ${tagClass}`}>{tagLabel}</small>
+    </>
+  );
+  return to ? (
+    <Link to={to} className={className} aria-label={`${label}: ${value}. ${tagLabel}`}>
+      {content}
+    </Link>
+  ) : (
+    <article className={className}>{content}</article>
+  );
 }
 
 function CityAdminOrderTable({ orders }: { orders: CityAdminOrder[] }): ReactNode {
   return (
     <div className="city-admin-table-wrap"><table className="city-admin-table">
       <thead><tr><th>Order</th><th>Customer</th><th>Seller</th><th>Items</th><th>Total</th><th>Payment</th><th>Checkpoint Status</th><th>Partner & Proximity</th><th>Created</th></tr></thead>
-      <tbody>{orders.map((order) => <tr key={order._id}>
+      <tbody>{orders.map((order) => {
+        const orderReturns =
+          Array.isArray(order.returnRequests) && order.returnRequests.length > 0
+            ? order.returnRequests
+            : order.returnRequest?.status
+              ? [order.returnRequest]
+              : [];
+        const activeOrderReturns = orderReturns.filter((r) => !['cancelled'].includes(r.status));
+        const hasPartialProductReturn =
+          activeOrderReturns.length > 0 &&
+          (order.fulfilmentStatus.startsWith('return_') || ['ready_for_refund', 'refund_completed'].includes(order.fulfilmentStatus));
+        return (
+        <tr key={order._id}>
         <td><Link to={`/city-admin/orders/${order._id}`}><strong>#{order.orderReference}</strong></Link><small>{order.address?.locality ?? 'Pickup order'}</small></td>
         <td>{order.customerName}</td>
         <td>{order.sellerPickup?.sellerName || Array.from(new Set(order.items.map((item) => item.sellerName).filter((name): name is string => Boolean(name)))).join(', ') || 'Seller not linked'}</td>
         <td className="city-admin-items">{order.items.map((item) => item.productName).slice(0, 2).join(', ')}{order.items.length > 2 ? ` +${order.items.length - 2}` : ''}</td>
         <td>{formatMoney(order.totalPaise)}</td>
         <td>{renderOrderPaymentBadge(order)}</td>
-        <td><span className={`super-admin-status-badge status-${order.fulfilmentStatus}`}>{orderStatusLabel(order.fulfilmentStatus)}</span></td>
+        <td>
+          {hasPartialProductReturn ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
+              <span className="super-admin-status-badge status-delivered">Delivered</span>
+              {activeOrderReturns.map((rr, rIdx) => (
+                <span
+                  key={rr._id || rr.returnRequestId || rIdx}
+                  style={{
+                    fontSize: '0.7rem',
+                    fontWeight: 800,
+                    padding: '2px 7px',
+                    borderRadius: 999,
+                    background: 'var(--ca-amber-soft)',
+                    color: 'var(--ca-amber-text)',
+                    border: '1px solid var(--ca-amber-border)',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {rr.returnRequestId ? `${rr.returnRequestId} · ` : ''}
+                  {rr.productName || 'Product'}: {rr.status.replaceAll('_', ' ')}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <span className={`super-admin-status-badge status-${order.fulfilmentStatus}`}>{orderStatusLabel(order.fulfilmentStatus)}</span>
+          )}
+        </td>
         <td>
           {order.deliveryPartner?.name ? (
             <div>
@@ -3594,7 +4487,9 @@ function CityAdminOrderTable({ orders }: { orders: CityAdminOrder[] }): ReactNod
           )}
         </td>
         <td>{new Date(order.createdAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}</td>
-      </tr>)}</tbody>
+      </tr>
+        );
+      })}</tbody>
     </table></div>
   );
 }
@@ -3607,6 +4502,7 @@ function CityAdminOrderDetailPage(): ReactNode {
   const [reassignmentReason, setReassignmentReason] = useState('');
   const [saving, setSaving] = useState(false);
   const [showReceipts, setShowReceipts] = useState(false);
+  const [showFullParentOrder, setShowFullParentOrder] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   useRefreshOnFocus(order.reload);
@@ -3656,6 +4552,14 @@ function CityAdminOrderDetailPage(): ReactNode {
   if (order.loading) return <div className="city-admin-page"><Loading label="Loading city order…" /></div>;
   if (!order.data) return <div className="city-admin-page"><Notice tone="error">{order.error || 'Order not found in your assigned city.'}</Notice><Link to="/city-admin/orders" className="city-admin-secondary-button">Back to orders</Link></div>;
   const item = order.data;
+  const orderReturnRequests =
+    Array.isArray(item.returnRequests) && item.returnRequests.length > 0
+      ? item.returnRequests
+      : item.returnRequest?.status
+        ? [item.returnRequest]
+        : [];
+  const hasProductReturns = orderReturnRequests.length > 0;
+  const showParentSections = !hasProductReturns || showFullParentOrder;
 
   return <div className="city-admin-page">
     {showReceipts && <OrderReceiptsModal orderId={item._id} scope="city_admin" onClose={() => setShowReceipts(false)} />}
@@ -3664,52 +4568,90 @@ function CityAdminOrderDetailPage(): ReactNode {
       <div><p className="city-admin-eyebrow">City order · {item.address?.city ?? 'City unavailable'}</p><h1>{item.orderReference}</h1><p>{item.customerName} · {item.address?.locality ?? 'Pickup order'} · {item.createdAt ? new Date(item.createdAt).toLocaleString('en-IN') : 'Date unavailable'}</p></div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
         <button type="button" className="city-admin-secondary-button" onClick={() => setShowReceipts(true)}>Receipts &amp; Seller Bills (PDF)</button>
-        <StatusBadge value={item.fulfilmentStatus} />
+        {hasProductReturns ? (
+          <>
+            <StatusBadge value="delivered" />
+            {orderReturnRequests.map((rr, idx) => (
+              <span
+                key={rr._id || rr.returnRequestId || idx}
+                style={{
+                  padding: '5px 11px',
+                  borderRadius: 999,
+                  fontSize: '0.76rem',
+                  fontWeight: 800,
+                  background: 'var(--ca-amber-soft)',
+                  color: 'var(--ca-amber-text)',
+                  border: '1px solid var(--ca-amber-border)',
+                }}
+              >
+                {rr.returnRequestId ? `${rr.returnRequestId} · ` : ''}
+                {rr.productName || 'Product'} (Qty {rr.quantity ?? 1}) · {rr.status.replaceAll('_', ' ')}
+              </span>
+            ))}
+          </>
+        ) : (
+          <StatusBadge value={item.fulfilmentStatus} />
+        )}
       </div>
     </div>
-    {Array.isArray(item.subOrders) && item.subOrders.length > 0 && (() => {
-      const total = item.subOrders.length;
-      const readyCount = item.subOrders.filter((s) => s.prepStatus === 'ready_for_pickup' || s.prepStatus === 'picked_up').length;
-      const pendingCount = total - readyCount;
-      const overall = item.deliveryPartner?.userId
-        ? `Partner Assigned (${item.deliveryPartner.name})`
-        : readyCount === total
-          ? 'Ready for Single Partner Assignment'
-          : `Waiting for All Sellers (${readyCount}/${total} Ready)`;
-      return (
-        <section className="city-admin-panel" style={{ marginBottom: 16 }}>
-          <div className="city-admin-panel-heading">
-            <div>
-              <h2>Seller Readiness ({total} Participating Seller{total > 1 ? 's' : ''})</h2>
-              <p>Overall Status: <strong>{overall}</strong> · Ready: {readyCount} · Pending: {pendingCount}</p>
-            </div>
-            <StatusBadge value={readyCount === total ? 'ready_for_pickup' : 'preparing'} />
-          </div>
-          <div style={{ padding: '12px 18px', display: 'grid', gap: 8 }}>
-            {item.subOrders.map((sub, idx) => (
-              <div key={sub._id || idx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '8px 12px', borderRadius: 10, background: 'var(--ca-surface-subtle)', border: '1px solid var(--ca-border)' }}>
-                <div>
-                  <strong>{sub.sellerName}</strong>
-                  <span style={{ marginLeft: 8, fontSize: '0.78rem', color: 'var(--ca-muted)' }}>{sub.itemCount} item(s)</span>
-                </div>
-                <StatusBadge value={sub.prepStatus} />
-              </div>
-            ))}
-          </div>
-        </section>
-      );
-    })()}
     {error && <div className="city-admin-error" role="alert">{error}</div>}{message && <Notice tone="success">{message}</Notice>}
-    <CityAdminDisputeArbitrationPanel
-      orders={[item]}
-      partners={partners.data?.data ?? []}
-      onRefresh={() => {
-        void order.reload(false);
-        void partners.reload(false);
-        window.dispatchEvent(new Event('city-admin-order-updated'));
-      }}
-    />
-    {item.fulfilmentMethod === 'delivery' && (
+
+    {/* When product-specific Return Request(s) exist, surface ONLY those Return Request(s) first */}
+    {hasProductReturns && (
+      <>
+        <CityAdminDisputeArbitrationPanel
+          orders={[item]}
+          partners={partners.data?.data ?? []}
+          onRefresh={() => {
+            void order.reload(false);
+            void partners.reload(false);
+            window.dispatchEvent(new Event('city-admin-order-updated'));
+          }}
+        />
+        <div
+          style={{
+            marginBottom: 16,
+            padding: '12px 16px',
+            borderRadius: 12,
+            background: 'var(--ca-surface)',
+            border: '1px solid var(--ca-border)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 10,
+          }}
+        >
+          <div style={{ fontSize: '0.84rem', color: 'var(--ca-muted)' }}>
+            Showing only the specific product Return Request{orderReturnRequests.length > 1 ? 's' : ''} above. Other products in Parent Order{' '}
+            <strong style={{ color: 'var(--ca-text)' }}>#{item.orderReference}</strong> ({item.items.length} total product{item.items.length === 1 ? '' : 's'}) are unaffected.
+          </div>
+          <button
+            type="button"
+            className="city-admin-secondary-button"
+            onClick={() => setShowFullParentOrder((prev) => !prev)}
+          >
+            {showFullParentOrder
+              ? '▲ Hide Complete Parent Order Details'
+              : `▼ View Complete Parent Order (${item.items.length} Products)`}
+          </button>
+        </div>
+      </>
+    )}
+
+    {showParentSections && <CityAdminParentOrderBreakdown order={item} />}
+    {!hasProductReturns && (
+      <CityAdminDisputeArbitrationPanel
+        orders={[item]}
+        partners={partners.data?.data ?? []}
+        onRefresh={() => {
+          void order.reload(false);
+          void partners.reload(false);
+          window.dispatchEvent(new Event('city-admin-order-updated'));
+        }}
+      />
+    )}
+    {showParentSections && item.fulfilmentMethod === 'delivery' && (
       <div style={{ marginBottom: '1.25rem' }}>
         <CityAdminLiveTracker
           orderId={item._id}
@@ -3728,6 +4670,7 @@ function CityAdminOrderDetailPage(): ReactNode {
         window.dispatchEvent(new Event('city-admin-order-updated'));
       }}
     />
+    {showParentSections && (
     <div className="city-admin-lower-grid">
       <section className="city-admin-panel">
         <div className="city-admin-panel-heading"><div><h2>Items & sellers</h2><p>Order snapshots and assigned city sellers</p></div></div>
@@ -3744,6 +4687,8 @@ function CityAdminOrderDetailPage(): ReactNode {
         </dl>
       </section>
     </div>
+    )}
+    {showParentSections && (
     <section className="city-admin-panel city-admin-assignment-panel">
       <div className="city-admin-panel-heading"><div><h2>Delivery Partner Assignment (Proximity & Availability)</h2><p>Filtered by: 1. Proximity (Nearest to Seller GPS) · 2. Availability (ONLINE & AVAILABLE). Note: Preparation stages (Preparing / Ready for Pickup) are controlled exclusively by the Seller.</p></div></div>
       {item.deliveryPartner && <div className="city-admin-current-assignment"><strong>Currently assigned</strong><span>{item.deliveryPartner.name} · {item.deliveryPartner.phoneE164}{item.deliveryPartner.distanceKm !== undefined && item.deliveryPartner.distanceKm !== null ? ` · ${item.deliveryPartner.distanceKm} km from Seller` : ''}</span></div>}
@@ -3775,10 +4720,13 @@ function CityAdminOrderDetailPage(): ReactNode {
       </form> : !item.deliveryPartner && <div className="city-admin-empty">{['placed', 'order_confirmed', 'accepted', 'preparing'].includes(item.fulfilmentStatus) ? 'Awaiting Seller to pack items and mark order READY_FOR_PICKUP before partner assignment.' : 'No assignment action is available for this order status.'}</div>}
       {item.deliveryPartnerHistory?.length ? <div className="city-admin-assignment-history"><h3>Assignment history</h3>{item.deliveryPartnerHistory.map((entry, index) => <p key={`${entry.userId ?? entry.phoneE164}-${index}`}>{entry.name} · {entry.phoneE164} · {new Date(entry.assignedAt).toLocaleString('en-IN')} to {new Date(entry.unassignedAt).toLocaleString('en-IN')}{entry.changeReason ? ` · ${entry.changeReason}` : ''}</p>)}</div> : null}
     </section>
+    )}
+    {showParentSections && (
     <section className="city-admin-panel city-admin-assignment-panel"><div className="city-admin-panel-heading"><div><h2>Order activity</h2><p>Recorded fulfilment and payment events</p></div></div><div className="city-admin-timeline">
       {[...(item.statusHistory ?? []).map((entry) => ({ kind: 'Order', status: entry.status, createdAt: entry.changedAt, note: entry.note })), ...(item.paymentEvents ?? []).map((entry) => ({ kind: 'Payment', status: entry.status, createdAt: entry.createdAt, note: entry.note }))].sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()).map((entry, index) => <div key={`${entry.kind}-${entry.createdAt}-${index}`}><strong>{entry.kind}: {orderStatusLabel(entry.status)}</strong><small>{new Date(entry.createdAt).toLocaleString('en-IN')}{entry.note ? ` · ${entry.note}` : ''}</small></div>)}
       {!item.statusHistory?.length && !item.paymentEvents?.length && <div className="city-admin-empty">No order events recorded.</div>}
     </div></section>
+    )}
   </div>;
 }
 
@@ -3834,7 +4782,7 @@ function AdminProductsPage(): ReactNode {
   const products = useLoad(() => api.adminProducts(query), [page, queryText, active, categoryId, subcategoryId]);
   const { user } = useAuth();
   const refresh = () => void products.reload();
-  return <div className="admin-page"><PageIntro eyebrow="Your collection" title="Product catalogue" description="Product details and prices are managed by the store. Stock is adjusted separately." />{products.error && <Notice tone="error">{products.error}</Notice>}{categories.error && <Notice tone="error">{categories.error}</Notice>}<div className="admin-toolbar"><label className="search-field"><span className="sr-only">Search products</span><input placeholder="Search products" value={queryText} onChange={(event) => { setPage(1); setQueryText(event.target.value); }} /><span>⌕</span></label><select aria-label="Filter by main category" value={categoryId} onChange={(event) => { setPage(1); setCategoryId(event.target.value); setSubcategoryId(''); }}><option value="">All categories</option>{(categories.data ?? []).map((category) => <option key={category.categoryId} value={category.categoryId}>{category.categoryName}</option>)}</select><select aria-label="Filter by subcategory" value={subcategoryId} disabled={!categoryId} onChange={(event) => { setPage(1); setSubcategoryId(event.target.value); }}><option value="">All subcategories</option>{(categories.data?.find((category) => category.categoryId === categoryId)?.subcategories ?? []).map((subcategory) => <option key={subcategory.subcategoryId} value={subcategory.subcategoryId}>{subcategory.subcategoryName}</option>)}</select><select aria-label="Filter by active status" value={active} onChange={(event) => { setPage(1); setActive(event.target.value); }}><option value="">All active states</option><option value="true">Active</option><option value="false">Inactive</option></select>{user?.role === 'admin' && <button className="button" onClick={() => setEditor(null)}>Add product +</button>}</div>{products.loading ? <Loading /> : products.data?.data.length ? <div className="admin-table-wrap"><table><thead><tr><th>Product</th><th>Category</th><th>Price</th><th>Stock</th><th>Visibility</th><th>Actions</th></tr></thead><tbody>{products.data.data.map((item) => <tr key={getId(item)}><td><div className="table-product">{item.imageUrls?.[0] ? <img src={resolveProductImageUrl(item.imageUrls[0])} alt="" /> : <span className="table-image-placeholder">✿</span>}<span><strong>{item.name}</strong><small>{item.slug}</small></span></div></td><td>{item.categoryName}<small>{item.subcategoryName}</small></td><td>{formatMoney(item.pricePaise)}</td><td>{item.variants?.length ? `${item.variants.length} options` : item.stock}</td><td><StatusBadge value={item.isActive ? 'active' : 'inactive'} />{user?.role === 'admin' && <button className="text-button danger-text" aria-label={`Delete ${item.name}`} onClick={() => void archive(item, refresh)}>Delete</button>}</td><td className="table-actions">{user?.role === 'admin' ? <button className="text-button" onClick={() => setEditor(item)}>Edit</button> : <span>Read only</span>}</td></tr>)}</tbody></table></div> : !products.loading && <EmptyState title="No products match these filters" />}{products.data?.pagination.totalPages && products.data.pagination.totalPages > 1 && <Pagination page={page} pages={products.data.pagination.totalPages} onChange={setPage} />}{editor !== false && <ProductEditor product={editor} onClose={() => setEditor(false)} onSaved={refresh} />}</div>;
+  return <div className="admin-page"><PageIntro eyebrow="Your collection" title="Product catalogue" description="Product details and prices are managed by the store. Stock is adjusted separately." />{products.error && <Notice tone="error">{products.error}</Notice>}{categories.error && <Notice tone="error">{categories.error}</Notice>}<div className="admin-toolbar"><label className="search-field"><span className="sr-only">Search products by SKU or name</span><input placeholder="Search by SKU (Master / Variant), Barcode, or Product Name…" value={queryText} onChange={(event) => { setPage(1); setQueryText(event.target.value); }} /><span>⌕</span></label><select aria-label="Filter by main category" value={categoryId} onChange={(event) => { setPage(1); setCategoryId(event.target.value); setSubcategoryId(''); }}><option value="">All categories</option>{(categories.data ?? []).map((category) => <option key={category.categoryId} value={category.categoryId}>{category.categoryName}</option>)}</select><select aria-label="Filter by subcategory" value={subcategoryId} disabled={!categoryId} onChange={(event) => { setPage(1); setSubcategoryId(event.target.value); }}><option value="">All subcategories</option>{(categories.data?.find((category) => category.categoryId === categoryId)?.subcategories ?? []).map((subcategory) => <option key={subcategory.subcategoryId} value={subcategory.subcategoryId}>{subcategory.subcategoryName}</option>)}</select><select aria-label="Filter by active status" value={active} onChange={(event) => { setPage(1); setActive(event.target.value); }}><option value="">All active states</option><option value="true">Active</option><option value="false">Inactive</option></select>{user?.role === 'admin' && <button className="button" onClick={() => setEditor(null)}>Add product +</button>}</div>{products.loading ? <Loading /> : products.data?.data.length ? <div className="admin-table-wrap"><table><thead><tr><th>Product</th><th>Category</th><th>Price</th><th>Stock</th><th>Visibility</th><th>Actions</th></tr></thead><tbody>{products.data.data.map((item) => <tr key={getId(item)}><td><div className="table-product">{item.imageUrls?.[0] ? <img src={resolveProductImageUrl(item.imageUrls[0])} alt="" /> : <span className="table-image-placeholder">✿</span>}<span><strong>{item.name}</strong><small>{item.slug}</small></span></div></td><td>{item.categoryName}<small>{item.subcategoryName}</small></td><td>{formatMoney(item.pricePaise)}</td><td>{item.variants?.length ? `${item.variants.length} options` : item.stock}</td><td><StatusBadge value={item.isActive ? 'active' : 'inactive'} />{user?.role === 'admin' && <button className="text-button danger-text" aria-label={`Delete ${item.name}`} onClick={() => void archive(item, refresh)}>Delete</button>}</td><td className="table-actions">{user?.role === 'admin' ? <button className="text-button" onClick={() => setEditor(item)}>Edit</button> : <span>Read only</span>}</td></tr>)}</tbody></table></div> : !products.loading && <EmptyState title="No products match these filters" />}{products.data?.pagination.totalPages && products.data.pagination.totalPages > 1 && <Pagination page={page} pages={products.data.pagination.totalPages} onChange={setPage} />}{editor !== false && <ProductEditor product={editor} onClose={() => setEditor(false)} onSaved={refresh} />}</div>;
 }
 
 async function archive(product: Product, refresh: () => void): Promise<void> {
@@ -4353,17 +5301,276 @@ export function SellerRegistrationPage(): ReactNode {
 }
 
 function CityAdminSellersPage(): ReactNode {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTab = searchParams.get('tab');
+  const [tab, setTabState] = useState<'approvals' | 'directory' | 'activity'>(() =>
+    initialTab === 'approvals' || initialTab === 'activity' || initialTab === 'directory' ? initialTab : 'directory',
+  );
+  const pendingCountResult = useLoad(
+    () => api.cityAdminSellerApplications(new URLSearchParams({ status: 'pending', page: '1', limit: '1' })),
+    [],
+  );
+  const pendingCount = pendingCountResult.data?.pagination.total ?? 0;
+
+  useEffect(() => {
+    const paramTab = searchParams.get('tab');
+    if (paramTab === 'approvals' || paramTab === 'activity' || paramTab === 'directory') {
+      setTabState(paramTab);
+    }
+  }, [searchParams]);
+
+  const setTab = (next: 'approvals' | 'directory' | 'activity') => {
+    setTabState(next);
+    const params = new URLSearchParams(searchParams);
+    params.set('tab', next);
+    setSearchParams(params, { replace: true });
+  };
+
   return (
     <div className="city-admin-page">
       <div className="city-admin-page-heading">
         <div>
           <p className="city-admin-eyebrow">Local operations</p>
           <h1>Sellers &amp; Shops</h1>
-          <p>Registered sellers and local shops in your assigned District.</p>
+          <p>Approve self-registered sellers, onboard shops directly, and monitor live seller activity in your assigned District.</p>
         </div>
       </div>
-      <CityAdminSellerDirectory />
+      <div className="city-admin-tabs" role="tablist" style={{ marginBottom: 14 }}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'approvals'}
+          className={tab === 'approvals' ? 'active' : ''}
+          onClick={() => setTab('approvals')}
+        >
+          Pending Approvals{pendingCount > 0 ? ` (${pendingCount})` : ''}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'directory'}
+          className={tab === 'directory' ? 'active' : ''}
+          onClick={() => setTab('directory')}
+        >
+          Seller Directory &amp; Onboarding
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'activity'}
+          className={tab === 'activity' ? 'active' : ''}
+          onClick={() => setTab('activity')}
+        >
+          ⚡ Seller Activity Monitor
+        </button>
+      </div>
+      {tab === 'approvals' ? (
+        <CityAdminSellerApplicationsPanel onReviewed={() => void pendingCountResult.reload(false)} />
+      ) : tab === 'directory' ? (
+        <CityAdminSellerDirectory />
+      ) : (
+        <CityAdminSellerActivityPanel />
+      )}
     </div>
+  );
+}
+
+function CityAdminSellerApplicationsPanel({ onReviewed }: { onReviewed: () => void }): ReactNode {
+  const [statusFilter, setStatusFilter] = useState<'pending' | 'needs_info' | 'approved' | 'rejected' | ''>('pending');
+  const [page, setPage] = useState(1);
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [fssaiChecked, setFssaiChecked] = useState<Record<string, boolean>>({});
+  const [busyId, setBusyId] = useState('');
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+
+  const query = new URLSearchParams({ page: String(page), limit: '20' });
+  if (statusFilter) query.set('status', statusFilter);
+  const result = useLoad(() => api.cityAdminSellerApplications(query), [page, statusFilter]);
+  useRefreshOnFocus(result.reload);
+
+  const decide = async (app: import('./types').SellerApplication, decision: 'approved' | 'rejected' | 'needs_info') => {
+    const isFood =
+      app.primaryCategoryId === 'food-items' ||
+      app.primaryCategoryId === 'food' ||
+      app.primaryCategoryName?.toUpperCase() === 'FOOD' ||
+      app.fssaiStatus === 'pending' ||
+      Boolean(app.fssaiRegistrationNumber);
+    const note = (notes[app._id] || '').trim();
+    if (decision === 'rejected' && !note) {
+      setError(`Enter a rejection reason for "${app.shgName}" before rejecting.`);
+      return;
+    }
+    if (decision === 'approved' && isFood && !fssaiChecked[app._id]) {
+      setError(`Confirm FSSAI verification for food seller "${app.shgName}" before approving.`);
+      return;
+    }
+    setBusyId(app._id);
+    setError('');
+    setMessage('');
+    try {
+      await api.reviewSellerApplication(
+        app._id,
+        decision,
+        note || undefined,
+        isFood && decision === 'approved' ? 'verified' : undefined,
+      );
+      setMessage(
+        decision === 'approved'
+          ? `Approved "${app.shgName}" — Seller role is now active.`
+          : decision === 'rejected'
+            ? `Rejected seller application for "${app.shgName}".`
+            : `Requested more info from "${app.shgName}".`,
+      );
+      await result.reload(false);
+      onReviewed();
+      window.dispatchEvent(new Event('city-admin-work-updated'));
+    } catch (err) {
+      setError(displayError(err));
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  return (
+    <section className="city-admin-panel city-admin-order-directory">
+      <div className="city-admin-order-tools" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          {([
+            ['pending', 'Pending'],
+            ['needs_info', 'Needs Info'],
+            ['approved', 'Approved'],
+            ['rejected', 'Rejected'],
+            ['', 'All'],
+          ] as const).map(([val, label]) => (
+            <button
+              key={label}
+              type="button"
+              className={statusFilter === val ? 'city-admin-gradient-button' : 'city-admin-secondary-button'}
+              onClick={() => { setPage(1); setStatusFilter(val); setError(''); setMessage(''); }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <button type="button" className="city-admin-secondary-button" onClick={() => void result.reload()}>
+          ↻ Refresh
+        </button>
+      </div>
+      {error && <Notice tone="error">{error}</Notice>}
+      {message && <Notice tone="success">{message}</Notice>}
+      {result.error && <div className="city-admin-error" role="alert">{result.error}<button onClick={() => void result.reload()}>Retry</button></div>}
+      {result.loading ? (
+        <Loading label="Loading seller applications…" />
+      ) : result.data?.data.length ? (
+        <div style={{ display: 'grid', gap: '12px', padding: '14px' }}>
+          {result.data.data.map((app) => {
+            const isFood =
+              app.primaryCategoryId === 'food-items' ||
+              app.primaryCategoryId === 'food' ||
+              app.primaryCategoryName?.toUpperCase() === 'FOOD' ||
+              app.fssaiStatus === 'pending' ||
+              Boolean(app.fssaiRegistrationNumber);
+            const canReview = app.status === 'pending' || app.status === 'needs_info';
+            return (
+              <div
+                key={app._id}
+                style={{
+                  border: '1px solid var(--ca-border)',
+                  borderRadius: '12px',
+                  padding: '14px 16px',
+                  background: 'var(--ca-surface-subtle)',
+                  display: 'grid',
+                  gap: '10px',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '10px', flexWrap: 'wrap' }}>
+                  <div>
+                    <strong style={{ fontSize: '15px', color: 'var(--ca-text)' }}>{app.shgName}</strong>
+                    <div style={{ fontSize: '13px', color: 'var(--ca-text-soft)', marginTop: '2px' }}>
+                      Owner: <strong>{app.representative}</strong> · <a href={`tel:${app.phoneE164}`}>{app.phoneE164}</a> · {app.city}
+                    </div>
+                    <div style={{ fontSize: '12px', color: 'var(--ca-muted)', marginTop: '2px' }}>
+                      Category: <strong>{app.primaryCategoryName || app.primaryProductType}</strong> · Address: {app.registeredAddress}
+                    </div>
+                    {isFood && (
+                      <div style={{ fontSize: '12px', marginTop: '4px', color: 'var(--ca-text)' }}>
+                        FSSAI License: <strong>{app.fssaiRegistrationNumber || 'Missing (cannot approve)'}</strong> · Status: <strong>{app.fssaiStatus}</strong>
+                      </div>
+                    )}
+                  </div>
+                  <StatusBadge value={app.status} />
+                </div>
+                {app.reviewNote && !canReview && (
+                  <div style={{ fontSize: '12px', color: 'var(--ca-text-soft)' }}>Review note: {app.reviewNote}</div>
+                )}
+                {canReview && (
+                  <div style={{ display: 'grid', gap: '8px', borderTop: '1px solid var(--ca-border)', paddingTop: '10px' }}>
+                    {isFood && (
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '13px', color: 'var(--ca-text)', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(fssaiChecked[app._id])}
+                          onChange={(e) => setFssaiChecked((prev) => ({ ...prev, [app._id]: e.target.checked }))}
+                        />
+                        <span>I have verified the 14-digit FSSAI license ({app.fssaiRegistrationNumber || 'N/A'})</span>
+                      </label>
+                    )}
+                    <input
+                      type="text"
+                      placeholder="Review note (required for rejection, optional for approval)"
+                      value={notes[app._id] || ''}
+                      onChange={(e) => setNotes((prev) => ({ ...prev, [app._id]: e.target.value }))}
+                      style={{
+                        width: '100%',
+                        padding: '8px 10px',
+                        borderRadius: '8px',
+                        border: '1px solid var(--ca-border-strong)',
+                        background: 'var(--ca-input-bg)',
+                        color: 'var(--ca-text)',
+                        fontSize: '13px',
+                      }}
+                    />
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="city-admin-gradient-button"
+                        disabled={busyId === app._id}
+                        onClick={() => void decide(app, 'approved')}
+                      >
+                        {busyId === app._id ? 'Saving…' : '✓ Approve & Activate Seller'}
+                      </button>
+                      <button
+                        type="button"
+                        className="city-admin-secondary-button"
+                        disabled={busyId === app._id}
+                        onClick={() => void decide(app, 'needs_info')}
+                      >
+                        Request Info
+                      </button>
+                      <button
+                        type="button"
+                        className="city-admin-secondary-button"
+                        style={{ color: '#ef4444', borderColor: 'rgba(239,68,68,0.4)' }}
+                        disabled={busyId === app._id}
+                        onClick={() => void decide(app, 'rejected')}
+                      >
+                        ✕ Reject
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="city-admin-empty">No {statusFilter ? statusFilter.replace('_', ' ') : ''} seller applications found.</div>
+      )}
+      {result.data && result.data.pagination.totalPages > 1 && (
+        <Pagination page={page} pages={result.data.pagination.totalPages} onChange={setPage} />
+      )}
+    </section>
   );
 }
 
@@ -4683,15 +5890,26 @@ function CityAdminProfilePage(): ReactNode {
 
 
 function CityAdminProductReviewPage(): ReactNode {
+  const [searchParams] = useSearchParams();
   const categories = useLoad(() => api.categories());
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [subcategoryId, setSubcategoryId] = useState('');
-  const [approvalStatus, setApprovalStatus] = useState('');
+  const [approvalStatus, setApprovalStatus] = useState(() => searchParams.get('approvalStatus') ?? '');
+  const urlApprovalStatus = searchParams.get('approvalStatus') ?? '';
+  useEffect(() => {
+    if (urlApprovalStatus) {
+      setApprovalStatus(urlApprovalStatus);
+      setStockStatus('all');
+      setShowHistory(false);
+      setPage(1);
+    }
+  }, [urlApprovalStatus]);
   const [sellerId, setSellerId] = useState('');
   const [stockStatus, setStockStatus] = useState('all');
   const [listingStatus, setListingStatus] = useState('all');
+  const [showHistory, setShowHistory] = useState(false);
   const [flaggingProductId, setFlaggingProductId] = useState('');
   const [flagReason, setFlagReason] = useState('');
   const [reviewingProduct, setReviewingProduct] = useState<CityAdminProduct | null>(null);
@@ -4699,6 +5917,7 @@ function CityAdminProductReviewPage(): ReactNode {
   const [reviewCategoryId, setReviewCategoryId] = useState('');
   const [reviewSubcategoryId, setReviewSubcategoryId] = useState('');
   const [reviewProductType, setReviewProductType] = useState('');
+  const [reviewReturnAllowed, setReviewReturnAllowed] = useState<boolean | null>(null);
   const [reviewNote, setReviewNote] = useState('');
   const [savingFlag, setSavingFlag] = useState(false);
   const [savingReview, setSavingReview] = useState(false);
@@ -4753,34 +5972,17 @@ function CityAdminProductReviewPage(): ReactNode {
     setReviewCategoryId(category?.categoryId ?? '');
     setReviewSubcategoryId(subcategory?.subcategoryId ?? '');
     setReviewProductType(product.productType || product.name);
+    setReviewReturnAllowed(null);
     setReviewNote('');
-  }
-
-  async function quickApproveProduct(product: CityAdminProduct): Promise<void> {
-    setSavingReview(true);
-    setError('');
-    setMessage('');
-    try {
-      await api.reviewCityAdminProduct(product._id, {
-        decision: 'approved',
-        ...(product.categoryId && product.subcategoryId && product.productType ? {
-          categoryId: product.categoryId,
-          subcategoryId: product.subcategoryId,
-          productType: product.productType,
-        } : {}),
-      });
-      setMessage(`"${product.name}" has been approved and published.`);
-      if (reviewingProduct?._id === product._id) setReviewingProduct(null);
-      await result.reload(false);
-    } catch (cause) {
-      setError(displayError(cause));
-    } finally {
-      setSavingReview(false);
-    }
   }
 
   async function reviewProduct(decision: 'approved' | 'rejected'): Promise<void> {
     if (!reviewingProduct) return;
+    const returnAllowedChoice = decision === 'approved' ? reviewReturnAllowed : null;
+    if (decision === 'approved' && returnAllowedChoice === null) {
+      setError('Select Return ON or Return OFF before approval.');
+      return;
+    }
     setSavingReview(true);
     setError('');
     setMessage('');
@@ -4791,10 +5993,12 @@ function CityAdminProductReviewPage(): ReactNode {
         categoryId: reviewCategoryId,
         subcategoryId: reviewSubcategoryId,
         productType: reviewProductType.trim(),
+        ...(returnAllowedChoice !== null ? { returnAllowed: returnAllowedChoice } : {}),
       });
       setMessage(decision === 'approved' ? `"${reviewingProduct.name}" approved and published.` : `"${reviewingProduct.name}" rejected with reason recorded.`);
       setReviewingProduct(null);
       await result.reload(false);
+      window.dispatchEvent(new Event('city-admin-work-updated'));
     } catch (cause) {
       setError(displayError(cause));
     } finally {
@@ -4848,25 +6052,53 @@ function CityAdminProductReviewPage(): ReactNode {
             key={t.id}
             type="button"
             role="tab"
-            aria-selected={quickTab === t.id}
-            className={quickTab === t.id ? 'active' : ''}
-            onClick={() => applyQuickTab(t.id)}
+            aria-selected={!showHistory && quickTab === t.id}
+            className={!showHistory && quickTab === t.id ? 'active' : ''}
+            onClick={() => { setShowHistory(false); applyQuickTab(t.id); }}
           >
             {t.label}
           </button>
         ))}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={showHistory}
+          className={showHistory ? 'active' : ''}
+          onClick={() => setShowHistory(true)}
+        >
+          🕒 Product Change History
+        </button>
       </div>
 
       {error && <div className="city-admin-error" role="alert">{error}</div>}
       {message && <Notice tone="success">{message}</Notice>}
       {categories.error && <div className="city-admin-error" role="alert">Category master unavailable: {categories.error}<button onClick={() => void categories.reload()}>Retry</button></div>}
 
+      {showHistory ? (
+        <CityAdminProductChangesPanel sellers={sellersResult.data?.data ?? []} />
+      ) : (
       <section className="city-admin-panel city-admin-order-directory">
         <div className="city-admin-order-tools city-admin-product-tools" style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
-          <label className="city-admin-search-field" style={{ flex: '1 1 240px', maxWidth: 360 }}>
+          <label className="city-admin-search-field" style={{ flex: '1 1 280px', maxWidth: 440 }}>
             <span aria-hidden="true">⌕</span>
-            <input aria-label="Search products" placeholder="Search product name…" value={search} onChange={(event) => { setPage(1); setSearch(event.target.value); }} />
+            <input
+              type="search"
+              aria-label="Search products by SKU, Barcode, or Name"
+              placeholder="Search by SKU (Master / Variant), Barcode, HSN, or Name…"
+              value={search}
+              onChange={(event) => { setPage(1); setSearch(event.target.value); }}
+            />
           </label>
+          {search && (
+            <button
+              type="button"
+              className="city-admin-secondary-button"
+              style={{ minHeight: 36, padding: '0 12px', fontSize: '0.78rem' }}
+              onClick={() => { setPage(1); setSearch(''); }}
+            >
+              ✕ Clear
+            </button>
+          )}
           <select aria-label="Filter by main category" value={categoryId} onChange={(event) => { setPage(1); setCategoryId(event.target.value); setSubcategoryId(''); }}>
             <option value="">All categories</option>
             {(categories.data ?? []).map((category) => <option key={category.categoryId} value={category.categoryId}>{category.categoryName}</option>)}
@@ -4897,6 +6129,7 @@ function CityAdminProductReviewPage(): ReactNode {
               <thead>
                 <tr>
                   <th>Product</th>
+                  <th>SKU / Barcode</th>
                   <th>Seller / Shop</th>
                   <th>Category</th>
                   <th>Price</th>
@@ -4909,6 +6142,7 @@ function CityAdminProductReviewPage(): ReactNode {
                 {result.data.data.map((product) => {
                   const photos = getProductPhotos(product);
                   const thumb = photos[0];
+                  const variantSkus = (product.variants ?? []).map((v) => v.sku).filter(Boolean) as string[];
                   const canQuickApprove = product.approvalStatus !== 'approved' && product.classificationStatus === 'classified' && (!product.isFoodProduct || product.foodComplianceStatus === 'verified');
                   return (
                     <tr key={product._id}>
@@ -4945,6 +6179,19 @@ function CityAdminProductReviewPage(): ReactNode {
                           </div>
                         </div>
                       </td>
+                      <td>
+                        <code style={{ fontSize: '0.78rem', fontWeight: 700, padding: '2px 6px', borderRadius: 6, background: 'var(--ca-surface-subtle)', border: '1px solid var(--ca-border)', display: 'inline-block' }}>
+                          {product.masterSku || `ESK-${product._id.slice(-6).toUpperCase()}`}
+                        </code>
+                        {variantSkus.length > 0 && (
+                          <small style={{ display: 'block', marginTop: 3, fontFamily: 'monospace', fontSize: '0.72rem' }}>
+                            {variantSkus.slice(0, 2).join(', ')}{variantSkus.length > 2 ? ` +${variantSkus.length - 2}` : ''}
+                          </small>
+                        )}
+                        {product.barcode && (
+                          <small style={{ display: 'block', marginTop: 2 }}>EAN: {product.barcode}</small>
+                        )}
+                      </td>
                       <td>{product.sellerName}</td>
                       <td>
                         <span>{product.categoryName || product.category || 'Uncategorized'}</span>
@@ -4974,10 +6221,10 @@ function CityAdminProductReviewPage(): ReactNode {
                               type="button"
                               className="city-admin-gradient-button"
                               style={{ minHeight: 30, padding: '0 10px', fontSize: '0.74rem' }}
-                              disabled={savingReview}
-                              onClick={() => void quickApproveProduct(product)}
+                              disabled={savingReview || !categories.data?.length}
+                              onClick={() => beginProductReview(product)}
                             >
-                              ✓ Approve
+                              ✓ Review &amp; Approve
                             </button>
                           )}
                           <button
@@ -5000,6 +6247,7 @@ function CityAdminProductReviewPage(): ReactNode {
         ) : <div className="city-admin-empty">No products from sellers assigned to this District match these filters.</div>}
         {result.data && result.data.pagination.totalPages > 1 && <Pagination page={page} pages={result.data.pagination.totalPages} onChange={setPage} />}
       </section>
+      )}
 
       {/* Clean Product Inspection & Review Modal (with Photo Gallery) */}
       {reviewingProduct && (
@@ -5007,7 +6255,10 @@ function CityAdminProductReviewPage(): ReactNode {
           <div className="city-admin-modal-card" style={{ maxWidth: 720 }} onClick={(e) => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 14 }}>
               <div>
-                <p className="city-admin-eyebrow" style={{ marginBottom: 2 }}>PRODUCT INSPECTION · {reviewingProduct.sellerName}</p>
+                <p className="city-admin-eyebrow" style={{ marginBottom: 2 }}>
+                  PRODUCT INSPECTION · {reviewingProduct.sellerName}
+                  {reviewingProduct.masterSku ? ` · SKU: ${reviewingProduct.masterSku}` : ''}
+                </p>
                 <h2 style={{ margin: 0, fontSize: '1.2rem', color: 'var(--ca-text)' }}>{reviewingProduct.name}</h2>
               </div>
               <button type="button" className="city-admin-secondary-button" style={{ minHeight: 32, padding: '0 10px' }} onClick={() => setReviewingProduct(null)}>
@@ -5120,6 +6371,33 @@ function CityAdminProductReviewPage(): ReactNode {
                 </label>
               </div>
 
+              <fieldset style={{ border: '1px solid var(--ca-border)', borderRadius: 10, padding: '10px 12px', display: 'grid', gap: 8 }}>
+                <legend style={{ padding: '0 5px', fontSize: '0.8rem', fontWeight: 800, color: 'var(--ca-text)' }}>
+                  Customer return policy <span style={{ color: 'var(--ca-red-text)' }}>* Required to publish</span>
+                </legend>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16 }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: '0.82rem', color: 'var(--ca-text)' }}>
+                    <input
+                      type="radio"
+                      name={`return-policy-${reviewingProduct._id}`}
+                      checked={reviewReturnAllowed === true}
+                      onChange={() => setReviewReturnAllowed(true)}
+                    />
+                    Return ON
+                  </label>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: '0.82rem', color: 'var(--ca-text)' }}>
+                    <input
+                      type="radio"
+                      name={`return-policy-${reviewingProduct._id}`}
+                      checked={reviewReturnAllowed === false}
+                      onChange={() => setReviewReturnAllowed(false)}
+                    />
+                    Return OFF
+                  </label>
+                </div>
+                <small style={{ color: 'var(--ca-muted)' }}>Choose whether customers may request eligible returns for this product.</small>
+              </fieldset>
+
               <label className="field">
                 <span>Review / Rejection Note (required to reject)</span>
                 <textarea rows={2} maxLength={1000} value={reviewNote} onChange={(event) => setReviewNote(event.target.value)} placeholder="Add an optional approval note or mandatory rejection/correction reason…" style={{ padding: '8px 10px' }} />
@@ -5157,7 +6435,7 @@ function CityAdminProductReviewPage(): ReactNode {
                   <button
                     type="button"
                     className="city-admin-gradient-button"
-                    disabled={savingReview || !reviewCategoryId || !reviewSubcategoryId || !reviewProductType.trim()}
+                    disabled={savingReview || !reviewCategoryId || !reviewSubcategoryId || !reviewProductType.trim() || reviewReturnAllowed === null}
                     onClick={() => void reviewProduct('approved')}
                   >
                     {savingReview ? 'Saving…' : '✓ Approve & Publish'}
@@ -5175,114 +6453,91 @@ function CityAdminProductReviewPage(): ReactNode {
 }
 
 function SellerGate({ children }: { children: ReactNode }): ReactNode {
-  const { user, ready, setSession, reloadUser } = useAuth();
+  const { user, ready, reloadUser } = useAuth();
   const location = useLocation();
-  const [quickLoggingIn, setQuickLoggingIn] = useState(false);
-  const [quickLoginError, setQuickLoginError] = useState('');
+  const [appState, setAppState] = useState<{
+    checked: boolean;
+    status: string | null;
+    shgName?: string;
+    city?: string;
+    reviewNote?: string | null;
+  }>({ checked: false, status: null });
+
+  useEffect(() => {
+    if (!ready || !user || user.role === 'seller') return;
+    let active = true;
+    api.mySellerApplication()
+      .then((res) => {
+        if (!active) return;
+        if (res.isApprovedSeller) {
+          void reloadUser();
+          return;
+        }
+        setAppState({
+          checked: true,
+          status: res.application?.status ?? null,
+          shgName: res.application?.shgName,
+          city: res.application?.city,
+          reviewNote: res.application?.reviewNote,
+        });
+      })
+      .catch(() => {
+        if (active) setAppState({ checked: true, status: null });
+      });
+    return () => { active = false; };
+  }, [ready, user, reloadUser]);
 
   if (!ready) return <div className="page-container"><Loading label="Checking your session…" /></div>;
-
-  const handleDemoSellerLogin = async () => {
-    setQuickLoggingIn(true);
-    setQuickLoginError('');
-    try {
-      await api.sendOtp('+919876543210').catch(() => {});
-      const session = await api.verifyOtp('+919876543210', '246810');
-      const token = session.token || session.accessToken;
-      setSession(session.user, token);
-      await reloadUser().catch(() => {});
-    } catch (err) {
-      setQuickLoginError(displayError(err));
-    } finally {
-      setQuickLoggingIn(false);
-    }
-  };
-
-  if (!user) {
-    return (
-      <div className="page-container narrow" style={{ maxWidth: '620px', margin: '3.5rem auto', padding: '0 1.5rem' }}>
-        <div style={{ background: '#ffffff', borderRadius: '20px', padding: '2.5rem', boxShadow: '0 10px 32px rgba(74, 14, 78, 0.08)', border: '1.5px solid #e2e8f0', textAlign: 'center' }}>
-          <div style={{ width: '64px', height: '64px', borderRadius: '18px', background: 'linear-gradient(135deg, #4a1553 0%, #4A0E4E 100%)', color: '#fff', fontSize: '2rem', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1.25rem' }}>
-            🌸
-          </div>
-          <span className="eyebrow" style={{ color: '#4A0E4E', fontWeight: 800 }}>Quicky Seller Portal</span>
-          <h1 style={{ fontSize: '1.8rem', fontWeight: 800, color: '#0f172a', margin: '0.4rem 0 0.8rem' }}>Artisan & SHG Partner Access</h1>
-          <p style={{ color: '#64748b', fontSize: '0.95rem', lineHeight: 1.6, marginBottom: '1.75rem' }}>
-            Sign in with your verified seller phone number to manage products, process orders, and inspect bank payouts.
-          </p>
-
-          {quickLoginError && <div style={{ marginBottom: '1rem' }}><Notice tone="error">{quickLoginError}</Notice></div>}
-
-          <div style={{ display: 'grid', gap: '0.75rem' }}>
-            <Link to="/sign-in" state={{ from: location.pathname }} className="button" style={{ background: '#4A0E4E', color: '#ffffff', padding: '0.75rem', fontWeight: 800, fontSize: '0.95rem', textDecoration: 'none', borderRadius: '10px' }}>
-              Sign in with Mobile OTP
-            </Link>
-            <Link to="/seller/onboarding" className="button button-outline" style={{ padding: '0.75rem', fontWeight: 700, fontSize: '0.92rem', textDecoration: 'none', borderRadius: '10px' }}>
-              Register / Onboard New SHG Store →
-            </Link>
-            <button
-              type="button"
-              onClick={() => void handleDemoSellerLogin()}
-              disabled={quickLoggingIn}
-              style={{
-                marginTop: '0.5rem',
-                background: '#f8fafc',
-                border: '1.5px dashed #cbd5e1',
-                borderRadius: '10px',
-                padding: '0.7rem',
-                color: '#475569',
-                fontWeight: 700,
-                fontSize: '0.85rem',
-                cursor: 'pointer',
-              }}
-            >
-              {quickLoggingIn ? 'Signing in demo seller…' : '⚡ 1-Click Demo Seller Sign In (+91 98765 43210)'}
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
+  if (!user) return <Navigate to="/sign-in" state={{ from: `${location.pathname}${location.search}` }} replace />;
   if (user.role !== 'seller') {
-    return (
-      <div className="page-container narrow" style={{ maxWidth: '620px', margin: '3.5rem auto', padding: '0 1.5rem' }}>
-        <div style={{ background: '#ffffff', borderRadius: '20px', padding: '2.5rem', boxShadow: '0 10px 32px rgba(0,0,0,0.06)', border: '1.5px solid #e2e8f0', textAlign: 'center' }}>
-          <div style={{ fontSize: '2.5rem', marginBottom: '1rem' }}>🛍️</div>
-          <h2 style={{ fontSize: '1.5rem', fontWeight: 800, color: '#0f172a', margin: '0 0 0.5rem' }}>Seller Workspace Required</h2>
-          <p style={{ color: '#64748b', fontSize: '0.92rem', lineHeight: 1.6, marginBottom: '1.5rem' }}>
-            You are currently signed in as <strong>{user.name || user.phone}</strong> (role: <code>{user.role}</code>). To access this dashboard, register your Self-Help Group or artisan store.
-          </p>
-
-          {quickLoginError && <div style={{ marginBottom: '1rem' }}><Notice tone="error">{quickLoginError}</Notice></div>}
-
-          <div style={{ display: 'grid', gap: '0.75rem' }}>
-            <Link to="/seller/onboarding" className="button" style={{ background: '#4A0E4E', color: '#ffffff', padding: '0.75rem', fontWeight: 800, textDecoration: 'none', borderRadius: '10px' }}>
-              Register Your SHG Store (Instant Activation) →
-            </Link>
-            <button
-              type="button"
-              onClick={() => void handleDemoSellerLogin()}
-              disabled={quickLoggingIn}
-              style={{
-                background: '#f8fafc',
-                border: '1.5px dashed #cbd5e1',
-                borderRadius: '10px',
-                padding: '0.7rem',
-                color: '#475569',
-                fontWeight: 700,
-                fontSize: '0.85rem',
-                cursor: 'pointer',
-              }}
-            >
-              {quickLoggingIn ? 'Switching…' : '⚡ Switch to Demo Seller Account (+91 98765 43210)'}
-            </button>
+    if (!appState.checked) return <div className="page-container"><Loading label="Checking seller approval status…" /></div>;
+    if (appState.status === 'pending' || appState.status === 'needs_info') {
+      return (
+        <div className="page-container narrow" style={{ paddingTop: '2rem', display: 'grid', gap: '1rem' }}>
+          <Notice tone="info">
+            <strong>Seller Application {appState.status === 'needs_info' ? 'Needs Info' : 'Pending City Admin Approval'}</strong>
+            <div style={{ marginTop: 6 }}>
+              Your Seller role for <strong>{appState.shgName || 'your shop'}</strong>{appState.city ? ` (${appState.city})` : ''} activates only after City Admin approval.
+              {appState.reviewNote ? ` Note from City Admin: "${appState.reviewNote}"` : ''}
+            </div>
+          </Notice>
+          <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
+            <button type="button" className="q-btn q-btn-primary" onClick={() => void reloadUser()}>Check Approval Status</button>
+            {appState.status === 'needs_info' && (
+              <Link to="/seller/onboarding" className="q-btn q-btn-secondary">Update Application</Link>
+            )}
+            <Link to="/" className="q-btn q-btn-secondary">Continue Shopping</Link>
           </div>
+        </div>
+      );
+    }
+    if (appState.status === 'rejected') {
+      return (
+        <div className="page-container narrow" style={{ paddingTop: '2rem', display: 'grid', gap: '1rem' }}>
+          <Notice tone="error">
+            <strong>Seller Application Rejected</strong>
+            <div style={{ marginTop: 6 }}>
+              Your application for <strong>{appState.shgName || 'your shop'}</strong> was not approved.
+              {appState.reviewNote ? ` Reason: "${appState.reviewNote}"` : ''}
+            </div>
+          </Notice>
+          <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
+            <Link to="/seller/onboarding" className="q-btn q-btn-primary">Update &amp; Re-apply</Link>
+            <Link to="/" className="q-btn q-btn-secondary">Back to Store</Link>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className="page-container narrow" style={{ paddingTop: '2rem', display: 'grid', gap: '1rem' }}>
+        <Notice tone="error">This portal is available only to City Admin–approved sellers.</Notice>
+        <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
+          <Link to="/seller/onboarding" className="q-btn q-btn-primary">Register as a Seller</Link>
+          <Link to="/" className="q-btn q-btn-secondary">Continue Shopping</Link>
         </div>
       </div>
     );
   }
-
   return children;
 }
 
@@ -5297,6 +6552,19 @@ function DeliveryPartnerGate({ children }: { children: ReactNode }): ReactNode {
   const location = useLocation();
   if (!ready) return <div className="page-container"><Loading label="Checking your session…" /></div>;
   if (!user) return <Navigate to="/sign-in" state={{ from: location.pathname }} replace />;
+  if (user.role === 'delivery_partner' && !hasActiveDeliveryPortalAccess(user)) {
+    return (
+      <div className="page-container narrow" style={{ paddingTop: '2rem', display: 'grid', gap: '1rem' }}>
+        <Notice tone="error">
+          Your delivery partner dashboard access is currently suspended by City Admin. You can continue shopping and placing orders as a Quicky customer.
+        </Notice>
+        <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
+          <Link to="/" className="q-btn q-btn-primary">Continue Shopping</Link>
+          <Link to="/account" className="q-btn q-btn-secondary">My Account</Link>
+        </div>
+      </div>
+    );
+  }
   if (user.role !== 'delivery_partner') return <div className="page-container narrow"><Notice tone="error">This portal is available only to delivery partners.</Notice></div>;
   return children;
 }
@@ -5760,7 +7028,7 @@ function CityAdminDeliveryPartnersPage(): ReactNode {
       </section>
     ) : tab === 'directory' ? <section className="city-admin-panel city-admin-order-directory">
       {partners.error && <div className="city-admin-error" role="alert">{partners.error}<button onClick={() => void partners.reload()}>Retry</button></div>}
-      {partners.loading ? <Loading label="Loading city delivery partners…" /> : partners.error ? null : partners.data?.data.length ? <div className="city-admin-table-wrap"><table className="city-admin-table"><thead><tr><th>Partner</th><th>Phone</th><th>Approved localities</th><th>Active deliveries</th><th>Completed</th><th>Failed</th><th>Live Availability</th><th>GPS Location / Distance</th><th>Account</th><th>Actions</th></tr></thead><tbody>{partners.data.data.map((partner) => <tr key={partner._id} onClick={() => setViewingPartnerId(partner._id || partner.id || null)} style={{ cursor: 'pointer' }} title="Tap to view or edit full rider details"><td><strong>{partner.name || 'Delivery Partner'}</strong><small style={{ color: 'var(--ca-plum)' }}>Tap for full profile →</small></td><td onClick={(e) => e.stopPropagation()}><a href={`tel:${partner.phoneE164}`}>{partner.phoneE164}</a></td><td>{partner.serviceableLocalities.join(', ')}</td><td>{partner.activeDeliveries}</td><td>{partner.completedDeliveries}</td><td>{partner.failedDeliveries}</td><td><span className={`status-badge status-${partner.availabilityStatus === 'available' && partner.isOnline ? 'delivered' : partner.availabilityStatus === 'busy' ? 'preparing' : 'cancelled'}`}>{partnerAvailabilityBadge(partner)}</span></td><td>{partner.currentLocation ? <small>{partner.currentLocation.latitude.toFixed(4)}, {partner.currentLocation.longitude.toFixed(4)}{partner.distanceKm !== null && partner.distanceKm !== undefined ? ` (${partner.distanceKm} km)` : ''}</small> : '—'}</td><td><StatusBadge value={partner.status ?? 'active'} /></td><td onClick={(e) => e.stopPropagation()}><div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>{partner.status !== 'active' || partner.availabilityStatus === 'offline' ? <button type="button" className="button button-outline" style={{ fontSize: '11px', padding: '2px 6px' }} onClick={() => void updatePartnerStatus(partner._id || partner.id || '', 'active')}>Reactivate (Hub)</button> : <><button type="button" className="button button-outline" style={{ fontSize: '11px', padding: '2px 6px', color: '#b45309' }} onClick={() => void updatePartnerStatus(partner._id || partner.id || '', 'unavailable')}>Unavailable</button><button type="button" className="button button-light" style={{ fontSize: '11px', padding: '2px 6px', color: '#dc2626' }} onClick={() => void updatePartnerStatus(partner._id || partner.id || '', 'suspended')}>Suspend</button></>}</div></td></tr>)}</tbody></table></div> : <div className="city-admin-empty">No approved delivery partners are assigned to {user?.assignedCity ?? 'this city'}.</div>}
+      {partners.loading ? <Loading label="Loading city delivery partners…" /> : partners.error ? null : partners.data?.data.length ? <div className="city-admin-table-wrap"><table className="city-admin-table"><thead><tr><th>Partner</th><th>Phone</th><th>Approved localities</th><th>Active deliveries</th><th>Completed</th><th>Failed</th><th>Live Availability</th><th>GPS Location / Distance</th><th>Account</th><th>Actions</th></tr></thead><tbody>{partners.data.data.map((partner) => <tr key={partner._id} onClick={() => setViewingPartnerId(partner._id || partner.id || null)} style={{ cursor: 'pointer' }} title="Tap to view or edit full rider details"><td><strong>{partner.name || 'Delivery Partner'}</strong><small style={{ color: 'var(--ca-plum)' }}>Tap for full profile →</small></td><td onClick={(e) => e.stopPropagation()}><a href={`tel:${partner.phoneE164}`}>{partner.phoneE164}</a></td><td>{partner.serviceableLocalities.join(', ')}</td><td>{partner.activeDeliveries}</td><td>{partner.completedDeliveries}</td><td>{partner.failedDeliveries}</td><td><span className={`status-badge status-${partner.availabilityStatus === 'available' && partner.isOnline ? 'delivered' : partner.availabilityStatus === 'busy' ? 'preparing' : 'cancelled'}`}>{partnerAvailabilityBadge(partner)}</span></td><td>{partner.currentLocation ? <small>{partner.currentLocation.latitude.toFixed(4)}, {partner.currentLocation.longitude.toFixed(4)}{partner.distanceKm !== null && partner.distanceKm !== undefined ? ` (${partner.distanceKm} km)` : ''}</small> : '—'}</td><td><StatusBadge value={partner.status ?? 'active'} /></td><td onClick={(e) => e.stopPropagation()}><div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>{partner.status !== 'active' ? <button type="button" className="button button-outline" style={{ fontSize: '11px', padding: '2px 6px' }} onClick={() => void updatePartnerStatus(partner._id || partner.id || '', 'active')}>Reactivate (Hub)</button> : partner.availabilityStatus === 'offline' ? <><button type="button" className="button button-outline" style={{ fontSize: '11px', padding: '2px 6px' }} onClick={() => void updatePartnerStatus(partner._id || partner.id || '', 'active')}>Reactivate (Hub)</button><button type="button" className="button button-light" style={{ fontSize: '11px', padding: '2px 6px', color: '#dc2626' }} onClick={() => void updatePartnerStatus(partner._id || partner.id || '', 'suspended')}>Suspend</button></> : <><button type="button" className="button button-outline" style={{ fontSize: '11px', padding: '2px 6px', color: '#b45309' }} onClick={() => void updatePartnerStatus(partner._id || partner.id || '', 'unavailable')}>Unavailable</button><button type="button" className="button button-light" style={{ fontSize: '11px', padding: '2px 6px', color: '#dc2626' }} onClick={() => void updatePartnerStatus(partner._id || partner.id || '', 'suspended')}>Suspend</button></>}</div></td></tr>)}</tbody></table></div> : <div className="city-admin-empty">No approved delivery partners are assigned to {user?.assignedCity ?? 'this city'}.</div>}
       {viewingPartnerId && (
         <CityAdminPartnerDetailModal
           partnerId={viewingPartnerId}

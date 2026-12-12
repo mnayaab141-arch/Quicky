@@ -37,6 +37,13 @@ export async function releaseExpiredReservations(): Promise<void> {
           if (restored.modifiedCount !== 1) {
             throw new Error(`Unable to restore expired reservation for order ${order.id}.`);
           }
+          if (item.variantId) {
+            await Product.updateOne(
+              { _id: item.productId, variants: { $elemMatch: { _id: item.variantId, reservedStock: { $gte: item.quantity } } } },
+              { $inc: { 'variants.$.reservedStock': -item.quantity } },
+              { session },
+            );
+          }
           await InventoryAdjustment.create([{
             productId: item.productId,
             ...(item.variantId ? { variantId: item.variantId } : {}),

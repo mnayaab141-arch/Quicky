@@ -30,6 +30,7 @@ import {
   getSuperAdminSellerSettlements,
   getSuperAdminPartnerSettlements,
   recordSuperAdminDisbursement,
+  updateSuperAdminCityAdminRemuneration,
 } from './settlementPayout.controller.js';
 import {
   listSuperAdminCashSettlements,
@@ -68,6 +69,7 @@ superAdminRoutes.get('/city-admins', getSuperAdminCityAdmins);
 superAdminRoutes.get('/city-admins/:userId', getSuperAdminCityAdmin);
 superAdminRoutes.post('/city-admins', createSuperAdminCityAdmin);
 superAdminRoutes.patch('/city-admins/:userId', updateSuperAdminCityAdmin);
+superAdminRoutes.patch('/city-admins/:userId/remuneration', updateSuperAdminCityAdminRemuneration);
 superAdminRoutes.get('/sellers', getSuperAdminSellers);
 superAdminRoutes.post('/sellers', createSuperAdminSeller);
 superAdminRoutes.get('/sellers/:userId', getSuperAdminSeller);

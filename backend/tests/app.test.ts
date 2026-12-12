@@ -329,6 +329,47 @@ describe('backend API foundation', () => {
     expect(parsed.success).toBe(false);
   });
 
+  it('validates unique variant SKUs and combinations while accepting variant images', () => {
+    const product = {
+      name: 'Cotton T-shirt',
+      slug: 'cotton-t-shirt',
+      description: 'Test product',
+      categoryId: 'womens-apparel-accessories',
+      subcategoryId: 'jewellery-accessories',
+      productType: 'T-shirt',
+      pricePaise: 49900,
+      stock: 0,
+      variants: [{
+        sku: 'BLACK-S',
+        attributes: { Color: 'Black', Size: 'S', SellingPrice: '499', MRP: '799' },
+        pricePaise: 49900,
+        imageUrls: ['https://example.test/black-shirt.jpg'],
+        stock: 10,
+      }],
+    };
+
+    const blackSmall = product.variants[0]!;
+    const blackMedium = {
+      ...blackSmall,
+      sku: 'BLACK-M',
+      attributes: { ...blackSmall.attributes, Size: 'M' },
+    };
+    expect(productCreateSchema.safeParse(product).success).toBe(true);
+    expect(productCreateSchema.safeParse({ ...product, variants: [blackSmall, blackMedium] }).success).toBe(true);
+    expect(productCreateSchema.safeParse({
+      ...product,
+      variants: [blackSmall, {
+        ...blackSmall,
+        sku: 'BLACK-M',
+        attributes: { ...blackSmall.attributes, SellingPrice: '529' },
+      }],
+    }).success).toBe(false);
+    expect(productCreateSchema.safeParse({
+      ...product,
+      variants: [blackSmall, { ...blackMedium, sku: 'BLACK-S' }],
+    }).success).toBe(false);
+  });
+
   it('limits public bestseller requests to a bounded number of products', () => {
     expect(bestSellerQuerySchema.parse({})).toEqual({ limit: 5 });
     expect(bestSellerQuerySchema.parse({ limit: '12' })).toEqual({ limit: 12 });

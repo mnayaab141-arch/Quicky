@@ -6,6 +6,7 @@ import { useAuth } from '../../AuthContext';
 import { useBazaar } from '../bazaar/BazaarContext';
 import { QuickyLogo } from './QuickyLogo';
 import { QuickyThemeToggle } from './QuickyPrimitives';
+import { hasActiveDeliveryPortalAccess } from './quickyFormat';
 import { QUICKY_MORE_CATEGORIES, QUICKY_PRIMARY_CATEGORIES } from './quickyCategories';
 
 interface QuickyHeaderProps {
@@ -97,25 +98,17 @@ export function QuickyHeader({ theme, setTheme, cartCount }: QuickyHeaderProps) 
 
           {/* Desktop Inline Navigation (Matches UI/UX Design Page 2) */}
           <nav className="q-nav-desktop" aria-label="Primary navigation">
-            <Link
-              to="/shop"
-              className={`q-nav-link ${location.pathname === '/shop' && !activeCategory ? 'active' : ''}`}
-            >
-              Shop
-            </Link>
-            <Link
-              to="/about"
-              className={`q-nav-link ${location.pathname === '/about' ? 'active' : ''}`}
-            >
-              Our story
-            </Link>
-            <Link
-              to="/orders"
-              className={`q-nav-link ${location.pathname.startsWith('/orders') ? 'active' : ''}`}
-            >
-              My orders
-            </Link>
-            {user?.role === 'delivery_partner' && (
+            {QUICKY_PRIMARY_CATEGORIES.map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                className={`q-nav-link ${activeCategory === cat.id ? 'active' : ''}`}
+                onClick={() => handleCategoryClick(cat.id)}
+              >
+                {cat.label}
+              </button>
+            ))}
+            {hasActiveDeliveryPortalAccess(user) && (
               <Link
                 to="/delivery-partner"
                 className={`q-nav-link ${location.pathname.startsWith('/delivery-partner') ? 'active' : ''}`}
@@ -329,25 +322,17 @@ export function QuickyHeader({ theme, setTheme, cartCount }: QuickyHeaderProps) 
         {/* Mobile Navigation Strip (Matches Small-Device UI/UX Mockup) */}
         <div ref={mobileMoreRef} style={{ position: 'relative' }}>
           <nav className="q-mobile-cats q-mobile-nav-row" aria-label="Mobile navigation">
-            <Link
-              to="/shop"
-              className={`q-mobile-nav-link ${location.pathname === '/shop' && !activeCategory ? 'active' : ''}`}
-            >
-              Shop
-            </Link>
-            <Link
-              to="/about"
-              className={`q-mobile-nav-link ${location.pathname === '/about' ? 'active' : ''}`}
-            >
-              Our story
-            </Link>
-            <Link
-              to="/orders"
-              className={`q-mobile-nav-link ${location.pathname.startsWith('/orders') ? 'active' : ''}`}
-            >
-              My orders
-            </Link>
-            {user?.role === 'delivery_partner' && (
+            {QUICKY_PRIMARY_CATEGORIES.map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                className={`q-mobile-nav-link ${activeCategory === cat.id ? 'active' : ''}`}
+                onClick={() => handleCategoryClick(cat.id)}
+              >
+                {cat.label}
+              </button>
+            ))}
+            {hasActiveDeliveryPortalAccess(user) && (
               <Link
                 to="/delivery-partner"
                 className="q-mobile-nav-link q-mobile-nav-pill"
@@ -477,7 +462,7 @@ export function QuickyHeader({ theme, setTheme, cartCount }: QuickyHeaderProps) 
               <Link to="/orders" className="q-dropdown-item" style={{ textDecoration: 'none' }}>
                 <Package size={15} /> My Orders &amp; Tracking
               </Link>
-              {user?.role === 'delivery_partner' && (
+              {hasActiveDeliveryPortalAccess(user) && (
                 <Link
                   to="/delivery-partner"
                   className="q-dropdown-item"

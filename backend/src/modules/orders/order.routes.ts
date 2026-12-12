@@ -11,6 +11,7 @@ import {
   assignDeliveryPartner,
   broadcastPartnerOrderLocation,
   bulkAssignDeliveryPartner,
+  cancelCustomerReturnRequest,
   cancelOrderDirect,
   createOrderController,
   getAdminOrder,
@@ -54,6 +55,7 @@ customerOrderRoutes.get('/:id/documents/:docId/pdf', downloadOrderDocumentPdfCon
 customerOrderRoutes.post('/:id/cancellation-requests', requestOrderCancellation);
 customerOrderRoutes.post('/:id/cancel-direct', cancelOrderDirect);
 customerOrderRoutes.post('/:id/return-request', submitCustomerReturnRequest);
+customerOrderRoutes.post('/:id/return-request/cancel', cancelCustomerReturnRequest);
 
 deliveryPartnerRoutes.post('/onboard', optionalAuth, completeDeliveryPartnerOnboarding);
 deliveryPartnerRoutes.use(requireAuth, requireRole('delivery_partner'));

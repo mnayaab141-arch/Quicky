@@ -8,6 +8,8 @@ import './styles.css';
 import './tailwind.css';
 import './styles/quicky.css';
 import './styles/quicky-seller.css';
+import './styles/city-admin.css';
+import './styles/super-admin.css';
 
 interface ErrorBoundaryProps {
   children: ReactNode;

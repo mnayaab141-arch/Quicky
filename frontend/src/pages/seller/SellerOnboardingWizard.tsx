@@ -30,7 +30,6 @@ import { displayQuickyError, normalizePhoneE164 } from '../../modules/quicky/qui
 export interface CategoryOption {
   id: string;
   name: string;
-  commission: string;
   desc: string;
   icon: LucideIcon;
   isFood: boolean;
@@ -39,38 +38,210 @@ export interface CategoryOption {
 
 export const CATEGORIES: CategoryOption[] = [
   {
-    id: 'grocery',
-    name: 'Grocery & Food',
-    commission: '5% Fee',
-    desc: 'Packaged foods, spices, beverages, snacks & staples',
+    id: 'grocery-daily-essentials',
+    name: 'Grocery & Daily Essentials',
+    desc: 'Rice, grains, pulses, staples, dairy, fruits & vegetables',
     icon: Utensils,
     isFood: true,
     backendCategory: 'FOOD',
   },
   {
-    id: 'clothing',
-    name: 'Clothing & Apparel',
-    commission: '10% Fee',
-    desc: 'Ethnic wear, western wear, kids apparel & fabrics',
+    id: 'packaged-food-beverages',
+    name: 'Packaged Food & Beverages',
+    desc: 'Packaged snacks, sweets, tea, coffee & beverages',
+    icon: Utensils,
+    isFood: true,
+    backendCategory: 'FOOD',
+  },
+  {
+    id: 'clothing-fashion',
+    name: 'Clothing & Fashion',
+    desc: 'Men, women and kids clothing, ethnic & western wear',
     icon: Shirt,
     isFood: false,
     backendCategory: 'TEXTILES',
   },
   {
-    id: 'decor',
-    name: 'Home Decor',
-    commission: '12% Fee',
-    desc: 'Furnishings, wall art, lighting & kitchen essentials',
+    id: 'footwear',
+    name: 'Footwear',
+    desc: 'Sports shoes, sandals, slippers & formal footwear',
+    icon: Shirt,
+    isFood: false,
+    backendCategory: 'TEXTILES',
+  },
+  {
+    id: 'jewellery',
+    name: 'Jewellery',
+    desc: 'Earrings, necklaces, rings, bangles & jewellery sets',
+    icon: Gift,
+    isFood: false,
+    backendCategory: 'HANDICRAFT',
+  },
+  {
+    id: 'watches',
+    name: 'Watches',
+    desc: 'Men, women and smartwatches',
+    icon: Gift,
+    isFood: false,
+    backendCategory: 'HANDICRAFT',
+  },
+  {
+    id: 'bags-luggage',
+    name: 'Bags & Luggage',
+    desc: 'Handbags, backpacks, travel bags & suitcases',
+    icon: Gift,
+    isFood: false,
+    backendCategory: 'HANDICRAFT',
+  },
+  {
+    id: 'beauty-personal-care',
+    name: 'Beauty & Personal Care',
+    desc: 'Skincare, haircare, makeup & fragrances',
+    icon: Gift,
+    isFood: false,
+    backendCategory: 'HERBAL',
+  },
+  {
+    id: 'health-wellness',
+    name: 'Health & Wellness',
+    desc: 'Personal wellness & fitness accessories',
+    icon: Gift,
+    isFood: false,
+    backendCategory: 'HERBAL',
+  },
+  {
+    id: 'electronics',
+    name: 'Electronics',
+    desc: 'Televisions, cameras, audio devices & accessories',
     icon: Home,
     isFood: false,
     backendCategory: 'HANDICRAFT',
   },
   {
-    id: 'gifts',
-    name: 'Gifts & Handicrafts',
-    commission: '8% Fee',
-    desc: 'Artisanal crafts, festive hampers & personalized gifts',
+    id: 'mobiles-accessories',
+    name: 'Mobiles & Accessories',
+    desc: 'Smartphones, covers, chargers & power banks',
+    icon: Home,
+    isFood: false,
+    backendCategory: 'HANDICRAFT',
+  },
+  {
+    id: 'computers-accessories',
+    name: 'Computers & Accessories',
+    desc: 'Laptops, peripherals, printers & storage',
+    icon: Home,
+    isFood: false,
+    backendCategory: 'HANDICRAFT',
+  },
+  {
+    id: 'home-appliances',
+    name: 'Home Appliances',
+    desc: 'Kitchen appliances and household electrical products',
+    icon: Home,
+    isFood: false,
+    backendCategory: 'HANDICRAFT',
+  },
+  {
+    id: 'home-kitchen',
+    name: 'Home & Kitchen',
+    desc: 'Cookware, dining, storage & kitchen essentials',
+    icon: Home,
+    isFood: false,
+    backendCategory: 'HANDICRAFT',
+  },
+  {
+    id: 'furniture-home-decor',
+    name: 'Furniture & Home Decor',
+    desc: 'Furniture, curtains, lamps & decorative items',
+    icon: Home,
+    isFood: false,
+    backendCategory: 'HANDICRAFT',
+  },
+  {
+    id: 'home-improvement-hardware',
+    name: 'Home Improvement & Hardware',
+    desc: 'Tools, electrical, plumbing & building accessories',
+    icon: Home,
+    isFood: false,
+    backendCategory: 'HANDICRAFT',
+  },
+  {
+    id: 'books-stationery',
+    name: 'Books & Stationery',
+    desc: 'School books, novels, notebooks & office supplies',
     icon: Gift,
+    isFood: false,
+    backendCategory: 'HANDICRAFT',
+  },
+  {
+    id: 'toys-games',
+    name: 'Toys & Games',
+    desc: 'Educational toys, puzzles, dolls & board games',
+    icon: Gift,
+    isFood: false,
+    backendCategory: 'HANDICRAFT',
+  },
+  {
+    id: 'baby-products',
+    name: 'Baby Products',
+    desc: 'Baby clothing, feeding, care & nursery products',
+    icon: Gift,
+    isFood: false,
+    backendCategory: 'HANDICRAFT',
+  },
+  {
+    id: 'sports-fitness',
+    name: 'Sports & Fitness',
+    desc: 'Sports equipment, gym gear & yoga products',
+    icon: Shirt,
+    isFood: false,
+    backendCategory: 'HANDICRAFT',
+  },
+  {
+    id: 'automotive-bike-accessories',
+    name: 'Automotive & Bike Accessories',
+    desc: 'Vehicle care, helmets & accessories',
+    icon: Home,
+    isFood: false,
+    backendCategory: 'HANDICRAFT',
+  },
+  {
+    id: 'garden-outdoor',
+    name: 'Garden & Outdoor',
+    desc: 'Gardening tools, plants, pots & outdoor accessories',
+    icon: Home,
+    isFood: false,
+    backendCategory: 'HANDICRAFT',
+  },
+  {
+    id: 'pet-supplies',
+    name: 'Pet Supplies',
+    desc: 'Pet food, toys, grooming & accessories',
+    icon: Gift,
+    isFood: false,
+    backendCategory: 'HANDICRAFT',
+  },
+  {
+    id: 'musical-instruments',
+    name: 'Musical Instruments',
+    desc: 'Guitars, keyboards, drums & musical accessories',
+    icon: Gift,
+    isFood: false,
+    backendCategory: 'HANDICRAFT',
+  },
+  {
+    id: 'gifts-handicrafts',
+    name: 'Gifts & Handicrafts',
+    desc: 'Handmade products, decorative crafts & local handicrafts',
+    icon: Gift,
+    isFood: false,
+    backendCategory: 'HANDICRAFT',
+  },
+  {
+    id: 'office-business-supplies',
+    name: 'Office & Business Supplies',
+    desc: 'Office equipment, furniture & business supplies',
+    icon: Home,
     isFood: false,
     backendCategory: 'HANDICRAFT',
   },
@@ -152,6 +323,7 @@ export function SellerOnboardingWizard({
 
   const [currentStep, setCurrentStep] = useState(1);
   const [isSubmitted, setIsSubmitted] = useState(false);
+  const [submittedPendingApproval, setSubmittedPendingApproval] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Step 1: Contact Details (do not prefill from City Admin's own profile in cityAdminMode)
@@ -168,7 +340,7 @@ export function SellerOnboardingWizard({
   const [email, setEmail] = useState(cityAdminMode ? '' : (user?.email || ''));
 
   // Step 2: Category, Tax & FSSAI
-  const [selectedCategory, setSelectedCategory] = useState('grocery');
+  const [selectedCategory, setSelectedCategory] = useState(CATEGORIES[0].id);
   const [taxType, setTaxType] = useState<'GSTIN' | 'UIN'>('GSTIN');
   const [taxNumber, setTaxNumber] = useState('');
   const [panNumber, setPanNumber] = useState('');
@@ -520,6 +692,7 @@ export function SellerOnboardingWizard({
 
       const res = await api.onboardSeller({
         phone: normalizePhoneE164(mobile),
+        commissionPolicyAccepted: true,
         ...commonPayload,
       });
 
@@ -528,6 +701,7 @@ export function SellerOnboardingWizard({
         setSession(res.user, token);
       }
       await reloadUser().catch(() => {});
+      setSubmittedPendingApproval(res.pendingApproval !== false && res.user?.role !== 'seller');
       setIsSubmitted(true);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
@@ -765,7 +939,7 @@ export function SellerOnboardingWizard({
                         Category, Tax &amp; FSSAI Details
                       </h1>
                       <p className="qs-body" style={{ margin: 0, fontSize: '0.88rem' }}>
-                        Select your primary store category to lock in your commission slab.
+                        Choose your main store category. You can sell across multiple categories with one seller account.
                       </p>
                     </div>
 
@@ -773,29 +947,23 @@ export function SellerOnboardingWizard({
                       <label className="qs-label">
                         Primary Store Category <span style={{ color: 'var(--q-error)' }}>*</span>
                       </label>
-                      <div className="qs-cat-grid">
-                        {CATEGORIES.map((cat) => {
-                          const Icon = cat.icon;
-                          const selected = selectedCategory === cat.id;
-                          return (
-                            <button
-                              key={cat.id}
-                              type="button"
-                              className={`qs-cat-card ${selected ? 'selected' : ''}`}
-                              onClick={() => { setSelectedCategory(cat.id); clearError('fssai'); }}
-                            >
-                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.4rem' }}>
-                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', fontWeight: 800, fontSize: '0.88rem' }}>
-                                  <Icon size={16} style={{ color: 'var(--qs-purple)' }} />
-                                  {cat.name}
-                                </span>
-                                <span className="q-badge q-badge-brand" style={{ fontSize: '0.68rem' }}>{cat.commission}</span>
-                              </div>
-                              <span className="qs-muted" style={{ fontSize: '0.76rem', lineHeight: 1.4 }}>{cat.desc}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
+                      <select
+                        className="qs-select"
+                        value={selectedCategory}
+                        onChange={(event) => {
+                          setSelectedCategory(event.target.value);
+                          clearError('fssai');
+                        }}
+                      >
+                        {CATEGORIES.map((cat) => (
+                          <option key={cat.id} value={cat.id}>{cat.name}</option>
+                        ))}
+                      </select>
+                      {activeCategoryObj && (
+                        <p className="qs-muted" style={{ margin: '0.45rem 0 0', fontSize: '0.76rem', lineHeight: 1.4 }}>
+                          {activeCategoryObj.desc}
+                        </p>
+                      )}
                     </div>
 
                     <div>
@@ -873,9 +1041,9 @@ export function SellerOnboardingWizard({
                     <div>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.38rem' }}>
                         <label className="qs-label" style={{ margin: 0 }} htmlFor="seller-reg-fssai">
-                          FSSAI License Number (14 digits)
+                          FSSAI License Number (14 digits){isFoodCategory && <span style={{ color: 'var(--q-error)' }}> *</span>}
                         </label>
-                        <span className={`q-badge ${isFoodCategory ? 'q-badge-pending' : 'q-badge-not_configured'}`}>
+                        <span className={`q-badge ${isFoodCategory ? 'q-badge-error' : 'q-badge-not_configured'}`}>
                           {isFoodCategory ? 'Mandatory' : 'Optional'}
                         </span>
                       </div>
@@ -884,12 +1052,15 @@ export function SellerOnboardingWizard({
                         className="qs-input"
                         inputMode="numeric"
                         maxLength={14}
+                        required={isFoodCategory}
                         value={fssai}
                         onChange={(e) => { setFssai(e.target.value.replace(/\D/g, '')); clearError('fssai'); }}
                         placeholder="Enter 14-digit FSSAI number"
                       />
                       <p className="qs-muted" style={{ margin: '0.3rem 0 0', fontSize: '0.75rem' }}>
-                        Required by Indian food safety regulations to list Grocery &amp; Food items.
+                        {isFoodCategory
+                          ? 'Mandatory by Indian food safety regulations (FSSAI) for all Grocery & Food products.'
+                          : 'Optional for non-food stores; mandatory if you list any Food or Grocery products.'}
                       </p>
                       {errors.fssai && <p style={{ margin: '0.3rem 0 0', fontSize: '0.78rem', color: 'var(--q-error)' }}>{errors.fssai}</p>}
                     </div>
@@ -1257,9 +1428,13 @@ export function SellerOnboardingWizard({
                         style={{ marginTop: 3 }}
                       />
                       <span>
-                        I confirm that the business, tax, and bank details provided are accurate, and I agree to the{' '}
-                        <Link to="/terms" style={{ color: 'var(--qs-purple)', fontWeight: 700, textDecoration: 'underline' }}>
-                          Supplier Terms &amp; Policies
+                        I confirm that the business, tax, and bank details provided are accurate, accept Quicky's category-based commission policy (rates are set by Quicky, not selected by Sellers), and agree to the{' '}
+                        <Link to="/seller-policies" target="_blank" rel="noreferrer" style={{ color: 'var(--qs-purple)', fontWeight: 700, textDecoration: 'underline' }}>
+                          Quicky Seller Policies
+                        </Link>{' '}
+                        &amp;{' '}
+                        <Link to="/terms" target="_blank" rel="noreferrer" style={{ color: 'var(--qs-purple)', fontWeight: 700, textDecoration: 'underline' }}>
+                          Terms
                         </Link>
                         .
                       </span>
@@ -1302,7 +1477,7 @@ export function SellerOnboardingWizard({
                   {isSubmitting ? (
                     <><Loader2 size={16} className="animate-spin" /> Submitting…</>
                   ) : currentStep === 5 ? (
-                    <span>Submit &amp; Start Selling</span>
+                    <span>{cityAdminMode ? 'Onboard & Activate Seller' : 'Submit for City Admin Approval'}</span>
                   ) : (
                     <><span>Continue</span><ChevronRight size={16} /></>
                   )}
@@ -1312,27 +1487,53 @@ export function SellerOnboardingWizard({
           </>
         ) : (
           /* Success Screen */
-          <section className="qs-card" style={{ padding: '2.25rem 1.75rem', textAlign: 'center', display: 'grid', gap: '1rem', justifyItems: 'center' }}>
-            <div style={{ width: 64, height: 64, borderRadius: 999, background: 'var(--q-success-bg)', color: 'var(--q-success)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <CheckCircle2 size={34} />
-            </div>
-            <h1 className="q-display-title" style={{ margin: 0, fontSize: '1.7rem' }}>
-              Welcome to Quicky Seller, {storeName}!
-            </h1>
-            <p className="qs-body" style={{ margin: 0, maxWidth: 440, fontSize: '0.92rem', lineHeight: 1.6 }}>
-              Your seller profile, encrypted bank payout account, and operating hours are saved. You can now add products and manage local orders from your Quicky Seller Dashboard.
-            </p>
-            <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', justifyContent: 'center', marginTop: '0.5rem' }}>
-              <button type="button" className="q-btn q-btn-primary q-btn-lg" onClick={() => navigate('/seller')}>
-                <Building2 size={17} />
-                <span>Open Seller Dashboard</span>
-                <ArrowRight size={16} />
-              </button>
-              <button type="button" className="q-btn q-btn-secondary q-btn-lg" onClick={() => navigate('/seller/products/new')}>
-                <span>+ Add First Product</span>
-              </button>
-            </div>
-          </section>
+          submittedPendingApproval ? (
+            <section className="qs-card" style={{ padding: '2.25rem 1.75rem', textAlign: 'center', display: 'grid', gap: '1rem', justifyItems: 'center' }}>
+              <div style={{ width: 64, height: 64, borderRadius: 999, background: 'var(--q-warning-bg, rgba(245, 158, 11, 0.14))', color: 'var(--q-warning, #d97706)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <Clock size={34} />
+              </div>
+              <span className="q-badge" style={{ background: 'rgba(245, 158, 11, 0.16)', color: '#d97706', fontWeight: 700 }}>
+                Pending City Admin Approval
+              </span>
+              <h1 className="q-display-title" style={{ margin: 0, fontSize: '1.6rem' }}>
+                Application Submitted for {storeName}
+              </h1>
+              <p className="qs-body" style={{ margin: 0, maxWidth: 480, fontSize: '0.92rem', lineHeight: 1.6 }}>
+                Your shop details, tax{isFoodCategory ? ' & FSSAI' : ''} verification info, and bank payout details have been sent to your City Admin in <strong>{city}</strong>. Your <strong>Seller role activates only after City Admin approval</strong> — you can continue using Quicky as a Customer until then.
+              </p>
+              <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', justifyContent: 'center', marginTop: '0.5rem' }}>
+                <button type="button" className="q-btn q-btn-primary q-btn-lg" onClick={() => navigate('/account')}>
+                  <span>Go to My Account</span>
+                  <ArrowRight size={16} />
+                </button>
+                <button type="button" className="q-btn q-btn-secondary q-btn-lg" onClick={() => navigate('/')}>
+                  <span>Continue Shopping</span>
+                </button>
+              </div>
+            </section>
+          ) : (
+            <section className="qs-card" style={{ padding: '2.25rem 1.75rem', textAlign: 'center', display: 'grid', gap: '1rem', justifyItems: 'center' }}>
+              <div style={{ width: 64, height: 64, borderRadius: 999, background: 'var(--q-success-bg)', color: 'var(--q-success)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <CheckCircle2 size={34} />
+              </div>
+              <h1 className="q-display-title" style={{ margin: 0, fontSize: '1.7rem' }}>
+                Welcome to Quicky Seller, {storeName}!
+              </h1>
+              <p className="qs-body" style={{ margin: 0, maxWidth: 440, fontSize: '0.92rem', lineHeight: 1.6 }}>
+                Your seller profile, encrypted bank payout account, and operating hours are saved. You can now add products and manage local orders from your Quicky Seller Dashboard.
+              </p>
+              <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', justifyContent: 'center', marginTop: '0.5rem' }}>
+                <button type="button" className="q-btn q-btn-primary q-btn-lg" onClick={() => navigate('/seller')}>
+                  <Building2 size={17} />
+                  <span>Open Seller Dashboard</span>
+                  <ArrowRight size={16} />
+                </button>
+                <button type="button" className="q-btn q-btn-secondary q-btn-lg" onClick={() => navigate('/seller/products/new')}>
+                  <span>+ Add First Product</span>
+                </button>
+              </div>
+            </section>
+          )
         )}
       </main>
     </div>

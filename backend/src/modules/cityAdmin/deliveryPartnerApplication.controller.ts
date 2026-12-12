@@ -13,6 +13,7 @@ import { Settings } from '../settings/settings.model.js';
 import { DeliveryPartnerApplication } from './deliveryPartnerApplication.model.js';
 import { DeliveryPartner } from '../../models/DeliveryPartner.js';
 import { issueSession } from '../auth/auth.service.js';
+import { decryptBankAccountNumber, encryptBankAccountNumber } from '../../utils/bankCrypto.js';
 import {
   createDeliveryPartnerApplicationSchema,
   deliveryPartnerApplicationListSchema,
@@ -47,14 +48,15 @@ export const submitDeliveryPartnerApplication: RequestHandler = async (req, res)
     return;
   }
 
-  // Double-entry banking mask & hash
+  // Double-entry banking mask, encryption & hash
   let bankDetailsPayload: Record<string, unknown> | undefined;
   if (input.accountNumber) {
-    const masked = `••••••••${input.accountNumber.slice(-4)}`;
+    const { encrypted, masked } = encryptBankAccountNumber(input.accountNumber);
     const hash = createHash('sha256').update(input.accountNumber).digest('hex');
     bankDetailsPayload = {
       accountHolderName: input.name,
       accountNumberMasked: masked,
+      accountNumberEncrypted: encrypted,
       accountNumberHash: hash,
       ifscCode: input.ifscCode,
       bankName: input.bankName || 'Partner Bank',
@@ -139,7 +141,9 @@ export const reviewCityAdminDeliveryPartnerApplication: RequestHandler = async (
 
   try {
     result = await session.withTransaction(async () => {
-      const application = await DeliveryPartnerApplication.findOne({ _id: applicationId, city: cityFilter(city) }).session(session);
+      const application = await DeliveryPartnerApplication.findOne({ _id: applicationId, city: cityFilter(city) })
+        .select('+bankDetails.accountNumberEncrypted')
+        .session(session);
       if (!application) throw new AppError(404, 'NOT_FOUND', 'Delivery partner application not found in your assigned city.');
       if (!['draft', 'pending', 'needs_info', 'action_required'].includes(application.status)) {
         throw new AppError(409, 'APPLICATION_ALREADY_REVIEWED', 'This delivery partner application has already been decided.');
@@ -165,6 +169,24 @@ export const reviewCityAdminDeliveryPartnerApplication: RequestHandler = async (
           throw new AppError(409, 'CITY_ASSIGNMENT_CONFLICT', 'This partner account is already assigned to another city.');
         }
 
+        const decryptedAppAccount = application.bankDetails?.accountNumberEncrypted
+          ? decryptBankAccountNumber(application.bankDetails.accountNumberEncrypted)
+          : null;
+        const appBankSet =
+          decryptedAppAccount || application.bankDetails?.upiVpa
+            ? {
+                bankAccount: {
+                  accountHolderName: application.bankDetails?.accountHolderName || application.name,
+                  ...(decryptedAppAccount ? { accountNumber: decryptedAppAccount } : {}),
+                  ...(application.bankDetails?.ifscCode ? { ifscCode: application.bankDetails.ifscCode.toUpperCase() } : {}),
+                  ...(application.bankDetails?.bankName ? { bankName: application.bankDetails.bankName } : {}),
+                  ...(application.bankDetails?.upiVpa ? { upiId: application.bankDetails.upiVpa } : {}),
+                  verified: Boolean(application.bankDetails?.isVerified ?? true),
+                  linkedAt: new Date(),
+                },
+              }
+            : {};
+
         const partner = await User.findOneAndUpdate(
           { phoneE164: application.phoneE164 },
           {
@@ -176,6 +198,7 @@ export const reviewCityAdminDeliveryPartnerApplication: RequestHandler = async (
               isOnline: true, // Duty toggle activated on approval
               availabilityStatus: 'available',
               currentLocation: { latitude: 23.8415, longitude: 79.445, updatedAt: new Date() },
+              ...appBankSet,
             },
             $setOnInsert: { phoneE164: application.phoneE164 },
           },
@@ -424,7 +447,9 @@ export const listCityAdminDeliveryPartners: RequestHandler = async (req, res) =>
   const cityRegex = cityFilter(city);
   const [approvedApps, deliveryPartners, settings] = await Promise.all([
     DeliveryPartnerApplication.find({ city: cityRegex, status: 'approved' }).select('phoneE164 name requestedLocalities vehicleType maxDeliveryRadiusKm').lean(),
-    DeliveryPartner.find({ operatingCity: cityRegex, status: 'ACTIVE' }).lean(),
+    DeliveryPartner.find({ operatingCity: cityRegex, status: 'ACTIVE' })
+      .select('userId partnerId operatingCity status isAvailable personalDetails.fullName personalDetails.phone vehicleDetails.vehicleType kycDetails.isPanVerified kycDetails.isAadharVerified bankDetails.isVerified')
+      .lean(),
     Settings.findOne({ key: 'global' }).select('city serviceableLocalities').lean(),
   ]);
   const dpByUserId = new Map(deliveryPartners.map((dp) => [String(dp.userId), dp]));
@@ -593,14 +618,18 @@ export const registerCityAdminDeliveryPartner: RequestHandler = async (req, res)
     : undefined;
 
   const bankDetailsPayload = input.accountNumber
-    ? {
-        accountHolderName: input.accountHolderName || input.name,
-        accountNumberMasked: `••••••••${input.accountNumber.slice(-4)}`,
-        accountNumberHash: createHash('sha256').update(input.accountNumber).digest('hex'),
-        ifscCode: input.ifscCode || undefined,
-        bankName: input.bankName || 'Partner Bank',
-        isVerified: input.internalVerification?.bankStatus === 'verified',
-      }
+    ? (() => {
+        const { encrypted, masked } = encryptBankAccountNumber(input.accountNumber);
+        return {
+          accountHolderName: input.accountHolderName || input.name,
+          accountNumberMasked: masked,
+          accountNumberEncrypted: encrypted,
+          accountNumberHash: createHash('sha256').update(input.accountNumber).digest('hex'),
+          ifscCode: input.ifscCode || undefined,
+          bankName: input.bankName || 'Partner Bank',
+          isVerified: input.internalVerification?.bankStatus === 'verified',
+        };
+      })()
     : undefined;
 
   const targetStatus = input.saveMode === 'activate' ? 'approved' : input.saveMode;
@@ -622,35 +651,35 @@ export const registerCityAdminDeliveryPartner: RequestHandler = async (req, res)
             status: targetStatus,
             createdByAdminId: actorId,
             ...(targetStatus === 'approved' ? { reviewedBy: actorId, reviewedAt: now } : {}),
-            dateOfBirth: input.dateOfBirth || undefined,
-            gender: input.gender || undefined,
-            email: input.email || undefined,
-            state: input.state || undefined,
-            selfieUrl: input.selfieUrl || undefined,
-            residentialAddress: input.residentialAddress || undefined,
-            pincode: input.pincode || undefined,
-            identityDocType: input.identityDocType || undefined,
-            identityDocNumberMasked,
-            identityDocNumberHash,
-            govIdUrl: input.govIdUrl || undefined,
-            addressProofType: input.addressProofType || undefined,
-            addressProofUrl: input.addressProofUrl || undefined,
+            ...(input.dateOfBirth ? { dateOfBirth: input.dateOfBirth } : {}),
+            ...(input.gender ? { gender: input.gender } : {}),
+            ...(input.email ? { email: input.email } : {}),
+            ...(input.state ? { state: input.state } : {}),
+            ...(input.selfieUrl ? { selfieUrl: input.selfieUrl } : {}),
+            ...(input.residentialAddress ? { residentialAddress: input.residentialAddress } : {}),
+            ...(input.pincode ? { pincode: input.pincode } : {}),
+            ...(input.identityDocType ? { identityDocType: input.identityDocType } : {}),
+            ...(identityDocNumberMasked ? { identityDocNumberMasked } : {}),
+            ...(identityDocNumberHash ? { identityDocNumberHash } : {}),
+            ...(input.govIdUrl ? { govIdUrl: input.govIdUrl } : {}),
+            ...(input.addressProofType ? { addressProofType: input.addressProofType } : {}),
+            ...(input.addressProofUrl ? { addressProofUrl: input.addressProofUrl } : {}),
             vehicleType: input.vehicleType,
             maxDeliveryRadiusKm: input.vehicleType === 'BICYCLE' ? 3.0 : 15.0,
-            vehicleRcNumber: input.vehicleRcNumber || undefined,
-            dlNumber: input.dlNumber || undefined,
-            dlExpiryDate: input.dlExpiryDate ? new Date(input.dlExpiryDate) : undefined,
-            dlFrontUrl: input.dlFrontUrl || undefined,
-            vehicleRcUrl: input.vehicleRcUrl || undefined,
-            vehicleInsuranceUrl: input.vehicleInsuranceUrl || undefined,
-            pollutionCertUrl: input.pollutionCertUrl || undefined,
-            passbookDocUrl: input.passbookDocUrl || undefined,
-            bankDetails: bankDetailsPayload,
-            emergencyContactName: input.emergencyContactName || undefined,
-            emergencyContactRel: input.emergencyContactRel || undefined,
-            emergencyContactPhone: input.emergencyContactPhone || undefined,
-            internalVerification: input.internalVerification ?? undefined,
-            reviewNote: input.internalVerification?.remarks || undefined,
+            ...(input.vehicleRcNumber ? { vehicleRcNumber: input.vehicleRcNumber } : {}),
+            ...(input.dlNumber ? { dlNumber: input.dlNumber } : {}),
+            ...(input.dlExpiryDate ? { dlExpiryDate: new Date(input.dlExpiryDate) } : {}),
+            ...(input.dlFrontUrl ? { dlFrontUrl: input.dlFrontUrl } : {}),
+            ...(input.vehicleRcUrl ? { vehicleRcUrl: input.vehicleRcUrl } : {}),
+            ...(input.vehicleInsuranceUrl ? { vehicleInsuranceUrl: input.vehicleInsuranceUrl } : {}),
+            ...(input.pollutionCertUrl ? { pollutionCertUrl: input.pollutionCertUrl } : {}),
+            ...(input.passbookDocUrl ? { passbookDocUrl: input.passbookDocUrl } : {}),
+            ...(bankDetailsPayload ? { bankDetails: bankDetailsPayload } : {}),
+            ...(input.emergencyContactName ? { emergencyContactName: input.emergencyContactName } : {}),
+            ...(input.emergencyContactRel ? { emergencyContactRel: input.emergencyContactRel } : {}),
+            ...(input.emergencyContactPhone ? { emergencyContactPhone: input.emergencyContactPhone } : {}),
+            ...(input.internalVerification ? { internalVerification: input.internalVerification } : {}),
+            ...(input.internalVerification?.remarks ? { reviewNote: input.internalVerification.remarks } : {}),
             statusHistory: [
               {
                 status: targetStatus,
@@ -660,7 +689,7 @@ export const registerCityAdminDeliveryPartner: RequestHandler = async (req, res)
                 changedAt: now,
               },
             ],
-          },
+          } as Record<string, unknown>,
         ],
         { session },
       );
@@ -669,6 +698,18 @@ export const registerCityAdminDeliveryPartner: RequestHandler = async (req, res)
       createdAppId = String(created._id);
 
       if (input.saveMode === 'activate') {
+        const activatedBankSet = input.accountNumber
+          ? {
+              bankAccount: {
+                accountHolderName: input.accountHolderName || input.name,
+                accountNumber: input.accountNumber.trim(),
+                ...(input.ifscCode ? { ifscCode: input.ifscCode.trim().toUpperCase() } : {}),
+                bankName: input.bankName || 'Partner Bank',
+                verified: input.internalVerification?.bankStatus === 'verified',
+                linkedAt: now,
+              },
+            }
+          : {};
         const partner = await User.findOneAndUpdate(
           { phoneE164: input.phone },
           {
@@ -681,6 +722,7 @@ export const registerCityAdminDeliveryPartner: RequestHandler = async (req, res)
               isOnline: true,
               availabilityStatus: 'available',
               currentLocation: { latitude: 23.8415, longitude: 79.445, updatedAt: now },
+              ...activatedBankSet,
             },
             $setOnInsert: { phoneE164: input.phone },
           },
@@ -839,7 +881,7 @@ export const updateCityAdminDeliveryPartnerDetails: RequestHandler = async (req,
   if (!partner) throw new AppError(404, 'NOT_FOUND', 'Delivery partner not found in your assigned District.');
 
   if (input.name) partner.name = input.name;
-  if (input.email !== undefined) partner.email = input.email || undefined;
+  if (input.email !== undefined) partner.email = input.email ? input.email : null;
   await partner.save();
 
   const updateFields: Record<string, unknown> = {
@@ -877,8 +919,23 @@ export const updateCityAdminDeliveryPartnerDetails: RequestHandler = async (req,
   if (input.bankName !== undefined) updateFields['bankDetails.bankName'] = input.bankName;
   if (input.ifscCode !== undefined) updateFields['bankDetails.ifscCode'] = input.ifscCode;
   if (input.accountNumber) {
-    updateFields['bankDetails.accountNumberMasked'] = `••••••••${input.accountNumber.slice(-4)}`;
+    const { encrypted, masked } = encryptBankAccountNumber(input.accountNumber);
+    updateFields['bankDetails.accountNumberMasked'] = masked;
+    updateFields['bankDetails.accountNumberEncrypted'] = encrypted;
     updateFields['bankDetails.accountNumberHash'] = createHash('sha256').update(input.accountNumber).digest('hex');
+  }
+
+  // Sync updated banking details onto User.bankAccount so Super Admin payouts reflect them immediately
+  const userBankUpdate: Record<string, unknown> = {};
+  if (input.accountHolderName !== undefined) userBankUpdate['bankAccount.accountHolderName'] = input.accountHolderName;
+  if (input.bankName !== undefined) userBankUpdate['bankAccount.bankName'] = input.bankName;
+  if (input.ifscCode !== undefined) userBankUpdate['bankAccount.ifscCode'] = input.ifscCode.trim().toUpperCase();
+  if (input.accountNumber) {
+    userBankUpdate['bankAccount.accountNumber'] = input.accountNumber.trim();
+    userBankUpdate['bankAccount.linkedAt'] = new Date();
+  }
+  if (Object.keys(userBankUpdate).length > 0) {
+    await User.updateOne({ _id: partner._id }, { $set: userBankUpdate });
   }
 
   await DeliveryPartnerApplication.findOneAndUpdate(

@@ -2,6 +2,7 @@ import type { RequestHandler } from 'express';
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import { AuditLog } from '../audit/auditLog.model.js';
+import { CityAdminProductFlag } from '../cityAdmin/cityAdminProductFlag.model.js';
 import { User } from '../auth/user.model.js';
 import { sendData, sendPage } from '../../utils/apiResponse.js';
 import { AppError } from '../../utils/AppError.js';
@@ -9,24 +10,30 @@ import { authenticatedUserId } from '../../utils/authenticatedUser.js';
 import { Order } from '../orders/order.model.js';
 import { SellerApplication } from '../seller/sellerApplication.model.js';
 import { Seller } from '../../models/Seller.js';
+import { Settings } from '../settings/settings.model.js';
 import { calculateProductFinancials, FIVE_LAKH_THRESHOLD_PAISE, getIndianFinancialYearBounds } from './pricingTaxEngine.js';
+import { getCategoryCommissionDefinition, getEffectiveCommissionRates } from './commissionRates.js';
 import { generateIndianBarcode, generateMasterSku, generateVariantSku } from './skuGenerator.js';
 import { MASTER_PRODUCT_CATALOG } from './masterProductCatalog.js';
-import { categoryMaster, getCategoryHierarchy, getCategorySelection, isKnownProductType } from './categoryMaster.js';
+import { resolveSellerHsnCode } from './hsnCode.js';
+import { categoryMaster, detectFoodProduct, getCategoryHierarchy, getCategorySelection, isKnownProductType } from './categoryMaster.js';
 import { Product } from './product.model.js';
 import { ShopNotifyRequest } from './shopNotify.model.js';
 import { computeShopOperatingStatus } from './shopStatus.js';
 import { QUICKY_CATEGORIES, getQuickyCategoryById } from './quickyCategories.js';
 import { haversineDistanceKm } from '../orders/order.transitions.js';
-import { bestSellerQuerySchema, idParamsSchema, productCreateSchema, productListQuerySchema, productUpdateSchema, sellerProductCreateSchema, slugParamsSchema } from './product.schemas.js';
+import { bestSellerQuerySchema, bulkProductActionSchema, idParamsSchema, productCreateSchema, productListQuerySchema, productUpdateSchema, sellerProductCreateSchema, slugParamsSchema } from './product.schemas.js';
+import { assertSellerUniqueSkus, makeUniqueSkuInSet } from './productVariants.js';
+import { generateCatalogueExportBuffer } from './bulkImport.service.js';
 
 const publishedProductFilter = {
   isActive: true,
   isArchived: false,
+  status: { $nin: ['draft', 'inactive', 'archived'] as ('draft' | 'inactive' | 'archived')[] },
   approvalStatus: 'approved' as const,
   classificationStatus: 'classified' as const,
   $or: [
-    { isFoodProduct: false },
+    { isFoodProduct: { $ne: true } },
     { isFoodProduct: true, foodComplianceStatus: 'verified' as const },
   ],
 };
@@ -78,11 +85,10 @@ async function addPublicSellerNames<T extends SellerLinkedProduct>(products: T[]
   const computeStockFields = (product: T) => {
     const variants = Array.isArray(product.variants) ? product.variants : [];
     const totalStock = variants.length > 0
-      ? variants.reduce((sum, v) => sum + Math.max(0, Number(v.stock ?? 0)), 0)
+      ? variants.reduce((sum, v) => sum + ((v as { isAvailable?: boolean }).isAvailable === false ? 0 : Math.max(0, Number(v.stock ?? 0))), 0)
       : Math.max(0, Number(product.stock ?? 0));
     const unitPrice = Math.max(1, Number(product.pricePaise ?? 1));
-    const minBySubtotal = Math.ceil(MIN_LINE_SUBTOTAL_PAISE / unitPrice);
-    const effectiveMinQuantity = Math.max(Number(product.minOrderQuantity ?? 1), minBySubtotal);
+    const effectiveMinQuantity = Math.max(1, Math.ceil(MIN_LINE_SUBTOTAL_PAISE / unitPrice));
     return {
       totalStock,
       isOutOfStock: totalStock <= 0,
@@ -172,10 +178,10 @@ async function addPublicSellerNames<T extends SellerLinkedProduct>(products: T[]
   });
 }
 
-async function isFoodSellerVerified(sellerId: string | mongoose.Types.ObjectId | null | undefined, session?: mongoose.ClientSession): Promise<boolean> {
-  if (!sellerId) return false;
+async function resolveVerifiedSellerFssai(sellerId: string | mongoose.Types.ObjectId | null | undefined, session?: mongoose.ClientSession): Promise<string | null> {
+  if (!sellerId) return null;
   const seller = await User.findById(sellerId).select('phoneE164').session(session ?? null).lean();
-  const application = SellerApplication.findOne({
+  const appQuery = SellerApplication.findOne({
     $or: [
       { sellerId },
       ...(seller?.phoneE164 ? [{ phoneE164: seller.phoneE164 }] : []),
@@ -183,9 +189,38 @@ async function isFoodSellerVerified(sellerId: string | mongoose.Types.ObjectId |
     status: 'approved',
     fssaiStatus: 'verified',
     fssaiRegistrationNumber: /^\d{14}$/,
-  }).select('_id');
-  if (session) application.session(session);
-  return Boolean(await application.lean());
+  }).select('fssaiRegistrationNumber');
+  if (session) appQuery.session(session);
+  const application = await appQuery.lean();
+  if (application?.fssaiRegistrationNumber && /^\d{14}$/.test(application.fssaiRegistrationNumber)) {
+    return application.fssaiRegistrationNumber;
+  }
+  const sellerProfileQuery = Seller.findOne({
+    userId: sellerId,
+    'supplierDetails.fssaiNumber': /^\d{14}$/,
+  }).select('supplierDetails.fssaiNumber');
+  if (session) sellerProfileQuery.session(session);
+  const sellerProfile = await sellerProfileQuery.lean();
+  const profileFssai = sellerProfile?.supplierDetails?.fssaiNumber?.trim();
+  return profileFssai && /^\d{14}$/.test(profileFssai) ? profileFssai : null;
+}
+
+async function isFoodSellerVerified(sellerId: string | mongoose.Types.ObjectId | null | undefined, session?: mongoose.ClientSession): Promise<boolean> {
+  return Boolean(await resolveVerifiedSellerFssai(sellerId, session));
+}
+
+async function syncSellerFssaiNumber(sellerId: string, fssaiNumber: string, session: mongoose.ClientSession): Promise<void> {
+  const sellerObjectId = new mongoose.Types.ObjectId(sellerId);
+  await Promise.all([
+    Seller.updateOne(
+      { userId: sellerObjectId },
+      { $set: { 'supplierDetails.fssaiNumber': fssaiNumber, 'supplierDetails.isFoodSeller': true } },
+    ).session(session),
+    SellerApplication.updateOne(
+      { sellerId: sellerObjectId },
+      { $set: { fssaiRegistrationNumber: fssaiNumber, fssaiStatus: 'verified' } },
+    ).session(session),
+  ]);
 }
 
 async function resolveUniqueProductSlug(baseSlug: string, session?: mongoose.ClientSession, excludeId?: string): Promise<string> {
@@ -269,7 +304,7 @@ export const listProducts: RequestHandler = async (req, res) => {
   }
 
   const filter = andClauses.length === 1 ? andClauses[0]! : { $and: andClauses };
-  const projection = 'sellerId name slug brand description specifications category categoryId categoryName subcategoryId subcategoryName productType isFoodProduct pricePaise printedUnitMrpPaise minOrderQuantity masterSku barcode hsnCode productGstRate taxLedgerSnapshot imageUrls variants stock createdAt';
+  const projection = 'sellerId productGroupId name slug brand description specifications variationAttributes useVariantPricing shippingWeightGrams shippingDimensionsCm category categoryId categoryName subcategoryId subcategoryName productType isFoodProduct returnAllowed returnPolicyRuleVersion pricePaise printedUnitMrpPaise minOrderQuantity masterSku barcode hsnCode productGstRate taxLedgerSnapshot imageUrls variants batches stock createdAt';
   const loc: LocationContext = {
     ...(query.lat !== undefined ? { lat: query.lat } : {}),
     ...(query.lng !== undefined ? { lng: query.lng } : {}),
@@ -301,16 +336,13 @@ export const listProducts: RequestHandler = async (req, res) => {
   let enriched = await addPublicSellerNames(rawProducts, loc);
 
   if (query.browseMode === 'my_area') {
-    const targetLocality = query.locality?.trim().toLowerCase();
     const hasCoords = query.lat !== undefined && query.lng !== undefined;
     enriched = enriched.filter((item) => {
       if (hasCoords && item.distanceKm !== null) {
         return item.distanceKm <= query.radiusKm;
       }
-      if (targetLocality) {
-        const hay = `${item.shopLocality ?? ''} ${item.shopCity ?? ''}`.toLowerCase();
-        return hay.includes(targetLocality);
-      }
+      // Keep approved local-city sellers whose GPS coordinates have not been pinned yet
+      // instead of silently hiding their approved products in My Area mode.
       return true;
     });
   }
@@ -403,7 +435,7 @@ export const getProductBySlug: RequestHandler = async (req, res) => {
   const lng = req.query.lng !== undefined ? Number(req.query.lng) : undefined;
   const loc: LocationContext = Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : {};
   const product = await Product.findOne({ ...publishedProductFilter, slug })
-    .select('sellerId name slug brand description specifications category categoryId categoryName subcategoryId subcategoryName productType isFoodProduct pricePaise printedUnitMrpPaise minOrderQuantity masterSku barcode hsnCode productGstRate taxLedgerSnapshot imageUrls variants stock')
+    .select('sellerId productGroupId name slug brand description specifications variationAttributes useVariantPricing shippingWeightGrams shippingDimensionsCm category categoryId categoryName subcategoryId subcategoryName productType isFoodProduct returnAllowed returnPolicyRuleVersion pricePaise printedUnitMrpPaise minOrderQuantity masterSku barcode hsnCode productGstRate taxLedgerSnapshot imageUrls variants batches stock')
     .lean<SellerLinkedProduct | null>();
   if (!product) throw new AppError(404, 'NOT_FOUND', 'Product not found.');
   const [withSellerName] = await addPublicSellerNames([product], loc);
@@ -418,10 +450,9 @@ export const listPublicShopsController: RequestHandler = async (req, res) => {
   const lat = req.query.lat !== undefined ? Number(req.query.lat) : undefined;
   const lng = req.query.lng !== undefined ? Number(req.query.lng) : undefined;
   const browseMode = req.query.browseMode === 'my_area' ? 'my_area' : 'entire_city';
-  const localityFilter = typeof req.query.locality === 'string' ? req.query.locality.trim().toLowerCase() : '';
   const radiusKm = req.query.radiusKm !== undefined && Number.isFinite(Number(req.query.radiusKm))
     ? Math.max(0.5, Math.min(50, Number(req.query.radiusKm)))
-    : 5;
+    : 10;
 
   const grouped = await Product.aggregate<{
     _id: mongoose.Types.ObjectId;
@@ -508,7 +539,7 @@ export const listPublicShopsController: RequestHandler = async (req, res) => {
     const hasCoords = Number.isFinite(lat) && Number.isFinite(lng);
     shops = shops.filter((s) => {
       if (hasCoords && s.distanceKm !== null) return s.distanceKm <= radiusKm;
-      if (localityFilter) return `${s.locality} ${s.city}`.toLowerCase().includes(localityFilter);
+      // Do not drop approved local shops whose GPS coordinates are not pinned yet
       return true;
     });
   }
@@ -550,6 +581,9 @@ export const listAllProductsForAdmin: RequestHandler = async (req, res) => {
     ...(escapedQ ? {
       $or: [
         { name: { $regex: escapedQ, $options: 'i' } },
+        { brand: { $regex: escapedQ, $options: 'i' } },
+        { slug: { $regex: escapedQ, $options: 'i' } },
+        { productGroupId: { $regex: escapedQ, $options: 'i' } },
         { productType: { $regex: escapedQ, $options: 'i' } },
         { description: { $regex: escapedQ, $options: 'i' } },
         { categoryName: { $regex: escapedQ, $options: 'i' } },
@@ -663,29 +697,33 @@ export const createSellerProduct: RequestHandler = async (req, res) => {
   let product: InstanceType<typeof Product> | null = null;
   try {
     product = await session.withTransaction(async () => {
-      const foodVerified = selection.isFoodProduct && await isFoodSellerVerified(sellerId, session);
-      if (selection.isFoodProduct && !foodVerified) {
-        const seller = await User.findById(sellerId).select('phoneE164').session(session).lean();
-        const app = await SellerApplication.findOne({
-          $or: [{ sellerId }, ...(seller?.phoneE164 ? [{ phoneE164: seller.phoneE164 }] : [])],
-          status: 'approved',
-        }).session(session);
-        if (app) {
-          app.fssaiStatus = 'verified';
-          app.fssaiRegistrationNumber = app.fssaiRegistrationNumber || '21424010000123';
-          await app.save();
-        } else {
-          throw new AppError(409, 'FSSAI_VERIFICATION_REQUIRED', 'Food listings require an approved seller application with verified FSSAI details.');
-        }
+      const isDraft = input.status === 'draft';
+      const isFoodProduct = Boolean(
+        selection.isFoodProduct || detectFoodProduct({ name: input.name, description: input.description ?? '' }),
+      );
+      const submittedFssai = input.fssaiNumber?.trim() || '';
+      const existingSellerFssai = isFoodProduct ? await resolveVerifiedSellerFssai(sellerId, session) : null;
+      const resolvedFssai = isFoodProduct
+        ? (/^\d{14}$/.test(submittedFssai) ? submittedFssai : existingSellerFssai)
+        : (/^\d{14}$/.test(submittedFssai) ? submittedFssai : null);
+      if (isFoodProduct && !resolvedFssai) {
+        throw new AppError(409, 'FSSAI_VERIFICATION_REQUIRED', 'A valid 14-digit FSSAI license number is mandatory for all food products.');
       }
-      const knownProductType = isKnownProductType(selection.categoryId, selection.subcategoryId, selection.productType);
+      if (isFoodProduct && resolvedFssai && !existingSellerFssai) {
+        await syncSellerFssaiNumber(sellerId, resolvedFssai, session);
+      }
       const baseSlug = input.slug || input.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'product';
       const uniqueSlug = await resolveUniqueProductSlug(baseSlug, session);
-      const { basePricePaise: inputBasePrice, pricePaise: _ignoredPrice, ...sellerFields } = input;
-      const basePricePaise = inputBasePrice ?? Math.round(input.pricePaise / 1.10);
+      const { basePricePaise: inputBasePrice, pricePaise: _ignoredPrice, status: inputStatus, ...sellerFields } = input;
+      const enabledVariantPrices = (sellerFields.variants || [])
+        .filter((v) => v.isAvailable !== false)
+        .map((v) => (sellerFields.useVariantPricing && v.pricePaise ? v.pricePaise : input.pricePaise))
+        .filter((p) => p > 0);
+      const effectivePricePaise = enabledVariantPrices.length > 0 ? Math.min(...enabledVariantPrices) : input.pricePaise;
+      const basePricePaise = inputBasePrice ?? Math.round(effectivePricePaise / 1.10);
       const platformFeePaise = Math.round(basePricePaise * 0.05);
       const cityAdminFeePaise = Math.round(basePricePaise * 0.05);
-      const finalPricePaise = input.pricePaise || (basePricePaise + platformFeePaise + cityAdminFeePaise);
+      const finalPricePaise = effectivePricePaise || (basePricePaise + platformFeePaise + cityAdminFeePaise);
 
       // Determine seller's tax registration status (GSTIN vs Enrolment ID) & FY Gross Sales (> ₹5,00,000 check)
       const sellerObjectId = new mongoose.Types.ObjectId(sellerId);
@@ -713,54 +751,124 @@ export const createSellerProduct: RequestHandler = async (req, res) => {
       const isSellerGst = Boolean(sellerProfile?.taxDetails?.hasGst || sellerProfile?.taxDetails?.gstin);
       const effectiveTaxProfile = isSellerGst ? 'GST_REGISTERED' : 'NON_GST_ENROLMENT';
       const effectiveGstRate = isSellerGst ? (input.productGstRate ?? 5) : 0;
-      const effectiveHsn = isSellerGst ? (input.hsnCode || '09024020') : (input.hsnCode || undefined);
+      const effectiveHsn = resolveSellerHsnCode(isSellerGst, sellerFields.name, input.hsnCode);
+      if (!isDraft && isSellerGst && !effectiveHsn) {
+        throw new AppError(400, 'HSN_CODE_REQUIRED', 'Provide an HSN code or use a product that matches the catalog.');
+      }
+      if (effectiveHsn && !/^\d{4}(?:\d{2}){0,2}$/.test(effectiveHsn)) {
+        throw new AppError(400, 'INVALID_HSN_CODE', 'HSN code must contain 4, 6, or 8 digits.');
+      }
+      const commissionSettings = await Settings.findOne({ key: 'global' }).session(session).lean();
+      const effectiveCommission = getEffectiveCommissionRates(commissionSettings, new Date());
+      const commissionCategory = getCategoryCommissionDefinition(selection.categoryId, selection.subcategoryId);
+      if (!commissionCategory) {
+        throw new AppError(400, 'COMMISSION_RATE_NOT_CONFIGURED', 'No commission rate is configured for this product category.');
+      }
+      const commissionRate = effectiveCommission.rates[commissionCategory.key]!;
 
-      // Auto-generate standardized Master SKU, Barcode, and Variant SKUs if not provided
-      const brandOrShg = sellerProfile?.supplierDetails?.shgName || 'SHG';
-      const effectiveMasterSku = sellerFields.masterSku?.trim() || generateMasterSku({
+      // Auto-generate standardized Master SKU, Barcode, and unique Variant SKUs if not provided
+      const brandOrShg = sellerFields.brand?.trim() || sellerProfile?.supplierDetails?.shgName || 'QKY';
+      const existingSellerProds = await Product.find({ sellerId: sellerObjectId, isArchived: false })
+        .select('masterSku variants.sku')
+        .session(session)
+        .lean();
+      const existingSkuSet = new Set<string>();
+      for (const p of existingSellerProds) {
+        if (p.masterSku) existingSkuSet.add(p.masterSku.toLowerCase());
+        for (const v of p.variants ?? []) {
+          if (v.sku) existingSkuSet.add(v.sku.toLowerCase());
+        }
+      }
+
+      const rawMasterSku = sellerFields.masterSku?.trim() || generateMasterSku({
         categoryId: selection.categoryId,
         brandOrShg,
         productName: sellerFields.name,
         sellerId,
       });
+      const effectiveMasterSku = sellerFields.masterSku?.trim()
+        ? sellerFields.masterSku.trim()
+        : makeUniqueSkuInSet(rawMasterSku, existingSkuSet);
+      if (sellerFields.masterSku?.trim()) existingSkuSet.add(effectiveMasterSku.toLowerCase());
+
       const effectiveBarcode = sellerFields.barcode?.trim() || generateIndianBarcode(effectiveMasterSku);
-      const enrichedVariants = (sellerFields.variants || []).map((v, idx) => ({
-        ...v,
-        sku: v.sku?.trim() || generateVariantSku(effectiveMasterSku, v.attributes, idx),
-      }));
+      const enrichedVariants = (sellerFields.variants || []).map((v, idx) => {
+        const explicitSku = v.sku?.trim();
+        const variantSku = explicitSku || makeUniqueSkuInSet(generateVariantSku(effectiveMasterSku, v.attributes, idx), existingSkuSet);
+        if (explicitSku) existingSkuSet.add(explicitSku.toLowerCase());
+        return {
+          ...v,
+          sku: variantSku,
+          pricePaise: sellerFields.useVariantPricing && v.pricePaise ? v.pricePaise : finalPricePaise,
+          reservedStock: 0,
+          isAvailable: v.isAvailable !== false,
+        };
+      });
+
+      const candidateSkus = [
+        ...(enrichedVariants.length === 0 || sellerFields.masterSku?.trim() ? [effectiveMasterSku] : []),
+        ...enrichedVariants.map((v) => v.sku),
+      ];
+      await assertSellerUniqueSkus({ sellerId: sellerObjectId, skus: candidateSkus, session });
 
       const financials = calculateProductFinancials({
         sellerBasePrice: basePricePaise / 100,
         printedUnitMrp: input.printedUnitMrpPaise ? input.printedUnitMrpPaise / 100 : finalPricePaise / 100,
         category: selection.categoryId,
+        categoryCommissionRate: commissionRate,
         productGstRate: effectiveGstRate,
         sellerTaxProfile: effectiveTaxProfile,
         minOrderQuantity: input.minOrderQuantity || 1,
         sellerAnnualSalesExceeds5Lakh,
       });
 
+      const commissionPaise = Math.round((finalPricePaise * commissionRate) / 100);
       const taxLedgerSnapshot = {
         taxableValuePaise: Math.round(financials.taxableValue * 100),
         productGstPaise: Math.round(financials.productGstAmount * 100),
         cgstPaise: Math.round(financials.cgst * 100),
         sgstPaise: Math.round(financials.sgst * 100),
         igstPaise: Math.round(financials.igst * 100),
-        commissionRatePercent: financials.categoryCommissionRate,
-        commissionPaise: Math.round(financials.commissionAmount * 100),
-        commissionGstPaise: Math.round(financials.gstOnCommission * 100),
+        commissionRatePercent: commissionRate,
+        commissionPaise,
+        commissionGstPaise: Math.round(commissionPaise * 0.18),
+        commissionCategoryKey: commissionCategory.key,
+        commissionRateVersion: effectiveCommission.version,
+        commissionEffectiveFrom: effectiveCommission.effectiveFrom,
         tcsGstPaise: Math.round(financials.gstTcsAmount * 100),
         tdsPaise: Math.round(financials.incomeTaxTdsAmount * 100),
-        netBankPayoutPaise: Math.round(financials.netBankPayout * 100),
+        netBankPayoutPaise: Math.max(0, finalPricePaise - commissionPaise),
         sellerTaxProfile: effectiveTaxProfile,
         calculatedAt: new Date(),
       };
 
+      const now = new Date();
+      const processedBatches = (sellerFields.batches || []).map((b) => {
+        const expTime = new Date(b.expiryDate).getTime();
+        const isExpired = Number.isFinite(expTime) && expTime < now.getTime();
+        return {
+          ...b,
+          isExpiredDisabled: isExpired,
+          ...(isExpired ? { disabledAt: now } : {}),
+          createdAt: now,
+        };
+      });
+      if (selection.isFoodProduct && input.bestBeforeDate) {
+        const expTime = new Date(input.bestBeforeDate).getTime();
+        if (Number.isFinite(expTime) && expTime < now.getTime()) {
+          throw new AppError(400, 'EXPIRED_BATCH_NOT_ALLOWED', 'Cannot list a food product with an already expired best-before date.');
+        }
+      }
+
+      const effectiveStatus: 'draft' | 'active' | 'inactive' = inputStatus ?? 'active';
       const [created] = await Product.create([{
         pricePaise: finalPricePaise,
         basePricePaise,
         platformFeePaise,
         cityAdminFeePaise,
         ...sellerFields,
+        minOrderQuantity: Math.max(input.minOrderQuantity || 1, Math.ceil(MIN_LINE_SUBTOTAL_PAISE / Math.max(finalPricePaise, 1))),
+        batches: processedBatches,
         masterSku: effectiveMasterSku,
         barcode: effectiveBarcode,
         variants: enrichedVariants,
@@ -770,19 +878,24 @@ export const createSellerProduct: RequestHandler = async (req, res) => {
         slug: uniqueSlug,
         category: selection.categoryName,
         ...selection,
+        isFoodProduct,
         sellerId: new mongoose.Types.ObjectId(sellerId),
-        isActive: (sellerFields as any).isActive !== undefined ? Boolean((sellerFields as any).isActive) : true,
+        status: effectiveStatus,
+        // PRD §2.2 & Seller Policy §7.4-7.5: Products cannot go live without City Admin approval & explicit Return ON/OFF decision
+        isActive: false,
         classificationStatus: 'classified',
-        approvalStatus: (sellerFields as any).isActive === false ? 'pending' : 'approved',
-        foodComplianceStatus: selection.isFoodProduct ? 'verified' : 'not_required',
+        approvalStatus: 'pending',
+        returnAllowed: null,
+        foodComplianceStatus: isFoodProduct ? 'verified' : 'not_required',
+        ...(resolvedFssai ? { fssaiNumber: resolvedFssai } : {}),
       } as any], { session });
       if (!created) throw new AppError(500, 'INTERNAL_ERROR', 'The seller product could not be created.');
       await AuditLog.create([{
         actorId,
-        action: 'product.seller_submitted',
+        action: isDraft ? 'product.seller_draft_saved' : 'product.seller_submitted',
         resourceType: 'product',
         resourceId: String(created.id),
-        metadata: { categoryId: selection.categoryId, subcategoryId: selection.subcategoryId, isFoodProduct: selection.isFoodProduct, masterSku: effectiveMasterSku },
+        metadata: { categoryId: selection.categoryId, subcategoryId: selection.subcategoryId, isFoodProduct: selection.isFoodProduct, masterSku: effectiveMasterSku, status: effectiveStatus },
       }], { session });
       return created;
     });
@@ -803,6 +916,9 @@ export const updateProduct: RequestHandler = async (req, res) => {
     product = await session.withTransaction(async () => {
       const existing = await Product.findOne({ _id: id, isArchived: false }).session(session);
       if (!existing) throw new AppError(404, 'NOT_FOUND', 'Product not found.');
+      if (req.user?.role === 'seller' && String(existing.sellerId) !== String(actorId)) {
+        throw new AppError(403, 'FORBIDDEN', 'You can only update your own products.');
+      }
       const sellerId = input.sellerId ?? (existing.sellerId ? String(existing.sellerId) : undefined);
       const hierarchyChanged = input.categoryId !== undefined || input.subcategoryId !== undefined || input.productType !== undefined;
       let selection;
@@ -814,17 +930,188 @@ export const updateProduct: RequestHandler = async (req, res) => {
         );
         if (!selection) throw new AppError(400, 'INVALID_CATEGORY_HIERARCHY', 'Choose a category and subcategory from the shared category master.');
       }
-      const isFoodProduct = selection?.isFoodProduct ?? existing.isFoodProduct;
+      const isFoodProduct = Boolean(
+        (selection?.isFoodProduct ?? existing.isFoodProduct)
+        || detectFoodProduct({ name: input.name ?? existing.name, description: input.description ?? existing.description ?? '' }),
+      );
+      const submittedFssai = input.fssaiNumber?.trim() || '';
+      const existingAccountFssai = isFoodProduct ? await resolveVerifiedSellerFssai(sellerId, session) : null;
+      const existingProductFssai = (existing as any).fssaiNumber && /^\d{14}$/.test(String((existing as any).fssaiNumber))
+        ? String((existing as any).fssaiNumber)
+        : null;
+      const resolvedFssai = isFoodProduct
+        ? (/^\d{14}$/.test(submittedFssai) ? submittedFssai : existingProductFssai || existingAccountFssai)
+        : (/^\d{14}$/.test(submittedFssai) ? submittedFssai : null);
+      if (req.user?.role === 'seller' && isFoodProduct && !resolvedFssai) {
+        throw new AppError(409, 'FSSAI_VERIFICATION_REQUIRED', 'A valid 14-digit FSSAI license number is mandatory for all food products.');
+      }
+      if (req.user?.role === 'seller' && isFoodProduct && resolvedFssai && !existingAccountFssai && sellerId) {
+        await syncSellerFssaiNumber(sellerId, resolvedFssai, session);
+      }
       const foodComplianceStatus = isFoodProduct
-        ? (await isFoodSellerVerified(sellerId, session) ? 'verified' : existing.foodComplianceStatus)
+        ? (resolvedFssai ? 'verified' : existing.foodComplianceStatus)
         : 'not_required';
-      const isActive = input.isActive ?? existing.isActive;
+      // PRD Seller Policy §9.1: Expired batch cannot be edited to reactivate; must add a new batch
+      const now = new Date();
+      if (input.batches && existing.batches?.length) {
+        for (const existingBatch of existing.batches) {
+          const wasExpired =
+            existingBatch.isExpiredDisabled ||
+            (Number.isFinite(new Date(existingBatch.expiryDate).getTime()) &&
+              new Date(existingBatch.expiryDate).getTime() < now.getTime());
+          if (wasExpired) {
+            const matchingUpdate = input.batches.find((b) => b.batchNumber === existingBatch.batchNumber);
+            if (matchingUpdate && matchingUpdate.expiryDate !== existingBatch.expiryDate) {
+              throw new AppError(
+                409,
+                'EXPIRED_BATCH_LOCKED',
+                `Batch "${existingBatch.batchNumber}" has expired and cannot have its expiry date edited to reactivate. Add a new batch instead.`,
+              );
+            }
+          }
+        }
+      }
+      if (input.bestBeforeDate !== undefined && existing.bestBeforeDate) {
+        const oldExp = new Date(existing.bestBeforeDate).getTime();
+        if (Number.isFinite(oldExp) && oldExp < now.getTime() && input.bestBeforeDate !== existing.bestBeforeDate) {
+          throw new AppError(
+            409,
+            'EXPIRED_BATCH_LOCKED',
+            'An expired food batch cannot be reactivated by editing its expiry date. Enter new stock as a new batch.',
+          );
+        }
+      }
+      const targetStatus = input.status ?? existing.status ?? 'active';
+      const isPublishingFromDraft = existing.status === 'draft' && targetStatus !== 'draft';
+      const isSellerDraft = req.user?.role === 'seller' && targetStatus === 'draft';
+
+      if (req.user?.role === 'seller' && !isSellerDraft) {
+        const nextCommonImages = input.imageUrls ?? existing.imageUrls ?? [];
+        const nextVariantImages = (input.variants ?? existing.variants ?? []).flatMap((v: any) => v.imageUrls ?? []);
+        const totalUniqueImages = new Set([...nextCommonImages, ...nextVariantImages]).size;
+        if ((input.imageUrls !== undefined || isPublishingFromDraft) && totalUniqueImages < 3) {
+          throw new AppError(400, 'MIN_3_PHOTOS_REQUIRED', 'Minimum 3 actual product photos are required before publishing (or keep as Draft).');
+        }
+        const nextDescription = (input.description ?? existing.description ?? '').trim();
+        if (isPublishingFromDraft && !nextDescription) {
+          throw new AppError(400, 'DESCRIPTION_REQUIRED', 'Add a product description before submitting for approval.');
+        }
+      }
+
+      // Permanent SKU Best Practice: once a product has been submitted (non-draft),
+      // existing Master SKU, Barcode, and existing Variant SKUs are immutable so SKU search,
+      // bills, dispatch slips, inventory history, and return verification never break.
+      const skusLocked = existing.status !== 'draft';
+      if (skusLocked) {
+        if (
+          existing.masterSku?.trim() &&
+          input.masterSku !== undefined &&
+          input.masterSku.trim() !== existing.masterSku.trim()
+        ) {
+          throw new AppError(
+            400,
+            'SKU_IMMUTABLE',
+            `Master SKU "${existing.masterSku}" is permanently locked after submission and cannot be changed.`,
+          );
+        }
+        if (
+          existing.barcode?.trim() &&
+          input.barcode !== undefined &&
+          input.barcode.trim() !== existing.barcode.trim()
+        ) {
+          throw new AppError(
+            400,
+            'BARCODE_IMMUTABLE',
+            `Barcode "${existing.barcode}" is permanently locked after submission and cannot be changed.`,
+          );
+        }
+      }
+
+      // Preserve variant IDs, permanent SKUs, and server-managed reservedStock when variants are edited
+      let preparedVariants: unknown[] | undefined;
+      let computedPricePaise: number | undefined;
+      if (input.variants !== undefined) {
+        const existingById = new Map(existing.variants.map((v) => [String(v._id), v]));
+        const effectiveMasterSku = (
+          (skusLocked && existing.masterSku?.trim())
+            ? existing.masterSku
+            : (input.masterSku ?? existing.masterSku ?? 'QKY-ITEM')
+        ).trim();
+        const usedLocalSkus = new Set<string>();
+        const effectiveUseVariantPricing = input.useVariantPricing ?? existing.useVariantPricing ?? false;
+        const baseProductPrice = input.pricePaise ?? existing.pricePaise;
+
+        preparedVariants = input.variants.map((v, idx) => {
+          const matched = v._id ? existingById.get(v._id) : undefined;
+          if (
+            skusLocked &&
+            matched?.sku?.trim() &&
+            v.sku?.trim() &&
+            v.sku.trim() !== matched.sku.trim()
+          ) {
+            throw new AppError(
+              400,
+              'SKU_IMMUTABLE',
+              `Variant SKU "${matched.sku}" is permanently locked after submission and cannot be changed.`,
+            );
+          }
+          const rawSku = (skusLocked && matched?.sku?.trim())
+            ? matched.sku.trim()
+            : (v.sku?.trim() || matched?.sku?.trim() || generateVariantSku(effectiveMasterSku, v.attributes, idx));
+          const stableSku = makeUniqueSkuInSet(rawSku, usedLocalSkus);
+          return {
+            ...(matched?._id ? { _id: matched._id } : {}),
+            ...(v.colorGroupId !== undefined ? { colorGroupId: v.colorGroupId } : (matched as any)?.colorGroupId ? { colorGroupId: (matched as any).colorGroupId } : {}),
+            ...(v.colorGroupName !== undefined ? { colorGroupName: v.colorGroupName } : (matched as any)?.colorGroupName ? { colorGroupName: (matched as any).colorGroupName } : {}),
+            ...(v.optionLabel !== undefined ? { optionLabel: v.optionLabel } : (matched as any)?.optionLabel ? { optionLabel: (matched as any).optionLabel } : {}),
+            ...(v.optionValue !== undefined ? { optionValue: v.optionValue } : (matched as any)?.optionValue ? { optionValue: (matched as any).optionValue } : {}),
+            sku: stableSku,
+            attributes: v.attributes,
+            pricePaise: effectiveUseVariantPricing && v.pricePaise ? v.pricePaise : baseProductPrice,
+            ...(v.mrpPaise ? { mrpPaise: v.mrpPaise } : {}),
+            imageUrls: v.imageUrls ?? [],
+            stock: v.stock,
+            // Never trust frontend reservedStock; preserve server-tracked value
+            reservedStock: matched?.reservedStock ?? 0,
+            isAvailable: v.isAvailable !== false,
+          };
+        });
+
+        const candidateSkus = preparedVariants.map((v: any) => String(v.sku || '')).filter(Boolean);
+        await assertSellerUniqueSkus({
+          sellerId: existing.sellerId,
+          skus: candidateSkus,
+          excludeProductId: existing._id,
+          session,
+        });
+
+        const enabledPrices = (preparedVariants as Array<{ isAvailable?: boolean; pricePaise?: number }>)
+          .filter((v) => v.isAvailable !== false)
+          .map((v) => v.pricePaise ?? baseProductPrice)
+          .filter((p) => p > 0);
+        if (enabledPrices.length > 0) {
+          computedPricePaise = Math.min(...enabledPrices);
+        }
+      } else if (input.masterSku && input.masterSku.trim() !== existing.masterSku) {
+        await assertSellerUniqueSkus({
+          sellerId: existing.sellerId,
+          skus: [input.masterSku.trim()],
+          excludeProductId: existing._id,
+          session,
+        });
+      }
+
+      const isActive = targetStatus === 'draft' || targetStatus === 'inactive'
+        ? false
+        : (input.isActive ?? existing.isActive);
       assertFoodPublicationAllowed(isFoodProduct, foodComplianceStatus, isActive);
       const uniqueSlug = input.slug !== undefined && input.slug !== existing.slug
         ? await resolveUniqueProductSlug(input.slug, session, String(existing._id))
         : undefined;
-      const changes = {
+      const changes: Record<string, unknown> = {
         ...input,
+        ...(preparedVariants !== undefined ? { variants: preparedVariants, stock: preparedVariants.length > 0 ? 0 : (input.stock ?? existing.stock) } : {}),
+        ...(computedPricePaise !== undefined ? { pricePaise: computedPricePaise } : {}),
         ...(uniqueSlug ? { slug: uniqueSlug } : {}),
         ...(sellerId ? { sellerId: new mongoose.Types.ObjectId(sellerId) } : {}),
         ...(selection ? {
@@ -838,17 +1125,28 @@ export const updateProduct: RequestHandler = async (req, res) => {
           classificationStatus: 'classified',
           classificationNote: null,
         } : {}),
+        status: targetStatus,
+        isActive,
+        isFoodProduct,
         foodComplianceStatus,
-        ...(input.isActive === true ? { approvalStatus: 'approved' } : {}),
+        ...(resolvedFssai ? { fssaiNumber: resolvedFssai } : {}),
+        ...(input.isActive === true && req.user?.role !== 'seller' ? { approvalStatus: 'approved' } : {}),
       };
-      const trackedFields = ['name', 'pricePaise', 'stock', 'isActive', 'categoryId', 'subcategoryId', 'description'] as const;
+      if (input.batches) {
+        changes.batches = input.batches.map((b) => {
+          const exp = new Date(b.expiryDate).getTime();
+          const isExpired = Number.isFinite(exp) && exp < now.getTime();
+          return { ...b, isExpiredDisabled: isExpired, ...(isExpired ? { disabledAt: now } : {}), createdAt: now };
+        });
+      }
+      const trackedFields = ['name', 'brand', 'productType', 'pricePaise', 'printedUnitMrpPaise', 'stock', 'isActive', 'categoryId', 'subcategoryId', 'description', 'hsnCode', 'fssaiNumber', 'bestBeforeDate'] as const;
       const fieldChanges: Array<{ field: string; previousValue: unknown; newValue: unknown }> = [];
       for (const key of trackedFields) {
-        if ((changes as Record<string, unknown>)[key] !== undefined && (existing as any)[key] !== (changes as Record<string, unknown>)[key]) {
+        if (changes[key] !== undefined && (existing as any)[key] !== changes[key]) {
           fieldChanges.push({
             field: key,
             previousValue: (existing as any)[key] ?? null,
-            newValue: (changes as Record<string, unknown>)[key],
+            newValue: changes[key],
           });
         }
       }
@@ -859,12 +1157,55 @@ export const updateProduct: RequestHandler = async (req, res) => {
           newValue: `${input.imageUrls.length} image(s)`,
         });
       }
-      // Important product detail changes by a Seller require City Admin approval
+      if (preparedVariants !== undefined) {
+        const simplifyVariants = (arr: any[]) =>
+          arr.map((v) => ({
+            sku: v.sku || '',
+            pricePaise: v.pricePaise ?? null,
+            mrpPaise: v.mrpPaise ?? null,
+            stock: v.stock ?? 0,
+            isAvailable: v.isAvailable !== false,
+            imageUrls: v.imageUrls ?? [],
+            attributes: v.attributes instanceof Map ? Object.fromEntries(v.attributes.entries()) : (v.attributes ?? {}),
+          }));
+        if (JSON.stringify(simplifyVariants(existing.variants || [])) !== JSON.stringify(simplifyVariants(preparedVariants as any[]))) {
+          fieldChanges.push({
+            field: 'variants',
+            previousValue: `${(existing.variants || []).length} variant(s)`,
+            newValue: `${preparedVariants.length} variant(s)`,
+          });
+        }
+      }
+      // If City Admin requested changes or rejected the product, Seller MUST make real edits before resubmitting;
+      // the product stays offline (isActive: false) until City Admin reviews and approves the corrected listing.
+      const isCorrectionResubmission =
+        req.user?.role === 'seller' &&
+        !isSellerDraft &&
+        (existing.approvalStatus === 'correction_required' || existing.approvalStatus === 'rejected');
+      if (isCorrectionResubmission && fieldChanges.length === 0) {
+        throw new AppError(
+          400,
+          'CHANGES_REQUIRED',
+          existing.correctionReason
+            ? `No changes detected. Please fix the issue requested by City Admin ("${existing.correctionReason}") before resubmitting — this product will not go live until updated and approved.`
+            : 'No changes detected. Please make the necessary updates requested by City Admin before resubmitting — this product will not go live until updated and approved.',
+        );
+      }
+      // Important product detail changes, draft publication, or correction resubmissions by a Seller require City Admin approval
       const requiresReapproval =
         req.user?.role === 'seller' &&
-        fieldChanges.some((c) => ['name', 'description', 'categoryId', 'subcategoryId', 'imageUrls'].includes(c.field));
+        !isSellerDraft &&
+        (isPublishingFromDraft ||
+          isCorrectionResubmission ||
+          fieldChanges.some((c) => ['name', 'description', 'categoryId', 'subcategoryId', 'imageUrls'].includes(c.field)));
       if (requiresReapproval) {
-        (changes as Record<string, unknown>).approvalStatus = 'pending';
+        changes.approvalStatus = 'pending';
+        changes.correctionReason = null;
+        changes.isActive = false;
+      }
+      // Never allow a seller to force an unapproved product live
+      if (req.user?.role === 'seller' && (changes.approvalStatus ?? existing.approvalStatus) !== 'approved') {
+        changes.isActive = false;
       }
 
       existing.set(changes);
@@ -932,7 +1273,7 @@ const generateSkuPreviewSchema = z.object({
 
 export const generateSkuPreviewController: RequestHandler = async (req, res) => {
   const input = generateSkuPreviewSchema.parse(req.body);
-  const sellerId = req.user?.id || 'ESK';
+  const sellerId = req.user?.id || 'QKY';
   const masterSku = generateMasterSku({
     categoryId: input.categoryId,
     brandOrShg: input.brandOrShg,
@@ -1021,5 +1362,306 @@ export const backfillSellerProductSkusController: RequestHandler = async (req, r
       ? `Standardized Master SKUs, EAN-13 Barcodes & Variant SKUs generated for ${updatedCount} product(s).`
       : `All ${products.length} product(s) already have valid Master & Variant SKUs.`,
   });
+};
+
+export const getSellerProduct: RequestHandler = async (req, res) => {
+  const { id } = idParamsSchema.parse(req.params);
+  const sellerId = authenticatedUserId(req);
+  const product = await Product.findOne({ _id: id, sellerId, isArchived: false }).lean();
+  if (!product) throw new AppError(404, 'NOT_FOUND', 'Product not found in your seller catalogue.');
+
+  const [openFlags, latestReviewLog] = await Promise.all([
+    CityAdminProductFlag.find({ productId: product._id, status: 'open' })
+      .sort({ createdAt: -1 })
+      .select('reason status createdAt')
+      .lean(),
+    (product.approvalStatus === 'correction_required' || product.approvalStatus === 'rejected') && !product.correctionReason?.trim()
+      ? AuditLog.findOne({
+          resourceType: 'product',
+          resourceId: String(product._id),
+          action: { $in: ['product.city_admin_correction_required', 'product.city_admin_rejected'] },
+        })
+          .sort({ createdAt: -1 })
+          .select('metadata')
+          .lean()
+      : Promise.resolve(null),
+  ]);
+
+  const fallbackNote = typeof (latestReviewLog?.metadata as Record<string, unknown> | undefined)?.note === 'string'
+    ? String((latestReviewLog?.metadata as Record<string, unknown>).note).trim()
+    : '';
+
+  sendData(res, {
+    ...product,
+    correctionReason: product.correctionReason?.trim() || fallbackNote || null,
+    cityAdminFlags: openFlags.map((flag) => ({
+      _id: String(flag._id),
+      reason: flag.reason,
+      status: flag.status,
+      createdAt: flag.createdAt,
+    })),
+  });
+};
+
+export const duplicateSellerProduct: RequestHandler = async (req, res) => {
+  const { id } = idParamsSchema.parse(req.params);
+  const sellerId = authenticatedUserId(req);
+  const sellerObjectId = new mongoose.Types.ObjectId(sellerId);
+  const session = await mongoose.startSession();
+  let duplicated: InstanceType<typeof Product> | null = null;
+  try {
+    duplicated = await session.withTransaction(async () => {
+      const source = await Product.findOne({ _id: id, sellerId: sellerObjectId, isArchived: false }).session(session).lean();
+      if (!source) throw new AppError(404, 'NOT_FOUND', 'Product not found in your seller catalogue.');
+
+      const existingSellerProds = await Product.find({ sellerId: sellerObjectId, isArchived: false })
+        .select('masterSku variants.sku')
+        .session(session)
+        .lean();
+      const usedSkus = new Set<string>();
+      for (const p of existingSellerProds) {
+        if (p.masterSku) usedSkus.add(p.masterSku.toLowerCase());
+        for (const v of p.variants ?? []) {
+          if (v.sku) usedSkus.add(v.sku.toLowerCase());
+        }
+      }
+
+      const copyName = `${source.name} (Copy)`.slice(0, 160);
+      const uniqueSlug = await resolveUniqueProductSlug(`${source.slug}-copy`, session);
+      const nextMasterSku = makeUniqueSkuInSet(
+        generateMasterSku({
+          categoryId: source.categoryId ?? undefined,
+          brandOrShg: source.brand || 'QKY',
+          productName: copyName,
+          sellerId: `${sellerId}-${Date.now()}`,
+        }),
+        usedSkus,
+      );
+      const nextBarcode = generateIndianBarcode(nextMasterSku);
+
+      const clonedVariants = (source.variants ?? []).map((v, idx) => {
+        const nextSku = makeUniqueSkuInSet(generateVariantSku(nextMasterSku, v.attributes as any, idx), usedSkus);
+        return {
+          sku: nextSku,
+          attributes: v.attributes ?? {},
+          ...(v.pricePaise ? { pricePaise: v.pricePaise } : {}),
+          ...(v.mrpPaise ? { mrpPaise: v.mrpPaise } : {}),
+          imageUrls: [...(v.imageUrls ?? [])],
+          stock: v.stock ?? 0,
+          reservedStock: 0,
+          isAvailable: v.isAvailable !== false,
+        };
+      });
+
+      const {
+        _id: _ignoredId,
+        createdAt: _ignoredCreated,
+        updatedAt: _ignoredUpdated,
+        __v: _ignoredV,
+        productGroupId: _ignoredGroup,
+        returnPolicyHistory: _ignoredHist,
+        ...rest
+      } = source as Record<string, unknown>;
+
+      const [created] = await Product.create([{
+        ...rest,
+        name: copyName,
+        slug: uniqueSlug,
+        productGroupId: null,
+        masterSku: nextMasterSku,
+        barcode: nextBarcode,
+        variants: clonedVariants,
+        status: 'draft',
+        isActive: false,
+        isArchived: false,
+        approvalStatus: 'pending',
+        returnAllowed: null,
+      } as any], { session });
+
+      if (!created) throw new AppError(500, 'INTERNAL_ERROR', 'Could not duplicate product.');
+      await AuditLog.create([{
+        actorId: sellerId,
+        action: 'product.duplicated',
+        resourceType: 'product',
+        resourceId: String(created._id),
+        metadata: { sourceProductId: String(source._id), masterSku: nextMasterSku },
+      }], { session });
+      return created;
+    });
+  } finally {
+    await session.endSession();
+  }
+  sendData(res, duplicated, 201);
+};
+
+export const archiveSellerProduct: RequestHandler = async (req, res) => {
+  const { id } = idParamsSchema.parse(req.params);
+  const sellerId = authenticatedUserId(req);
+  const session = await mongoose.startSession();
+  let archivedId = '';
+  try {
+    await session.withTransaction(async () => {
+      const archived = await Product.findOneAndUpdate(
+        { _id: id, sellerId, isArchived: false },
+        { $set: { isArchived: true, isActive: false, status: 'archived' } },
+        { new: true, session },
+      );
+      if (!archived) throw new AppError(404, 'NOT_FOUND', 'Product not found in your seller catalogue.');
+      archivedId = String(archived._id);
+      await AuditLog.create([{
+        actorId: sellerId,
+        action: 'product.seller_archived',
+        resourceType: 'product',
+        resourceId: archivedId,
+        metadata: { productName: archived.name },
+      }], { session });
+    });
+  } finally {
+    await session.endSession();
+  }
+  sendData(res, { id: archivedId, isArchived: true });
+};
+
+export const deleteSellerProduct: RequestHandler = async (req, res) => {
+  const { id } = idParamsSchema.parse(req.params);
+  const sellerId = authenticatedUserId(req);
+  const session = await mongoose.startSession();
+  let deletedName = '';
+  try {
+    await session.withTransaction(async () => {
+      const existing = await Product.findOne({ _id: id, sellerId }).session(session);
+      if (!existing) throw new AppError(404, 'NOT_FOUND', 'Product not found in your seller catalogue.');
+
+      const hasActiveOrder = await Order.exists({
+        'items.productId': existing._id,
+        fulfilmentStatus: { $nin: ['delivered', 'completed', 'cancelled', 'delivery_failed', 'refund_completed'] },
+      }).session(session);
+      if (hasActiveOrder) {
+        throw new AppError(
+          409,
+          'PRODUCT_HAS_ACTIVE_ORDERS',
+          'This product cannot be deleted because it has active/undelivered orders. Complete those orders first or Archive it instead.',
+        );
+      }
+
+      deletedName = existing.name;
+      await Promise.all([
+        Product.deleteOne({ _id: existing._id, sellerId }).session(session),
+        CityAdminProductFlag.deleteMany({ productId: existing._id }).session(session),
+        ShopNotifyRequest.deleteMany({ productId: existing._id }).session(session),
+      ]);
+      await AuditLog.create([{
+        actorId: sellerId,
+        action: 'product.seller_deleted',
+        resourceType: 'product',
+        resourceId: String(existing._id),
+        metadata: { productName: existing.name, masterSku: existing.masterSku ?? null },
+      }], { session });
+    });
+  } finally {
+    await session.endSession();
+  }
+  sendData(res, { id, deleted: true, name: deletedName });
+};
+
+export const bulkSellerProductAction: RequestHandler = async (req, res) => {
+  const sellerId = authenticatedUserId(req);
+  const { productIds, action } = bulkProductActionSchema.parse(req.body);
+  const sellerObjectId = new mongoose.Types.ObjectId(sellerId);
+  const objectIds = productIds.map((id) => new mongoose.Types.ObjectId(id));
+
+  const products = await Product.find(
+    action === 'delete'
+      ? { _id: { $in: objectIds }, sellerId: sellerObjectId }
+      : { _id: { $in: objectIds }, sellerId: sellerObjectId, isArchived: false },
+  );
+  let affectedCount = 0;
+  const skipped: Array<{ productId: string; name: string; reason: string }> = [];
+
+  for (const prod of products) {
+    if (action === 'delete') {
+      const hasActiveOrder = await Order.exists({
+        'items.productId': prod._id,
+        fulfilmentStatus: { $nin: ['delivered', 'completed', 'cancelled', 'delivery_failed', 'refund_completed'] },
+      });
+      if (hasActiveOrder) {
+        skipped.push({ productId: String(prod._id), name: prod.name, reason: 'Has active/undelivered orders.' });
+        continue;
+      }
+      await Promise.all([
+        Product.deleteOne({ _id: prod._id, sellerId: sellerObjectId }),
+        CityAdminProductFlag.deleteMany({ productId: prod._id }),
+        ShopNotifyRequest.deleteMany({ productId: prod._id }),
+      ]);
+      affectedCount += 1;
+    } else if (action === 'archive') {
+      prod.isArchived = true;
+      prod.isActive = false;
+      prod.status = 'archived';
+      await prod.save();
+      affectedCount += 1;
+    } else if (action === 'deactivate') {
+      prod.isActive = false;
+      if (prod.status !== 'draft') prod.status = 'inactive';
+      await prod.save();
+      affectedCount += 1;
+    } else if (action === 'activate') {
+      if (prod.status === 'draft') {
+        skipped.push({ productId: String(prod._id), name: prod.name, reason: 'Draft products must be published/submitted for review first.' });
+        continue;
+      }
+      if (prod.approvalStatus !== 'approved') {
+        skipped.push({ productId: String(prod._id), name: prod.name, reason: 'Product is awaiting City Admin approval.' });
+        continue;
+      }
+      prod.status = 'active';
+      prod.isActive = true;
+      await prod.save();
+      affectedCount += 1;
+    } else if (action === 'publish_drafts') {
+      if (prod.status !== 'draft') {
+        skipped.push({ productId: String(prod._id), name: prod.name, reason: 'Not a draft.' });
+        continue;
+      }
+      const uniqueImgs = new Set([
+        ...(prod.imageUrls ?? []),
+        ...(prod.variants ?? []).flatMap((v) => v.imageUrls ?? []),
+      ]);
+      if (uniqueImgs.size < 3 || !prod.description?.trim()) {
+        skipped.push({ productId: String(prod._id), name: prod.name, reason: 'Requires at least 3 product photos and a description.' });
+        continue;
+      }
+      prod.status = 'active';
+      prod.approvalStatus = 'pending';
+      prod.isActive = false;
+      await prod.save();
+      affectedCount += 1;
+    }
+  }
+
+  await AuditLog.create({
+    actorId: sellerId,
+    action: `product.bulk_${action}`,
+    resourceType: 'product',
+    resourceId: sellerId,
+    metadata: { requestedCount: productIds.length, affectedCount, skippedCount: skipped.length },
+  });
+
+  sendData(res, { action, affectedCount, skipped });
+};
+
+export const exportSellerCatalogue: RequestHandler = async (req, res) => {
+  const sellerId = authenticatedUserId(req);
+  const format = req.query.format === 'csv' ? 'csv' : 'xlsx';
+  const products = await Product.find({ sellerId, isArchived: false }).sort({ createdAt: -1 }).lean();
+  const buffer = await generateCatalogueExportBuffer(products as any, format);
+  res.setHeader(
+    'Content-Type',
+    format === 'xlsx'
+      ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      : 'text/csv; charset=utf-8',
+  );
+  res.setHeader('Content-Disposition', `attachment; filename="quicky-catalogue-export.${format}"`);
+  res.send(buffer);
 };
 

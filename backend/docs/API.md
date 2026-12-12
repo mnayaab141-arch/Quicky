@@ -581,21 +581,23 @@ City Admin list and review operations always filter by the authenticated account
 | Method and path | Minimum role | Success | Other expected outcomes |
 |---|---|---:|---|
 | `GET /api/v1/seller/dashboard` | Seller | `200` | `401`, `403` |
+| `GET /api/v1/seller/settlements` | Seller | `200` | `401`, `403` |
 | `PATCH /api/v1/seller/profile` | Seller | `200` | `400 VALIDATION_ERROR`, `401`, `403`, `404 SELLER_PROFILE_NOT_FOUND` |
 | `GET /api/v1/seller/products` | Seller | `200` | `400 VALIDATION_ERROR`, `401`, `403` |
 | `POST /api/v1/seller/products/images` | Seller | `201` | `400 IMAGE_REQUIRED`, `400 INVALID_IMAGE`, `400 UNSUPPORTED_IMAGE_TYPE`, `401`, `403`, `413` |
-| `POST /api/v1/seller/products` | Seller | `201` | `400 VALIDATION_ERROR`, `401`, `403`, `409 FSSAI_VERIFICATION_REQUIRED` |
+| `POST /api/v1/seller/products` | Seller | `201` | `400 VALIDATION_ERROR`, `400 COMMISSION_RATE_NOT_CONFIGURED`, `400 HSN_CODE_REQUIRED`, `400 INVALID_HSN_CODE`, `401`, `403`, `409 FSSAI_VERIFICATION_REQUIRED` |
 | `POST /api/v1/seller/products/:productId/inventory-adjustments` | Seller | `200` | `400 VALIDATION_ERROR`, `401`, `403`, `409 INVENTORY_UPDATE_FAILED` |
 | `GET /api/v1/seller/products/:productId/inventory-adjustments` | Seller; own product only | `200` | `400 VALIDATION_ERROR`, `401`, `403`, `404 NOT_FOUND` |
 | `GET /api/v1/seller/orders` | Seller | `200` | `400 VALIDATION_ERROR`, `401`, `403` |
+| `POST /api/v1/seller/orders/:orderId/return-receipt` | Seller; own order only | `200` | `400 VALIDATION_ERROR`, `401`, `403`, `404 NOT_FOUND`, `409 INVALID_RETURN_STATE` |
 
-The dashboard returns the approved seller profile, seller-owned product/order metrics, confirmed paid product-sales trend, top-selling products, and low-stock products. Sales are gross product-item sales and are not a settlement or payout amount. Reviews, settlement balances, commission calculations, and payment history are not currently tracked and are not represented as available seller funds.
+The dashboard returns the approved seller profile, seller-owned product/order metrics, confirmed paid product-sales trend, top-selling products, and low-stock products. Sales are gross product-item sales and are not a settlement or payout amount. Seller settlement data is available from the passbook endpoint; exact T+3 payout trigger remains pending confirmation in the seller policy.
 
 Seller profile updates accept `shgName`, `representative`, `registeredAddress`, and `storeDescription`. Phone, email, assigned city, serviceable localities, category selection, and FSSAI review state are read-only to sellers; location changes must be requested through the platform.
 
 Seller product listing accepts `page`, `limit`, optional `q` (literal product-name search), optional `approvalStatus`, and optional `stockStatus` (`all`, `low_stock`, `out_of_stock`, `in_stock`). It returns only the caller's non-archived products. The product image upload accepts one JPEG, PNG, or WebP image up to 5 MiB using multipart field `image`. Seller inventory adjustment accepts `quantityChange` (non-zero integer from -100,000 to 100,000), `reason` (3–300 characters), and optional `variantId`; a negative adjustment cannot reduce stock below zero. The product, inventory adjustment record, and audit log are updated transactionally, and products owned by another seller are not accessible through this endpoint. Inventory history is seller- and product-scoped.
 
-Seller product creation accepts `name`, `slug`, `description`, `categoryId`, `subcategoryId`, `productType`, `pricePaise`, optional `imageUrls`, `stock`, and `lowStockThreshold`. The server derives hierarchy display names and the food flag from the shared category master. New listings are always unpublished and pending City Admin approval. Food listings require an approved seller application with verified FSSAI details. Seller submissions whose product type is not in the mapped product master remain marked `needs_review` until the City Admin classifies them. Seller order results accept `page`, `limit`, and `status` (`all`, `new`, `processing`, `ready`, `completed`, or `cancelled`). Seller-side fulfilment transitions, settlement/payout calculations, and customer reviews are not implemented.
+Seller product creation accepts `name`, `slug`, `description`, `categoryId`, `subcategoryId`, `productType`, `pricePaise`, optional `imageUrls`, `stock`, `lowStockThreshold`, and optional `hsnCode`. GST-registered sellers must provide an HSN code; a matching master-catalog product supplies it automatically, otherwise the submitted HSN must contain 4, 6, or 8 digits. Non-GST sellers' HSN values are discarded. The server derives hierarchy display names and the food flag from the shared category master. A commission rate must be explicitly configured for the selected subcategory; the server does not fall back to a parent category rate, and returns `400 COMMISSION_RATE_NOT_CONFIGURED` when no rate is configured. New listings are always unpublished and pending City Admin approval. Food listings are rejected with `409 FSSAI_VERIFICATION_REQUIRED` unless the Seller has a 14-digit FSSAI number verified on the approved seller application; the server does not fabricate verification details. Seller submissions whose product type is not in the mapped product master remain marked `needs_review` until the City Admin classifies them. Seller order results accept `page`, `limit`, and `status` (`all`, `new`, `processing`, `ready`, `completed`, or `cancelled`). Order item records snapshot commission category, percentage, amount in paise, effective version, and effective date at order placement. Existing orders without a commission snapshot retain the legacy 10% settlement fallback; the system does not backfill or reinterpret those historic orders. `POST /api/v1/seller/orders/:orderId/return-receipt` accepts `{ "action": "received" }` only after the Seller physically receives the parcel, or `{ "action": "refused", "note": "..." }` with a reason of 5–500 characters. Receipt confirmations and refusals are audited; refusal alerts City Admin and keeps the refund on hold.
 
 ### City Admin dashboard and order directory
 
@@ -606,7 +608,7 @@ Seller product creation accepts `name`, `slug`, `description`, `categoryId`, `su
 | `POST /api/v1/city-admin/service-zone-change-requests` | Active City Admin with an assigned city | `201` | `400 VALIDATION_ERROR`, `401`, `403 FORBIDDEN` or `CITY_SCOPE_REQUIRED` |
 | `GET /api/v1/city-admin/sellers` | Active City Admin with an assigned city | `200` | `400 VALIDATION_ERROR`, `401`, `403 FORBIDDEN` or `CITY_SCOPE_REQUIRED` |
 | `GET /api/v1/city-admin/products` | Active City Admin with an assigned city | `200` | `400 VALIDATION_ERROR`, `401`, `403 FORBIDDEN` or `CITY_SCOPE_REQUIRED` |
-| `PATCH /api/v1/city-admin/products/:productId/review` | Active City Admin; product seller belongs to assigned city | `200` | `400 VALIDATION_ERROR`, `401`, `403`, `404 NOT_FOUND`, `409 PRODUCT_CLASSIFICATION_REQUIRED` or `FSSAI_VERIFICATION_REQUIRED` |
+| `PATCH /api/v1/city-admin/products/:productId/review` | Active City Admin; product seller belongs to assigned city | `200` | `400 VALIDATION_ERROR` (approval requires explicit `returnAllowed: true` or `false`), `401`, `403`, `404 NOT_FOUND`, `409 PRODUCT_CLASSIFICATION_REQUIRED` or `FSSAI_VERIFICATION_REQUIRED` |
 | `POST /api/v1/city-admin/products/:productId/flags` | Active City Admin; product seller belongs to assigned city | `201` | `400 VALIDATION_ERROR`, `401`, `403`, `404 NOT_FOUND` |
 | `GET /api/v1/city-admin/delivery-partners` | Active City Admin; own city only | `200` | `401`, `403 FORBIDDEN` or `CITY_SCOPE_REQUIRED` |
 | `GET /api/v1/city-admin/delivery-partner-applications` | Active City Admin; own city only | `200` | `400 VALIDATION_ERROR`, `401`, `403 FORBIDDEN` or `CITY_SCOPE_REQUIRED` |
@@ -826,11 +828,16 @@ The admin list contains failed-event metadata only; it never returns FCM tokens 
 |---|---|---:|---|
 | `GET /api/v1/admin/settings` | Admin | `200` | `401`, `403` |
 | `PUT /api/v1/admin/settings` | Admin | `200` | `400 VALIDATION_ERROR`, `401`, `403` |
+| `GET /api/v1/commission-rates` | Public | `200` | `500` |
+| `GET /api/v1/admin/settings/commission-rates` | Super Admin | `200` | `401`, `403` |
+| `PUT /api/v1/admin/settings/commission-rates` | Super Admin | `200` | `400 VALIDATION_ERROR`, `401`, `403`, `500` |
 | `POST /api/v1/admin/inventory/:productId/adjustments` | Admin | `200` | `400 VALIDATION_ERROR`, `401`, `403`, `409 INVENTORY_UPDATE_FAILED` |
 
 Before the first settings update, `GET /admin/settings` succeeds with `data: null`.
 
 `PUT /admin/settings` replaces the settings contract and requires these fields. Admins can enable delivery once they configure at least one serviceable locality, its six-digit postal code(s), and a delivery fee. The API does not verify that configuration against an official municipal boundary.
+
+`GET /api/v1/commission-rates` returns the currently effective category rates for sellers and other clients. Super Admins can read the same active rates plus scheduled versions with `GET /api/v1/admin/settings/commission-rates`. `PUT /api/v1/admin/settings/commission-rates` accepts exactly `{ "rates": { "<each configured category key>": 0 }, "effectiveFrom": "<ISO-8601 datetime with timezone>" }`; all 12 categories are required and rates must be between 0 and 50 percent. Each update creates an immutable version and is audited. Orders placed before an effective date keep their commission snapshot; orders placed at or after it use the new rate. Ordinary Admins cannot read or change the commission policy through these endpoints.
 
 ```json
 {
