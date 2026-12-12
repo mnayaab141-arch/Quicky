@@ -1946,15 +1946,15 @@ export const listCityAdminNotifications: RequestHandler = async (req, res) => {
     status: { $ne: 'draft' },
     approvalStatus: { $in: ['pending', 'correction_required'] },
   };
-  const pendingPartnerAppsFilter = {
+  const pendingPartnerAppsFilter: Record<string, unknown> = {
     ...partnerAppCityFilter,
     status: { $in: ['pending', 'needs_info', 'action_required'] },
   };
-  const pendingSellerAppsFilter = {
+  const pendingSellerAppsFilter: Record<string, unknown> = {
     ...sellerAppCityFilter,
     status: { $in: ['pending', 'needs_info'] },
   };
-  const openTicketsFilter = {
+  const openTicketsFilter: Record<string, unknown> = {
     city: cityContainsRegex,
     status: { $in: ['open', 'under_review'] },
   };
@@ -2145,14 +2145,14 @@ export const listCityAdminNotifications: RequestHandler = async (req, res) => {
         },
       },
     ]),
-    DeliveryPartnerApplication.find(pendingPartnerAppsFilter).select('_id name phoneE164 status createdAt').sort({ createdAt: -1 }).limit(25).lean(),
-    DeliveryPartnerApplication.countDocuments(pendingPartnerAppsFilter),
-    SellerApplication.find(pendingSellerAppsFilter).select('_id shgName representative status createdAt').sort({ createdAt: -1 }).limit(25).lean(),
-    SellerApplication.countDocuments(pendingSellerAppsFilter),
-    Product.find(pendingProductsFilter).select('_id name approvalStatus sellerId createdAt').sort({ createdAt: -1 }).limit(30).lean(),
-    Product.countDocuments(pendingProductsFilter),
-    SupportTicket.find(openTicketsFilter).select('_id ticketReference subject priority createdAt').sort({ createdAt: -1 }).limit(20).lean(),
-    SupportTicket.countDocuments(openTicketsFilter),
+    DeliveryPartnerApplication.find(pendingPartnerAppsFilter as any).select('_id name phoneE164 status createdAt').sort({ createdAt: -1 }).limit(25).lean<any[]>(),
+    DeliveryPartnerApplication.countDocuments(pendingPartnerAppsFilter as any),
+    SellerApplication.find(pendingSellerAppsFilter as any).select('_id shgName representative status createdAt').sort({ createdAt: -1 }).limit(25).lean<any[]>(),
+    SellerApplication.countDocuments(pendingSellerAppsFilter as any),
+    Product.find(pendingProductsFilter as any).select('_id name approvalStatus sellerId createdAt').sort({ createdAt: -1 }).limit(30).lean<any[]>(),
+    Product.countDocuments(pendingProductsFilter as any),
+    SupportTicket.find(openTicketsFilter as any).select('_id ticketReference subject priority createdAt').sort({ createdAt: -1 }).limit(20).lean<any[]>(),
+    SupportTicket.countDocuments(openTicketsFilter as any),
     User.find({
       role: 'delivery_partner',
       status: 'active',

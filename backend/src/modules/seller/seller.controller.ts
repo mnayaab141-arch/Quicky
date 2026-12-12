@@ -2628,6 +2628,9 @@ export const getSellerSettlements: RequestHandler = async (req, res) => {
   );
 
   // T+3 settlement maturation window
+  const RETURNED_STATUSES = new Set(['return_delivered_to_seller', 'ready_for_refund', 'refund_completed']);
+  const settledOrders = deliveredOrders.filter((o) => !RETURNED_STATUSES.has(o.fulfilmentStatus));
+  const returnedOrders = deliveredOrders.filter((o) => RETURNED_STATUSES.has(o.fulfilmentStatus));
   const T_PLUS_3_MS = 3 * 24 * 60 * 60 * 1000;
   const nowMs = Date.now();
   let pendingSettlementPaise = 0;
@@ -2646,6 +2649,7 @@ export const getSellerSettlements: RequestHandler = async (req, res) => {
     const isReturned = RETURNED_STATUSES.has(o.fulfilmentStatus);
     const grossPaise = computeOrderSellerGross(o);
     const orderCommPaise = calculateSellerCommissionPaise(sellerItemsForOrder(o), grossPaise);
+    const orderCommGstPaise = Math.round(orderCommPaise * 0.18);
     const orderTaxablePaise = taxSummary.hasGst ? Math.round(grossPaise / 1.05) : grossPaise;
     const orderTcsPaise = !isReturned && taxSummary.hasGst ? Math.round(orderTaxablePaise * 0.005) : 0;
     const orderTdsPaise = !isReturned && taxSummary.exceeds5LakhThreshold ? Math.round(grossPaise * 0.001) : 0;

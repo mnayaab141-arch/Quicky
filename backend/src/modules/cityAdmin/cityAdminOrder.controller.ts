@@ -1208,13 +1208,16 @@ export const resolveCityAdminDeliveryFailure: RequestHandler = async (req, res) 
           status: 'requested',
           reasonCode: 'other',
           reasonText: adminNotes || 'Delivery failed: Return To Origin (RTO) triggered by City Admin.',
+          variantAttributes: {},
+          returnAllowedSnapshot: null,
           boxConditionImages: [],
           productFaultImages: [],
           sellerReceiptConfirmed: false,
           sellerRefused: false,
           requestedBy: new mongoose.Types.ObjectId(actorId),
           requestedAt: resolvedAt,
-        };
+          auditHistory: [],
+        } as any;
         order.statusHistory.push({
           status: 'return_requested',
           changedAt: resolvedAt,

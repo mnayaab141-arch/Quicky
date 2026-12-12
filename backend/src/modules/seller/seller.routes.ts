@@ -54,7 +54,6 @@ import {
 import {
   confirmSellerReturnReceived,
   createSellerSupportTicket,
-  deleteSellerProduct,
   getSellerHandoverPin,
   getSellerInventory,
   getSellerOrderDetail,

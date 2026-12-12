@@ -620,15 +620,17 @@ export async function processSellerPreparationTimers(): Promise<number> {
     const createdMs = new Date(order.createdAt).getTime();
 
     for (const sub of order.subOrders) {
-      const confirmDeadlineMs = sub.confirmDeadlineAt
-        ? new Date(sub.confirmDeadlineAt).getTime()
+      const subAny = sub as any;
+      const confirmDeadlineRaw = sub.confirmationDeadlineAt ?? subAny.confirmDeadlineAt;
+      const confirmDeadlineMs = confirmDeadlineRaw
+        ? new Date(confirmDeadlineRaw).getTime()
         : createdMs + SELLER_CONFIRM_WINDOW_MS;
-      const readyDeadlineMs = sub.readyDeadlineAt
-        ? new Date(sub.readyDeadlineAt).getTime()
+      const readyDeadlineMs = subAny.readyDeadlineAt
+        ? new Date(subAny.readyDeadlineAt).getTime()
         : createdMs + SELLER_TOTAL_PREP_WINDOW_MS;
 
       if (sub.prepStatus === 'placed' && now >= confirmDeadlineMs) {
-        sub.prepStatus = 'unconfirmed_timeout';
+        sub.prepStatus = 'cancelled';
         dirty = true;
       } else if ((sub.prepStatus === 'confirmed' || sub.prepStatus === 'preparing') && now >= readyDeadlineMs) {
         sub.prepStatus = 'ready_for_pickup';

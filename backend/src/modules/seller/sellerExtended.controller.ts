@@ -237,7 +237,7 @@ async function assertUniqueSellerMobile(phoneE164: string, currentUserId?: strin
     phoneE164,
     status: { $in: ['submitted', 'under_review', 'approved', 'pending'] },
     ...(currentUserId ? { sellerId: { $ne: currentUserId } } : {}),
-  }).lean();
+  } as any).lean();
   if (existingApp) {
     throw new AppError(409, 'DUPLICATE_SELLER_APPLICATION', 'A Seller registration for this mobile number already exists.');
   }
@@ -274,7 +274,7 @@ export const saveSellerRegistrationDraft: RequestHandler = async (req, res, next
     }
     await assertUniqueSellerMobile(phoneE164, req.user?.id);
 
-    const existing = await SellerApplication.findOne(
+    const existing: any = await SellerApplication.findOne(
       req.user?.id ? { $or: [{ sellerId: req.user.id }, { phoneE164 }] } : { phoneE164 },
     );
     if (existing && existing.status === 'approved') {
@@ -359,7 +359,7 @@ export const submitSellerRegistration: RequestHandler = async (req, res, next) =
 
     await assertUniqueSellerMobile(phoneE164, req.user?.id);
 
-    const existing = await SellerApplication.findOne(
+    const existing: any = await SellerApplication.findOne(
       req.user?.id ? { $or: [{ sellerId: req.user.id }, { phoneE164 }] } : { phoneE164 },
     );
     if (existing && existing.status === 'approved') {
@@ -482,7 +482,7 @@ export const cityAdminReviewSellerApplicationV2: RequestHandler = async (req, re
       throw new AppError(400, 'REASON_REQUIRED', 'A clear reason (at least 5 characters) is required when requesting corrections or rejecting.');
     }
 
-    const app = await SellerApplication.findById(req.params.applicationId).select('+bankDetails.accountNumberEncrypted');
+    const app: any = await SellerApplication.findById(req.params.applicationId).select('+bankDetails.accountNumberEncrypted');
     if (!app) throw new AppError(404, 'APPLICATION_NOT_FOUND', 'Seller application not found.');
 
     app.status = status;
@@ -909,7 +909,7 @@ export const requestSellerAccountDeletion: RequestHandler = async (req, res, nex
     const parsed = z.object({ reason: z.string().trim().min(5, 'Please provide a reason for your request.').max(1000) }).safeParse(req.body);
     if (!parsed.success) throw new AppError(400, 'INVALID_REASON', parsed.error.issues[0]?.message || 'Reason required.');
 
-    const seller = await Seller.findOneAndUpdate(
+    const seller: any = await Seller.findOneAndUpdate(
       { userId: req.user!.id },
       {
         $set: {
@@ -981,7 +981,7 @@ export const requestSellerComplianceChange: RequestHandler = async (req, res, ne
         : {}),
     };
 
-    const seller = await Seller.findOneAndUpdate(
+    const seller: any = await Seller.findOneAndUpdate(
       { userId: req.user!.id },
       { $set: { pendingComplianceChange: pendingPayload } },
       { new: true },
@@ -1011,7 +1011,7 @@ export const cityAdminReviewComplianceChange: RequestHandler = async (req, res, 
       .safeParse(req.body);
     if (!parsed.success) throw new AppError(400, 'INVALID_DECISION', 'Invalid decision.');
 
-    const seller = await Seller.findOne({ userId: String(req.params.sellerId) }).select('+pendingComplianceChange.bankDetails.accountNumberEncrypted');
+    const seller: any = await Seller.findOne({ userId: String(req.params.sellerId) }).select('+pendingComplianceChange.bankDetails.accountNumberEncrypted');
     if (!seller || seller.pendingComplianceChange?.status !== 'pending') {
       throw new AppError(404, 'NO_PENDING_CHANGE', 'No pending bank/GST change request found.');
     }
@@ -1124,7 +1124,7 @@ export const sellerAuthorizeTempAccess: RequestHandler = async (req, res, next) 
       .safeParse(req.body);
     if (!parsed.success) throw new AppError(400, 'INVALID_OTP', parsed.error.issues[0]?.message || 'Invalid OTP.');
 
-    const seller = await Seller.findOne({ userId: req.user!.id }).select('+temporaryAdminAccess.otpHash');
+    const seller: any = await Seller.findOne({ userId: req.user!.id }).select('+temporaryAdminAccess.otpHash');
     const access = seller?.temporaryAdminAccess;
     if (!seller || !access || access.status !== 'requested' || !access.otpHash) {
       throw new AppError(400, 'NO_PENDING_REQUEST', 'No pending City Admin temporary access request.');
@@ -1174,7 +1174,7 @@ export const sellerAuthorizeTempAccess: RequestHandler = async (req, res, next) 
 export const revokeTempAccess: RequestHandler = async (req, res, next) => {
   try {
     const targetUserId = req.user!.role === 'seller' ? req.user!.id : String(req.params.sellerId);
-    const seller = await Seller.findOne({ userId: targetUserId });
+    const seller: any = await Seller.findOne({ userId: targetUserId });
     if (!seller) throw new AppError(404, 'SELLER_NOT_FOUND', 'Seller not found.');
 
     if (seller.temporaryAdminAccess) {
@@ -1199,7 +1199,7 @@ export const revokeTempAccess: RequestHandler = async (req, res, next) => {
 
 export const getSellerTempAccessStatus: RequestHandler = async (req, res, next) => {
   try {
-    const seller = await Seller.findOne({ userId: req.user!.id }).lean();
+    const seller: any = await Seller.findOne({ userId: req.user!.id }).lean();
     const access = seller?.temporaryAdminAccess;
     const isExpired = access?.status === 'active' && access.expiresAt && new Date(access.expiresAt).getTime() <= Date.now();
     res.status(200).json({
@@ -1306,7 +1306,7 @@ export const updateSellerProduct: RequestHandler = async (req, res, next) => {
     }
     const d = parsed.data;
 
-    const product = await Product.findOne({ _id: req.params.productId, sellerId: req.user!.id });
+    const product: any = await Product.findOne({ _id: req.params.productId, sellerId: req.user!.id });
     if (!product) throw new AppError(404, 'PRODUCT_NOT_FOUND', 'Product not found for your shop.');
 
     const nextPrice = d.pricePaise ?? product.pricePaise;
@@ -1397,7 +1397,7 @@ export const updateSellerProduct: RequestHandler = async (req, res, next) => {
 export const submitSellerProductForApproval: RequestHandler = async (req, res, next) => {
   try {
     await ensureActiveSeller(req.user!.id);
-    const product = await Product.findOne({ _id: req.params.productId, sellerId: req.user!.id });
+    const product: any = await Product.findOne({ _id: req.params.productId, sellerId: req.user!.id });
     if (!product) throw new AppError(404, 'PRODUCT_NOT_FOUND', 'Product not found for your shop.');
 
     const photoCount = Math.max(product.actualPhotoCount || 0, product.imageUrls.length);
@@ -1463,7 +1463,7 @@ export const cityAdminReviewProduct: RequestHandler = async (req, res, next) => 
       throw new AppError(400, 'REASON_REQUIRED', 'A reason is required when requesting corrections or rejecting a product.');
     }
 
-    const product = await Product.findById(req.params.productId);
+    const product: any = await Product.findById(req.params.productId);
     if (!product) throw new AppError(404, 'PRODUCT_NOT_FOUND', 'Product not found.');
 
     product.approvalStatus = status;
@@ -1647,7 +1647,7 @@ export const updateSellerSubOrderWorkflow: RequestHandler = async (req, res, nex
       }
       sub.prepStatus = 'confirmed';
       sub.confirmedAt = now;
-      if (!sub.readyDeadlineAt) sub.readyDeadlineAt = new Date(now.getTime() + 20 * 60 * 1000);
+      if (!(sub as any).readyDeadlineAt) (sub as any).readyDeadlineAt = new Date(now.getTime() + 20 * 60 * 1000);
       if (order.fulfilmentStatus === 'placed' || order.fulfilmentStatus === 'order_confirmed') {
         order.fulfilmentStatus = 'accepted';
       }
@@ -1817,7 +1817,7 @@ export const reportSellerHandoverFailure: RequestHandler = async (req, res, next
     if (!order) throw new AppError(404, 'ORDER_NOT_FOUND', 'Order not found.');
 
     const targetSellerId = req.user!.role === 'seller' ? req.user!.id : String(req.body.sellerId || '');
-    const sub = order.subOrders.find((s) => String(s.sellerId) === targetSellerId);
+    const sub: any = order.subOrders.find((s) => String(s.sellerId) === targetSellerId);
     if (!sub) throw new AppError(404, 'SUBORDER_NOT_FOUND', 'Seller sub-order not found.');
     if (sub.prepStatus === 'handover_failed') {
       throw new AppError(409, 'ALREADY_RECORDED', 'Handover failure was already recorded for this sub-order.');
@@ -1845,11 +1845,13 @@ export const reportSellerHandoverFailure: RequestHandler = async (req, res, next
       issuedBy: new mongoose.Types.ObjectId(req.user!.id),
     } as any);
 
-    const seller = await Seller.findOne({ userId: sub.sellerId });
+    const seller: any = await Seller.findOne({ userId: sub.sellerId });
     if (seller) {
       const currentAvg = seller.rating?.average ?? 5;
       seller.rating = {
         average: Math.max(1, Number((currentAvg - 0.2).toFixed(2))),
+        totalRatings: seller.rating?.totalRatings ?? 0,
+        pickupFailureCount: (seller.rating?.pickupFailureCount ?? 0) + 1,
         count: seller.rating?.count ?? 0,
         penaltyDeductions: (seller.rating?.penaltyDeductions ?? 0) + 1,
       };
