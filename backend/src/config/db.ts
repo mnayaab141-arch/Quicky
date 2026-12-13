@@ -50,13 +50,14 @@ export async function connectDatabase(): Promise<void> {
     const mongoUri = sanitizeMongoUri(process.env.MONGODB_URI || env.MONGODB_URI);
 
     const connectWithUri = async (uri: string): Promise<void> => {
+      const isServerless = Boolean(process.env.VERCEL);
       await mongoose.connect(uri, {
         dbName: 'Esakhi',
-        serverSelectionTimeoutMS: 15_000,
+        serverSelectionTimeoutMS: isServerless ? 10_000 : 15_000,
         socketTimeoutMS: 45_000,
         heartbeatFrequencyMS: 10_000,
-        maxPoolSize: 25,
-        minPoolSize: 2,
+        maxPoolSize: isServerless ? 10 : 25,
+        minPoolSize: isServerless ? 0 : 2,
         family: 4,
       });
       void Promise.all([NotificationEvent.init(), PushToken.init()]).catch((err) => {

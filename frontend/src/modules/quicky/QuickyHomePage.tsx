@@ -111,6 +111,7 @@ export function QuickyHomePage({ onAddToCart }: QuickyHomePageProps) {
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [reloadTick, setReloadTick] = useState(0);
 
   const isEntireCity = searchScope === 'entire_damoh';
   const browseMode = isEntireCity ? 'entire_city' : 'my_area';
@@ -133,7 +134,7 @@ export function QuickyHomePage({ onAddToCart }: QuickyHomePageProps) {
       .catch((err) => { if (active) setError(err instanceof Error ? err.message : 'Could not load products.'); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [browseMode, selectedLocality]);
+  }, [browseMode, selectedLocality, reloadTick]);
 
   return (
     <div>
@@ -199,6 +200,8 @@ export function QuickyHomePage({ onAddToCart }: QuickyHomePageProps) {
               kind="error"
               title="Could not load local products"
               description={error}
+              actionLabel="Retry"
+              onAction={() => setReloadTick((n) => n + 1)}
             />
           ) : products.length === 0 ? (
             <QuickyStatePanel

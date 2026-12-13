@@ -97,6 +97,7 @@ const gzipAsync = promisify(gzip);
 app.use((req, res, next) => {
   const acceptEncoding = req.headers['accept-encoding'];
   if (
+    Boolean(process.env.VERCEL) ||
     env.NODE_ENV === 'test' ||
     process.env.NODE_ENV === 'test' ||
     typeof acceptEncoding !== 'string' ||
