@@ -192,7 +192,7 @@ export async function issueOtpChallenge(params: {
     throw new AppError(
       503,
       'SMS_PROVIDER_NOT_CONFIGURED',
-      'SMS OTP provider (MSG91) is not configured for this deployment.',
+      `SMS OTP provider (MSG91) is not configured for this deployment. (fixed-code mode: ${env.OTP_FIXED_CODE_MODE ? 'on' : 'off'}, env: ${env.VERCEL_ENV ?? 'unknown'})`,
     );
   }
   if (channel === 'email' && env.NODE_ENV === 'production' && !isEmailProviderConfigured()) {
