@@ -17,6 +17,9 @@ const sanitizedEnv: Record<string, string | undefined> = {
   JWT_REFRESH_SECRET: cleanEnvString(process.env.JWT_REFRESH_SECRET),
   OTP_PROVIDER: cleanEnvString(process.env.OTP_PROVIDER),
   DEV_OTP_CODE: cleanEnvString(process.env.DEV_OTP_CODE),
+  OTP_TEST_MODE: cleanEnvString(process.env.OTP_TEST_MODE),
+  OTP_TEST_PHONE_ALLOWLIST: cleanEnvString(process.env.OTP_TEST_PHONE_ALLOWLIST),
+  VERCEL_ENV: cleanEnvString(process.env.VERCEL_ENV),
   MSG91_AUTH_KEY: cleanEnvString(process.env.MSG91_AUTH_KEY),
   MSG91_OTP_TEMPLATE_ID: cleanEnvString(process.env.MSG91_OTP_TEMPLATE_ID),
   LOG_LEVEL: cleanEnvString(process.env.LOG_LEVEL),
@@ -34,6 +37,16 @@ const envSchema = z.object({
   JWT_REFRESH_TTL_DAYS: z.coerce.number().int().min(1).max(30).catch(7).default(7),
   OTP_PROVIDER: z.string().optional(),
   DEV_OTP_CODE: z.string().regex(/^\d{6}$/).catch('246810').default('246810'),
+  OTP_TEST_MODE: z.enum(['true', 'false']).catch('false').default('false').transform((value) => value === 'true'),
+  OTP_TEST_PHONE_ALLOWLIST: z.string()
+    .default('')
+    .refine(
+      (value) => value.split(',').map((phone) => phone.trim()).filter(Boolean)
+        .every((phone) => /^\+91[6-9]\d{9}$/.test(phone)),
+      'Use comma-separated Indian E.164 phone numbers, such as +919876543210.',
+    )
+    .transform((value) => value.split(',').map((phone) => phone.trim()).filter(Boolean)),
+  VERCEL_ENV: z.enum(['production', 'preview', 'development']).optional(),
   MSG91_AUTH_KEY: z.string().optional(),
   MSG91_OTP_TEMPLATE_ID: z.string().optional(),
   FIREBASE_SERVICE_ACCOUNT_JSON: z.string().optional(),
@@ -72,8 +85,8 @@ if (corsOrigins.length === 0) {
 // Never fail startup on OTP settings: fall back to the development provider unless MSG91 is fully configured.
 const otpProvider: 'development' | 'msg91' =
   config.OTP_PROVIDER === 'msg91' && config.MSG91_AUTH_KEY && config.MSG91_OTP_TEMPLATE_ID ? 'msg91' : 'development';
-if (config.NODE_ENV === 'production' && otpProvider !== 'msg91') {
-  console.warn('WARNING: using the development OTP provider (fixed DEV_OTP_CODE) in production. Configure MSG91 for real users.');
+if (config.NODE_ENV === 'production' && otpProvider !== 'msg91' && config.VERCEL_ENV !== 'preview') {
+  console.warn('WARNING: using the development OTP provider without MSG91 outside Vercel Preview.');
 }
 
 export const env = {

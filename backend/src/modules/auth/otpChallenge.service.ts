@@ -3,6 +3,7 @@ import { env } from '../../config/env.js';
 import { AppError } from '../../utils/AppError.js';
 import { logger } from '../../utils/logger.js';
 import { AuditLog } from '../audit/auditLog.model.js';
+import { isPreviewOtpTestAllowed } from './otpPreviewTestMode.js';
 import { OtpChallenge } from './otpChallenge.model.js';
 import { otpProvider } from './otpProvider.js';
 import { User } from './user.model.js';
@@ -168,12 +169,23 @@ export async function issueOtpChallenge(params: {
     throw new AppError(429, 'OTP_LOCKED', lockedMessage(lockSeconds));
   }
 
-  // Enforce honest provider configuration in production
-  if (channel === 'phone' && env.NODE_ENV === 'production' && env.OTP_PROVIDER !== 'msg91') {
+  const previewOtpTestAllowed = channel === 'phone' && isPreviewOtpTestAllowed({
+    vercelEnv: env.VERCEL_ENV,
+    enabled: env.OTP_TEST_MODE,
+    phoneAllowlist: env.OTP_TEST_PHONE_ALLOWLIST,
+    phoneE164: identifier,
+  });
+
+  if (
+    channel === 'phone'
+    && env.NODE_ENV === 'production'
+    && env.OTP_PROVIDER !== 'msg91'
+    && !previewOtpTestAllowed
+  ) {
     throw new AppError(
       503,
       'SMS_PROVIDER_NOT_CONFIGURED',
-      'SMS OTP provider (MSG91) is not configured in production.',
+      'SMS OTP provider (MSG91) is not configured for this deployment.',
     );
   }
   if (channel === 'email' && env.NODE_ENV === 'production' && !isEmailProviderConfigured()) {
@@ -206,10 +218,11 @@ export async function issueOtpChallenge(params: {
     providerRequestId = await otpProvider.request(identifier);
     deliveryMode = 'msg91';
   } else {
-    // Cryptographically random 6-digit OTP; in non-production local dev/test, honor configured DEV_OTP_CODE if set
+    const configuredCodeAllowed = env.NODE_ENV !== 'production' || previewOtpTestAllowed;
+    const configuredDevCode = process.env.DEV_OTP_CODE?.trim();
     const generatedCode =
-      env.NODE_ENV !== 'production' && process.env.DEV_OTP_CODE && /^\d{6}$/.test(process.env.DEV_OTP_CODE.trim())
-        ? process.env.DEV_OTP_CODE.trim()
+      configuredCodeAllowed && configuredDevCode && /^\d{6}$/.test(configuredDevCode)
+        ? configuredDevCode
         : randomInt(100000, 1000000).toString();
 
     codeHash = hashOtpCode(generatedCode);

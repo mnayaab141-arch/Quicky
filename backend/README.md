@@ -22,7 +22,7 @@ From the repository root, run `npm run dev` to start both the backend and fronte
 
    Set the output separately as `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET`. The example values are intentionally invalid placeholders; the server will refuse to start until they are replaced.
 4. Configure `MONGODB_URI` for a replica-set MongoDB instance. For a local single-node replica set, start MongoDB with `--replSet rs0`, then run `rs.initiate()` once in `mongosh`.
-5. Keep `OTP_PROVIDER=development` only in local development. `DEV_OTP_CODE` is the known local-only test code; it is not returned by the API or written to logs. Production refuses to start unless `OTP_PROVIDER=msg91`.
+5. Keep `OTP_PROVIDER=development` for local development. `DEV_OTP_CODE` is not returned by the API or written to logs. Public production requires MSG91. For a protected Vercel Preview only, see the allowlisted test mode below.
 6. Start the API with `npm run dev`.
 7. Provision the first admin from a trusted terminal:
 
@@ -60,6 +60,19 @@ The migration does not create or delete products and does not change stock, sell
 ## MSG91 production setup
 
 Set `OTP_PROVIDER=msg91`, `MSG91_AUTH_KEY`, and `MSG91_OTP_TEMPLATE_ID` in the deployment secret store. Complete the MSG91 setup for Indian DLT entity registration, sender/header, and approved OTP template before enabling production OTP. Test send and verify with the live MSG91 account and approved template before launch; confirm the current API request/response contract, provider pricing, account requirements, and startup credits directly with MSG91. Those live-account and commercial checks are not verified by this code generation.
+
+## Protected Vercel Preview OTP testing
+
+To test the deployed sign-in flow before MSG91 is configured, use a password-protected Vercel Preview deployment, not the public Production deployment. Enable Vercel's system environment variables so the backend receives `VERCEL_ENV=preview`, then set these variables for the **Preview** environment only:
+
+```env
+OTP_PROVIDER=development
+DEV_OTP_CODE=246810
+OTP_TEST_MODE=true
+OTP_TEST_PHONE_ALLOWLIST=+91<your-test-phone-number>
+```
+
+Replace the phone placeholder with the exact Indian E.164 test number (for example, `+919876543210`). Multiple test numbers may be comma-separated. The fixed code is accepted only for those numbers and only when Vercel identifies the deployment as Preview. Production continues to require MSG91. Disable `OTP_TEST_MODE` and redeploy when testing is complete.
 
 References provided for the integration:
 
