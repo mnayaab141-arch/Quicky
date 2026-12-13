@@ -53,7 +53,7 @@ node -e "console.log(require('node:crypto').randomBytes(64).toString('hex'))"
 
 Set `MONGODB_URI` to a replica-set connection string. For a local single-node replica set, start MongoDB with replica-set mode and run `rs.initiate()` once in `mongosh`. Keep credentials in `.env` or a deployment secret store; do not commit them.
 
-For local OTP development, configure `OTP_PROVIDER=development` and a six-digit `DEV_OTP_CODE`. The code is not returned by the API or written to application logs. Production requires `OTP_PROVIDER=msg91` and the MSG91 credentials/template settings.
+For local OTP development, use `OTP_PROVIDER=development`. The default `DEV_OTP_CODE` is `246810` (the sign-in page displays this local-development hint); setting `DEV_OTP_CODE` overrides it. The code is not returned by the API or written to application logs. The configured code is only accepted outside production or in explicitly enabled, phone-allowlisted Vercel Preview test mode. Production sign-in requires `OTP_PROVIDER=msg91` and the MSG91 credentials/template settings.
 
 ### Run and verify
 

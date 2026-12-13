@@ -18,6 +18,7 @@ const sanitizedEnv: Record<string, string | undefined> = {
   OTP_PROVIDER: cleanEnvString(process.env.OTP_PROVIDER),
   DEV_OTP_CODE: cleanEnvString(process.env.DEV_OTP_CODE),
   OTP_TEST_MODE: cleanEnvString(process.env.OTP_TEST_MODE),
+  OTP_FIXED_CODE_MODE: cleanEnvString(process.env.OTP_FIXED_CODE_MODE),
   OTP_TEST_PHONE_ALLOWLIST: cleanEnvString(process.env.OTP_TEST_PHONE_ALLOWLIST),
   VERCEL_ENV: cleanEnvString(process.env.VERCEL_ENV),
   MSG91_AUTH_KEY: cleanEnvString(process.env.MSG91_AUTH_KEY),
@@ -38,6 +39,8 @@ const envSchema = z.object({
   OTP_PROVIDER: z.string().optional(),
   DEV_OTP_CODE: z.string().regex(/^\d{6}$/).catch('246810').default('246810'),
   OTP_TEST_MODE: z.enum(['true', 'false']).catch('false').default('false').transform((value) => value === 'true'),
+  // Explicit opt-in: accept DEV_OTP_CODE for phone sign-in in production while MSG91 is not configured.
+  OTP_FIXED_CODE_MODE: z.enum(['true', 'false']).catch('false').default('false').transform((value) => value === 'true'),
   OTP_TEST_PHONE_ALLOWLIST: z.string()
     .default('')
     .refine(
@@ -87,6 +90,9 @@ const otpProvider: 'development' | 'msg91' =
   config.OTP_PROVIDER === 'msg91' && config.MSG91_AUTH_KEY && config.MSG91_OTP_TEMPLATE_ID ? 'msg91' : 'development';
 if (config.NODE_ENV === 'production' && otpProvider !== 'msg91' && config.VERCEL_ENV !== 'preview') {
   console.warn('WARNING: using the development OTP provider without MSG91 outside Vercel Preview.');
+}
+if (config.NODE_ENV === 'production' && otpProvider !== 'msg91' && config.OTP_FIXED_CODE_MODE) {
+  console.warn('WARNING: OTP_FIXED_CODE_MODE is ON. Anyone who knows DEV_OTP_CODE can sign in as any phone number. Configure MSG91 and turn this off.');
 }
 
 export const env = {

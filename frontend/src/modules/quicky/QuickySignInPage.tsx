@@ -353,6 +353,11 @@ export function QuickySignInPage({ theme }: QuickySignInPageProps) {
                   onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
                   required
                 />
+                {authMethod === 'phone' && import.meta.env.DEV && (
+                  <p style={{ margin: '0.35rem 0 0', fontSize: '0.78rem', color: 'var(--q-text-muted)' }}>
+                    Local development code: 246810 (unless <code>DEV_OTP_CODE</code> is customized).
+                  </p>
+                )}
               </div>
             )}
 

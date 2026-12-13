@@ -3,7 +3,7 @@ import { env } from '../../config/env.js';
 import { AppError } from '../../utils/AppError.js';
 import { logger } from '../../utils/logger.js';
 import { AuditLog } from '../audit/auditLog.model.js';
-import { isPreviewOtpTestAllowed } from './otpPreviewTestMode.js';
+import { isFixedOtpCodeAllowed, isPreviewOtpTestAllowed } from './otpPreviewTestMode.js';
 import { OtpChallenge } from './otpChallenge.model.js';
 import { otpProvider } from './otpProvider.js';
 import { User } from './user.model.js';
@@ -176,11 +176,18 @@ export async function issueOtpChallenge(params: {
     phoneE164: identifier,
   });
 
+  const fixedOtpCodeAllowed = isFixedOtpCodeAllowed({
+    enabled: env.OTP_FIXED_CODE_MODE,
+    provider: env.OTP_PROVIDER,
+    channel,
+  });
+
   if (
     channel === 'phone'
     && env.NODE_ENV === 'production'
     && env.OTP_PROVIDER !== 'msg91'
     && !previewOtpTestAllowed
+    && !fixedOtpCodeAllowed
   ) {
     throw new AppError(
       503,
@@ -218,8 +225,8 @@ export async function issueOtpChallenge(params: {
     providerRequestId = await otpProvider.request(identifier);
     deliveryMode = 'msg91';
   } else {
-    const configuredCodeAllowed = env.NODE_ENV !== 'production' || previewOtpTestAllowed;
-    const configuredDevCode = process.env.DEV_OTP_CODE?.trim();
+    const configuredCodeAllowed = env.NODE_ENV !== 'production' || previewOtpTestAllowed || fixedOtpCodeAllowed;
+    const configuredDevCode = env.DEV_OTP_CODE;
     const generatedCode =
       configuredCodeAllowed && configuredDevCode && /^\d{6}$/.test(configuredDevCode)
         ? configuredDevCode

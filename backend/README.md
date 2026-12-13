@@ -22,7 +22,7 @@ From the repository root, run `npm run dev` to start both the backend and fronte
 
    Set the output separately as `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET`. The example values are intentionally invalid placeholders; the server will refuse to start until they are replaced.
 4. Configure `MONGODB_URI` for a replica-set MongoDB instance. For a local single-node replica set, start MongoDB with `--replSet rs0`, then run `rs.initiate()` once in `mongosh`.
-5. Keep `OTP_PROVIDER=development` for local development. `DEV_OTP_CODE` is not returned by the API or written to logs. Public production requires MSG91. For a protected Vercel Preview only, see the allowlisted test mode below.
+5. Keep `OTP_PROVIDER=development` for local development. The default `DEV_OTP_CODE` is `246810` (overridable); the sign-in screen shows this hint only in the local development build. `DEV_OTP_CODE` is not returned by the API or written to logs. Public production requires MSG91. For a protected Vercel Preview only, see the allowlisted test mode below.
 6. Start the API with `npm run dev`.
 7. Provision the first admin from a trusted terminal:
 
