@@ -197,13 +197,13 @@ export const requestOtpController: RequestHandler = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: `OTP sent successfully to mobile: ${formattedPhone}`,
+      message: `Verification code is ready for ${formattedPhone}.`,
       data: {
         channel: 'phone',
         destination: formattedPhone,
         expiresInSeconds: issued.expiresInSeconds,
         resendAfterSeconds: issued.resendAfterSeconds,
-        message: `OTP sent to ${formattedPhone}`,
+        message: `Verification code is ready for ${formattedPhone}.`,
       },
     });
   } catch (error) {

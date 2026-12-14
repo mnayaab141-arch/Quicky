@@ -304,7 +304,11 @@ export function QuickySignInPage({ theme }: QuickySignInPageProps) {
                     disabled={loading || resendCooldown > 0}
                     onClick={() => void handleRequestOtp()}
                   >
-                    {resendCooldown > 0 ? `Resend (${resendCooldown}s)` : otpRequested ? 'Resend OTP' : 'Send OTP'}
+                    {resendCooldown > 0
+                      ? `Resend (${resendCooldown}s)`
+                      : authMethod === 'phone'
+                        ? otpRequested ? 'Resend code' : 'Get code'
+                        : otpRequested ? 'Resend OTP' : 'Send OTP'}
                   </button>
                 </div>
               </div>
@@ -339,7 +343,7 @@ export function QuickySignInPage({ theme }: QuickySignInPageProps) {
             {otpRequested && (
               <div className="q-field">
                 <label className="q-field-label" htmlFor="quicky-signin-otp">
-                  Enter 6-digit OTP
+                  Enter 6-digit verification code
                 </label>
                 <input
                   id="quicky-signin-otp"
@@ -355,7 +359,7 @@ export function QuickySignInPage({ theme }: QuickySignInPageProps) {
                 />
                 {authMethod === 'phone' && import.meta.env.DEV && (
                   <p style={{ margin: '0.35rem 0 0', fontSize: '0.78rem', color: 'var(--q-text-muted)' }}>
-                    Local development code: 246810 (unless <code>DEV_OTP_CODE</code> is customized).
+                    Local development code: 246810 (unless <code>FIXED_LOGIN_CODE</code> is customized on the backend).
                   </p>
                 )}
               </div>

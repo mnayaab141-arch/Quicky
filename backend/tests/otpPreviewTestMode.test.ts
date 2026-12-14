@@ -1,14 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isFixedOtpCodeAllowed, isPreviewOtpTestAllowed } from '../src/modules/auth/otpPreviewTestMode.js';
-
-describe('Fixed OTP code opt-in mode', () => {
-  it('is off by default, phone-only, and never active when MSG91 is the provider', () => {
-    expect(isFixedOtpCodeAllowed({ enabled: false, provider: 'development', channel: 'phone' })).toBe(false);
-    expect(isFixedOtpCodeAllowed({ enabled: true, provider: 'development', channel: 'phone' })).toBe(true);
-    expect(isFixedOtpCodeAllowed({ enabled: true, provider: 'development', channel: 'email' })).toBe(false);
-    expect(isFixedOtpCodeAllowed({ enabled: true, provider: 'msg91', channel: 'phone' })).toBe(false);
-  });
-});
+import { isFixedLoginCodeAllowed, isPreviewOtpTestAllowed } from '../src/modules/auth/otpPreviewTestMode.js';
 
 describe('Vercel Preview OTP test mode', () => {
   const phoneE164 = '+919876543210';
@@ -35,6 +26,42 @@ describe('Vercel Preview OTP test mode', () => {
       ...base,
       phoneE164: '+919876543211',
       vercelEnv: 'preview',
+    })).toBe(false);
+  });
+
+  it('allows the fixed phone code locally, and in production only for allowlisted Preview phones', () => {
+    const base = {
+      previewTestEnabled: true,
+      phoneAllowlist: [phoneE164],
+      phoneE164,
+    };
+
+    expect(isFixedLoginCodeAllowed({
+      ...base,
+      nodeEnv: 'development',
+      vercelEnv: undefined,
+    })).toBe(true);
+    expect(isFixedLoginCodeAllowed({
+      ...base,
+      nodeEnv: 'production',
+      vercelEnv: 'preview',
+    })).toBe(true);
+    expect(isFixedLoginCodeAllowed({
+      ...base,
+      nodeEnv: 'production',
+      vercelEnv: 'production',
+    })).toBe(false);
+    expect(isFixedLoginCodeAllowed({
+      ...base,
+      nodeEnv: 'production',
+      vercelEnv: 'preview',
+      phoneE164: '+919876543211',
+    })).toBe(false);
+    expect(isFixedLoginCodeAllowed({
+      ...base,
+      nodeEnv: 'production',
+      vercelEnv: 'preview',
+      previewTestEnabled: false,
     })).toBe(false);
   });
 });

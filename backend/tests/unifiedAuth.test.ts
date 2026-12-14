@@ -9,6 +9,7 @@ import { resetOtpLockoutsForTests } from '../src/modules/auth/auth.controller.js
 import { SellerApplication } from '../src/modules/seller/sellerApplication.model.js';
 import { Seller } from '../src/models/Seller.js';
 
+const FIXED_LOGIN_CODE = (process.env.FIXED_LOGIN_CODE || '246810').trim();
 const DEV_OTP = (process.env.DEV_OTP_CODE || '246810').trim();
 
 describe('Quicky Unified Authentication, Account Linking & Seller Access (Tests A–H)', () => {
@@ -38,8 +39,10 @@ describe('Quicky Unified Authentication, Account Linking & Seller Access (Tests 
 
     const sendRes = await request(app).post('/api/v1/auth/send-otp').send({ phone });
     expect(sendRes.status).toBe(200);
+    expect(JSON.stringify(sendRes.body)).not.toContain(FIXED_LOGIN_CODE);
+    expect(sendRes.body.message).toContain('ready');
 
-    const verifyRes = await request(app).post('/api/v1/auth/verify-otp').send({ phone, otp: DEV_OTP });
+    const verifyRes = await request(app).post('/api/v1/auth/verify-otp').send({ phone, otp: FIXED_LOGIN_CODE });
     expect(verifyRes.status).toBe(200);
     expect(verifyRes.body.isNewUser).toBe(true);
     expect(verifyRes.body.user.role).toBe('customer');
@@ -57,7 +60,7 @@ describe('Quicky Unified Authentication, Account Linking & Seller Access (Tests 
 
     // Returning login with same mobile number opens the exact same account
     await request(app).post('/api/v1/auth/send-otp').send({ phone });
-    const secondLogin = await request(app).post('/api/v1/auth/verify-otp').send({ phone, otp: DEV_OTP });
+    const secondLogin = await request(app).post('/api/v1/auth/verify-otp').send({ phone, otp: FIXED_LOGIN_CODE });
     expect(secondLogin.status).toBe(200);
     expect(secondLogin.body.isNewUser).toBe(false);
     expect(secondLogin.body.user.id).toBe(firstUserId);
@@ -65,6 +68,23 @@ describe('Quicky Unified Authentication, Account Linking & Seller Access (Tests 
 
     const count = await User.countDocuments({ phoneE164: phone });
     expect(count).toBe(1);
+
+    const authAgent = request.agent(app);
+    await authAgent.post('/api/v1/auth/send-otp').send({ phone });
+    const agentLogin = await authAgent
+      .post('/api/v1/auth/verify-otp')
+      .send({ phone, otp: FIXED_LOGIN_CODE });
+    expect(agentLogin.status).toBe(200);
+
+    const logout = await authAgent.post('/api/v1/auth/logout');
+    expect(logout.status).toBe(200);
+
+    await authAgent.post('/api/v1/auth/send-otp').send({ phone });
+    const loginAfterLogout = await authAgent
+      .post('/api/v1/auth/verify-otp')
+      .send({ phone, otp: FIXED_LOGIN_CODE });
+    expect(loginAfterLogout.status).toBe(200);
+    expect(loginAfterLogout.body.user.id).toBe(firstUserId);
   });
 
   it('Test C & F: Verified email linking and Email OTP login open the exact same account and prevent duplicate linking', async () => {
@@ -74,7 +94,7 @@ describe('Quicky Unified Authentication, Account Linking & Seller Access (Tests 
 
     // Sign in User A via mobile OTP
     await request(app).post('/api/v1/auth/send-otp').send({ phone: phoneA });
-    const loginA = await request(app).post('/api/v1/auth/verify-otp').send({ phone: phoneA, otp: DEV_OTP });
+    const loginA = await request(app).post('/api/v1/auth/verify-otp').send({ phone: phoneA, otp: FIXED_LOGIN_CODE });
     const userAId = loginA.body.user.id;
     const tokenA = loginA.body.accessToken;
 
@@ -106,7 +126,7 @@ describe('Quicky Unified Authentication, Account Linking & Seller Access (Tests 
 
     // Sign in User B and attempt to link emailA -> blocked (duplicate prevention)
     await request(app).post('/api/v1/auth/send-otp').send({ phone: phoneB });
-    const loginB = await request(app).post('/api/v1/auth/verify-otp').send({ phone: phoneB, otp: DEV_OTP });
+    const loginB = await request(app).post('/api/v1/auth/verify-otp').send({ phone: phoneB, otp: FIXED_LOGIN_CODE });
     const tokenB = loginB.body.accessToken;
 
     const dupLink = await request(app)
@@ -126,7 +146,7 @@ describe('Quicky Unified Authentication, Account Linking & Seller Access (Tests 
 
     // 1. User enters via Mobile OTP as basic customer
     await request(app).post('/api/v1/auth/send-otp').send({ phone: sellerPhone });
-    const loginRes = await request(app).post('/api/v1/auth/verify-otp').send({ phone: sellerPhone, otp: DEV_OTP });
+    const loginRes = await request(app).post('/api/v1/auth/verify-otp').send({ phone: sellerPhone, otp: FIXED_LOGIN_CODE });
     const userId = loginRes.body.user.id;
     const customerToken = loginRes.body.accessToken;
 
@@ -188,7 +208,7 @@ describe('Quicky Unified Authentication, Account Linking & Seller Access (Tests 
       status: 'active',
     });
     await request(app).post('/api/v1/auth/send-otp').send({ phone: cityAdminPhone });
-    const adminLogin = await request(app).post('/api/v1/auth/verify-otp').send({ phone: cityAdminPhone, otp: DEV_OTP });
+    const adminLogin = await request(app).post('/api/v1/auth/verify-otp').send({ phone: cityAdminPhone, otp: FIXED_LOGIN_CODE });
     const adminToken = adminLogin.body.accessToken;
 
     const approveRes = await request(app)
@@ -201,7 +221,7 @@ describe('Quicky Unified Authentication, Account Linking & Seller Access (Tests 
 
     // 4. Approved Seller signs in via Mobile OTP -> same account, role=seller
     await request(app).post('/api/v1/auth/send-otp').send({ phone: sellerPhone });
-    const sellerMobileLogin = await request(app).post('/api/v1/auth/verify-otp').send({ phone: sellerPhone, otp: DEV_OTP });
+    const sellerMobileLogin = await request(app).post('/api/v1/auth/verify-otp').send({ phone: sellerPhone, otp: FIXED_LOGIN_CODE });
     expect(sellerMobileLogin.status).toBe(200);
     expect(sellerMobileLogin.body.user.id).toBe(userId);
     expect(sellerMobileLogin.body.user.role).toBe('seller');
@@ -226,6 +246,9 @@ describe('Quicky Unified Authentication, Account Linking & Seller Access (Tests 
     const unverifiedEmail = testEmails[2]!;
 
     // Invalid phone rejected
+    const emptyPhone = await request(app).post('/api/v1/auth/send-otp').send({ phone: '' });
+    expect(emptyPhone.status).toBe(400);
+
     const badPhone = await request(app).post('/api/v1/auth/send-otp').send({ phone: '12345' });
     expect(badPhone.status).toBe(400);
 
@@ -235,11 +258,11 @@ describe('Quicky Unified Authentication, Account Linking & Seller Access (Tests 
 
     // Issue OTP and verify once
     await request(app).post('/api/v1/auth/send-otp').send({ phone });
-    const ok = await request(app).post('/api/v1/auth/verify-otp').send({ phone, otp: DEV_OTP });
+    const ok = await request(app).post('/api/v1/auth/verify-otp').send({ phone, otp: FIXED_LOGIN_CODE });
     expect(ok.status).toBe(200);
 
     // Reuse of the exact same OTP must fail (single-use invalidation)
-    const reuse = await request(app).post('/api/v1/auth/verify-otp').send({ phone, otp: DEV_OTP });
+    const reuse = await request(app).post('/api/v1/auth/verify-otp').send({ phone, otp: FIXED_LOGIN_CODE });
     expect(reuse.status).toBe(400);
 
     // 5 consecutive wrong OTPs trigger temporary lockout (429)

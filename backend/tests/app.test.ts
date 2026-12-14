@@ -465,6 +465,15 @@ describe('backend API foundation', () => {
     expect(response.body.error.code).toBe('CORS_ORIGIN_DENIED');
   });
 
+  it('does not allow arbitrary Vercel Preview domains through CORS', async () => {
+    const response = await request(app)
+      .get('/health')
+      .set('Origin', 'https://unconfigured-preview.vercel.app');
+
+    expect(response.status).toBe(403);
+    expect(response.body.error.code).toBe('CORS_ORIGIN_DENIED');
+  });
+
   it('serves the fixed product categories', async () => {
     const response = await request(app).get('/api/v1/categories');
 

@@ -60,21 +60,12 @@ app.get('/', (_req, res) => {
 // @ts-ignore
 app.use(helmet());
 
-const rawOrigins = process.env.CLIENT_ORIGINS || '';
-const allowedList = rawOrigins.split(',').map((o) => o.trim()).filter(Boolean);
-
 const corsOptions = {
   origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
     // Allow mobile apps, curl, or requests with no origin
     if (!origin) return callback(null, true);
 
-    // Allow explicit origins from CLIENT_ORIGINS or localhost or env.corsOrigins
-    if (allowedList.includes(origin) || origin.includes('localhost') || env.corsOrigins.includes(origin)) {
-      return callback(null, true);
-    }
-
-    // Allow any Vercel deployment preview / production domain
-    if (/^https:\/\/.*\.vercel\.app$/.test(origin)) {
+    if (env.corsOrigins.includes(origin)) {
       return callback(null, true);
     }
 

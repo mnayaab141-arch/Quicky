@@ -3,7 +3,7 @@ import { env } from '../../config/env.js';
 import { AppError } from '../../utils/AppError.js';
 import { logger } from '../../utils/logger.js';
 import { AuditLog } from '../audit/auditLog.model.js';
-import { isFixedOtpCodeAllowed, isPreviewOtpTestAllowed } from './otpPreviewTestMode.js';
+import { isFixedLoginCodeAllowed } from './otpPreviewTestMode.js';
 import { OtpChallenge } from './otpChallenge.model.js';
 import { otpProvider } from './otpProvider.js';
 import { User } from './user.model.js';
@@ -169,30 +169,24 @@ export async function issueOtpChallenge(params: {
     throw new AppError(429, 'OTP_LOCKED', lockedMessage(lockSeconds));
   }
 
-  const previewOtpTestAllowed = channel === 'phone' && isPreviewOtpTestAllowed({
+  const fixedLoginCodeAllowed = channel === 'phone' && isFixedLoginCodeAllowed({
+    nodeEnv: env.NODE_ENV,
     vercelEnv: env.VERCEL_ENV,
-    enabled: env.OTP_TEST_MODE,
+    previewTestEnabled: env.OTP_TEST_MODE,
     phoneAllowlist: env.OTP_TEST_PHONE_ALLOWLIST,
     phoneE164: identifier,
-  });
-
-  const fixedOtpCodeAllowed = isFixedOtpCodeAllowed({
-    enabled: env.OTP_FIXED_CODE_MODE,
-    provider: env.OTP_PROVIDER,
-    channel,
   });
 
   if (
     channel === 'phone'
     && env.NODE_ENV === 'production'
     && env.OTP_PROVIDER !== 'msg91'
-    && !previewOtpTestAllowed
-    && !fixedOtpCodeAllowed
+    && !fixedLoginCodeAllowed
   ) {
     throw new AppError(
       503,
-      'SMS_PROVIDER_NOT_CONFIGURED',
-      `SMS OTP provider (MSG91) is not configured for this deployment. (fixed-code mode: ${env.OTP_FIXED_CODE_MODE ? 'on' : 'off'}, env: ${env.VERCEL_ENV ?? 'unknown'})`,
+      'PHONE_AUTH_NOT_CONFIGURED',
+      'Fixed-code phone sign-in is disabled outside local development and allowlisted Vercel Preview testing.',
     );
   }
   if (channel === 'email' && env.NODE_ENV === 'production' && !isEmailProviderConfigured()) {
@@ -221,12 +215,14 @@ export async function issueOtpChallenge(params: {
   let codeHash: string | undefined;
   let deliveryMode: IssueOtpResult['deliveryMode'] = 'development';
 
-  if (channel === 'phone' && env.OTP_PROVIDER === 'msg91') {
+  if (channel === 'phone' && env.OTP_PROVIDER === 'msg91' && !fixedLoginCodeAllowed) {
     providerRequestId = await otpProvider.request(identifier);
     deliveryMode = 'msg91';
   } else {
-    const configuredCodeAllowed = env.NODE_ENV !== 'production' || previewOtpTestAllowed || fixedOtpCodeAllowed;
-    const configuredDevCode = env.DEV_OTP_CODE;
+    const configuredCodeAllowed = channel === 'phone'
+      ? fixedLoginCodeAllowed
+      : env.NODE_ENV !== 'production';
+    const configuredDevCode = channel === 'phone' ? env.FIXED_LOGIN_CODE : env.DEV_OTP_CODE;
     const generatedCode =
       configuredCodeAllowed && configuredDevCode && /^\d{6}$/.test(configuredDevCode)
         ? configuredDevCode

@@ -22,7 +22,7 @@ From the repository root, run `npm run dev` to start both the backend and fronte
 
    Set the output separately as `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET`. The example values are intentionally invalid placeholders; the server will refuse to start until they are replaced.
 4. Configure `MONGODB_URI` for a replica-set MongoDB instance. For a local single-node replica set, start MongoDB with `--replSet rs0`, then run `rs.initiate()` once in `mongosh`.
-5. Keep `OTP_PROVIDER=development` for local development. The default `DEV_OTP_CODE` is `246810` (overridable); the sign-in screen shows this hint only in the local development build. `DEV_OTP_CODE` is not returned by the API or written to logs. Public production requires MSG91. For a protected Vercel Preview only, see the allowlisted test mode below.
+5. Set `OTP_PROVIDER=development` for local development. Phone sign-in uses `FIXED_LOGIN_CODE` (default `246810` in development/test only); no SMS is sent, and the code is never returned by the API or written to logs. Fixed-code phone sign-in is disabled in public Production. For a protected Vercel Preview demonstration, configure the allowlisted test mode below.
 6. Start the API with `npm run dev`.
 7. Provision the first admin from a trusted terminal:
 
@@ -57,22 +57,23 @@ npm run catalog:migrate-categories -- --apply
 
 The migration does not create or delete products and does not change stock, seller references, order items, or product IDs. Active food products without an approved seller application and verified 14-digit FSSAI registration are made inactive until City Admin review. Do not apply it to production without a verified backup and an operational review of the dry-run results.
 
-## MSG91 production setup
+## Existing optional MSG91 production setup
 
-Set `OTP_PROVIDER=msg91`, `MSG91_AUTH_KEY`, and `MSG91_OTP_TEMPLATE_ID` in the deployment secret store. Complete the MSG91 setup for Indian DLT entity registration, sender/header, and approved OTP template before enabling production OTP. Test send and verify with the live MSG91 account and approved template before launch; confirm the current API request/response contract, provider pricing, account requirements, and startup credits directly with MSG91. Those live-account and commercial checks are not verified by this code generation.
+The existing optional phone OTP integration can be configured with `OTP_PROVIDER=msg91`, `MSG91_AUTH_KEY`, and `MSG91_OTP_TEMPLATE_ID`. It is not required for local development or the protected Preview fixed-code flow. Public Production must not use a shared fixed code; if no secure phone-auth method is configured, phone sign-in fails closed.
 
 ## Protected Vercel Preview OTP testing
 
-To test the deployed sign-in flow before MSG91 is configured, use a password-protected Vercel Preview deployment, not the public Production deployment. Enable Vercel's system environment variables so the backend receives `VERCEL_ENV=preview`, then set these variables for the **Preview** environment only:
+To test the deployed sign-in flow without an SMS provider, use a Vercel Preview deployment with Vercel Deployment Protection enabled, not the public Production deployment. Enable Vercel's system environment variables so the backend receives `VERCEL_ENV=preview`, then set these variables for the **Preview** environment only:
 
 ```env
 OTP_PROVIDER=development
-DEV_OTP_CODE=246810
+FIXED_LOGIN_CODE=246810
 OTP_TEST_MODE=true
 OTP_TEST_PHONE_ALLOWLIST=+91<your-test-phone-number>
+CLIENT_ORIGINS=https://your-protected-preview-domain.vercel.app
 ```
 
-Replace the phone placeholder with the exact Indian E.164 test number (for example, `+919876543210`). Multiple test numbers may be comma-separated. The fixed code is accepted only for those numbers and only when Vercel identifies the deployment as Preview. Production continues to require MSG91. Disable `OTP_TEST_MODE` and redeploy when testing is complete.
+Replace the phone placeholder with the exact Indian E.164 test number (for example, `+919876543210`) and use the exact HTTPS frontend origin for the protected Preview. Multiple test numbers may be comma-separated. The fixed code is accepted only for those numbers and only when Vercel identifies the deployment as Preview. Never copy these Preview variables into Production. Remove the allowlist or disable `OTP_TEST_MODE` when testing is complete. `OTP_FIXED_CODE_MODE` is no longer supported and cannot enable fixed-code sign-in in Production.
 
 References provided for the integration:
 
@@ -94,11 +95,15 @@ npm audit --audit-level=high
 
 The API listens on `PORT` (default `5000`). `GET /health` is process liveness; `GET /ready` returns 503 until MongoDB is connected. Set `TRUST_PROXY_HOPS` to the exact trusted proxy hop count used by the deployment. Do not enable broad proxy trust.
 
+### Test local phone sign-in
+
+With `OTP_PROVIDER=development` and `FIXED_LOGIN_CODE=246810` in `backend/.env`, run `npm run dev`, enter a valid Indian mobile number in Quicky, and select **Continue**. Enter `246810` on the next screen. The first successful verification creates a customer account; later logins reuse the existing user and role. No SMS request is made.
+
 ## Security and deployment notes
 
-- Access tokens last 15 minutes and are returned in the JSON response. The future frontend should keep them in memory and send them as `Authorization: Bearer ...`.
-- Refresh tokens last seven days, are stored hashed in MongoDB, rotated on refresh, and sent only as an HttpOnly cookie with `SameSite=Strict` and `Secure` in production. Deploy frontend and API on the same site (for example sibling subdomains); unrelated cross-site domains will not send a Strict cookie.
-- Configure `CLIENT_ORIGINS` as a comma-separated list of frontend origins, for example `http://localhost:5173,https://your-frontend.example.com`. Use the frontend's origin only (scheme, hostname, and optional port), not the API URL or a page path. A trailing slash is accepted; `*` and wildcard domains are not. For a deployed frontend, set its exact HTTPS origin in the backend hosting environment.
+- Access tokens last 12 hours and are returned in the JSON response. The frontend keeps them per browser tab and sends them as `Authorization: Bearer ...`.
+- Refresh tokens last seven days, are stored hashed in MongoDB, rotated on refresh, and sent only as an HttpOnly cookie with `SameSite=Lax` and `Secure` in production. The Vercel rewrite serves frontend and API on the same origin; if deploying them separately, use same-site HTTPS hosts and configure the required cookie/CORS settings.
+- Configure `CLIENT_ORIGINS` as a comma-separated list of exact frontend origins, for example `http://localhost:5173` locally and `https://your-frontend.example.com` in Production. Use the frontend's origin only (scheme, hostname, and optional port), not the API URL or a page path. A trailing slash is accepted. Wildcards and unconfigured `vercel.app` domains are not allowed. Production origins must use HTTPS.
 - Configure MongoDB as a least-privilege application user and use HTTPS and deployment-managed secrets in production.
 - Stock reservation and order creation are transactional; a standalone MongoDB server is not sufficient.
 - Admin product images can be uploaded as JPEG, PNG, or WebP files up to 5 MB each. The backend stores them in `backend/uploads/product-images/`; this directory is ignored by Git. Configure persistent storage for this directory in deployments, or uploaded images will be lost when an ephemeral instance is replaced. Payment-proof uploads are not implemented; payment is reconciled manually by an authorized admin.

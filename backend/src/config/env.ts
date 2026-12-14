@@ -16,9 +16,9 @@ const sanitizedEnv: Record<string, string | undefined> = {
   JWT_ACCESS_SECRET: cleanEnvString(process.env.JWT_ACCESS_SECRET),
   JWT_REFRESH_SECRET: cleanEnvString(process.env.JWT_REFRESH_SECRET),
   OTP_PROVIDER: cleanEnvString(process.env.OTP_PROVIDER),
+  FIXED_LOGIN_CODE: cleanEnvString(process.env.FIXED_LOGIN_CODE),
   DEV_OTP_CODE: cleanEnvString(process.env.DEV_OTP_CODE),
   OTP_TEST_MODE: cleanEnvString(process.env.OTP_TEST_MODE),
-  OTP_FIXED_CODE_MODE: cleanEnvString(process.env.OTP_FIXED_CODE_MODE),
   OTP_TEST_PHONE_ALLOWLIST: cleanEnvString(process.env.OTP_TEST_PHONE_ALLOWLIST),
   VERCEL_ENV: cleanEnvString(process.env.VERCEL_ENV),
   MSG91_AUTH_KEY: cleanEnvString(process.env.MSG91_AUTH_KEY),
@@ -37,10 +37,9 @@ const envSchema = z.object({
   JWT_REFRESH_SECRET: z.string().regex(/^[a-fA-F0-9]{128}$/, 'Use a different 64 random bytes encoded as 128 hex characters.'),
   JWT_REFRESH_TTL_DAYS: z.coerce.number().int().min(1).max(30).catch(7).default(7),
   OTP_PROVIDER: z.string().optional(),
+  FIXED_LOGIN_CODE: z.string().regex(/^\d{6}$/).optional(),
   DEV_OTP_CODE: z.string().regex(/^\d{6}$/).catch('246810').default('246810'),
   OTP_TEST_MODE: z.enum(['true', 'false']).catch('false').default('false').transform((value) => value === 'true'),
-  // Explicit opt-in: accept DEV_OTP_CODE for phone sign-in in production while MSG91 is not configured.
-  OTP_FIXED_CODE_MODE: z.enum(['true', 'false']).catch('false').default('false').transform((value) => value === 'true'),
   OTP_TEST_PHONE_ALLOWLIST: z.string()
     .default('')
     .refine(
@@ -67,6 +66,19 @@ if (!parsed.success) {
 }
 
 const config = parsed.data;
+const otpProvider: 'development' | 'msg91' =
+  config.OTP_PROVIDER === 'msg91' && config.MSG91_AUTH_KEY && config.MSG91_OTP_TEMPLATE_ID ? 'msg91' : 'development';
+
+if (
+  config.NODE_ENV === 'production'
+  && config.VERCEL_ENV === 'preview'
+  && config.OTP_TEST_MODE
+  && config.OTP_TEST_PHONE_ALLOWLIST.length > 0
+  && !config.FIXED_LOGIN_CODE
+) {
+  throw new Error('FIXED_LOGIN_CODE is required for allowlisted fixed-code Vercel Preview testing.');
+}
+
 const configuredCorsOrigins = config.CLIENT_ORIGINS
   .split(',')
   .map((origin) => origin.trim().replace(/^["']+|["']+$/g, '').trim())
@@ -76,27 +88,23 @@ const corsOrigins: string[] = [];
 for (const origin of configuredCorsOrigins) {
   try {
     const parsedOrigin = new URL(origin);
+    if (config.NODE_ENV === 'production' && parsedOrigin.protocol !== 'https:') continue;
     corsOrigins.push(parsedOrigin.origin);
   } catch {
     // Ignore malformed origin entry rather than crashing serverless startup
   }
 }
-if (corsOrigins.length === 0) {
+if (corsOrigins.length === 0 && config.NODE_ENV !== 'production') {
   corsOrigins.push('http://localhost:5173');
 }
 
-// Never fail startup on OTP settings: fall back to the development provider unless MSG91 is fully configured.
-const otpProvider: 'development' | 'msg91' =
-  config.OTP_PROVIDER === 'msg91' && config.MSG91_AUTH_KEY && config.MSG91_OTP_TEMPLATE_ID ? 'msg91' : 'development';
 if (config.NODE_ENV === 'production' && otpProvider !== 'msg91' && config.VERCEL_ENV !== 'preview') {
-  console.warn('WARNING: using the development OTP provider without MSG91 outside Vercel Preview.');
-}
-if (config.NODE_ENV === 'production' && otpProvider !== 'msg91' && config.OTP_FIXED_CODE_MODE) {
-  console.warn('WARNING: OTP_FIXED_CODE_MODE is ON. Anyone who knows DEV_OTP_CODE can sign in as any phone number. Configure MSG91 and turn this off.');
+  console.warn('WARNING: fixed-code phone sign-in is disabled outside protected Vercel Preview deployments.');
 }
 
 export const env = {
   ...config,
+  FIXED_LOGIN_CODE: config.FIXED_LOGIN_CODE ?? (config.NODE_ENV === 'production' ? undefined : '246810'),
   OTP_PROVIDER: otpProvider,
   corsOrigins,
 };

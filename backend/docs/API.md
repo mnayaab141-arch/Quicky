@@ -53,7 +53,7 @@ node -e "console.log(require('node:crypto').randomBytes(64).toString('hex'))"
 
 Set `MONGODB_URI` to a replica-set connection string. For a local single-node replica set, start MongoDB with replica-set mode and run `rs.initiate()` once in `mongosh`. Keep credentials in `.env` or a deployment secret store; do not commit them.
 
-For local OTP development, use `OTP_PROVIDER=development`. The default `DEV_OTP_CODE` is `246810` (the sign-in page displays this local-development hint); setting `DEV_OTP_CODE` overrides it. The code is not returned by the API or written to application logs. The configured code is only accepted outside production or in explicitly enabled, phone-allowlisted Vercel Preview test mode. Production sign-in requires `OTP_PROVIDER=msg91` and the MSG91 credentials/template settings.
+For local phone sign-in, use `OTP_PROVIDER=development`. The backend-only `FIXED_LOGIN_CODE` defaults to `246810` in development/test and may be overridden. No SMS is sent, and the code is never returned by the API or logged. Production Preview accepts it only when `OTP_TEST_MODE=true`, the phone is in `OTP_TEST_PHONE_ALLOWLIST`, and `VERCEL_ENV=preview`; public Production rejects fixed-code phone requests.
 
 ### Run and verify
 
@@ -179,8 +179,8 @@ and `error.code`.
 ### Rate limits
 
 - General `/api/v1` routes: 120 requests per minute per client IP. `/health` and `/ready` are exempt.
-- OTP request and verify share a limit of 10 requests per 15 minutes per client IP. Refresh requests use a separate limit of 60 per 15 minutes so normal app session checks do not consume the OTP verification allowance.
-- OTP requests also enforce a one-minute per-phone resend interval.
+- OTP request and verify share a limit of 40 requests per 15 minutes in production (120 outside production) per client IP. Refresh requests use a separate limit of 60 per 15 minutes so normal app session checks do not consume the OTP verification allowance.
+- OTP requests also enforce a 30-second per-phone resend interval.
 
 Rate-limited responses use `429 RATE_LIMIT_EXCEEDED`.
 
@@ -192,9 +192,9 @@ Protected routes require:
 Authorization: Bearer <accessToken>
 ```
 
-Access tokens are valid for 15 minutes. Obtain one by verifying an OTP. Keep it in memory in browser clients where practical; never place a real token in source control or shared examples.
+Access tokens are valid for 12 hours. Obtain one by verifying a phone or email challenge. Keep it in memory in browser clients where practical; never place a real token in source control or shared examples.
 
-The refresh token is not returned in JSON. It is set as the `esakhi_refresh` HttpOnly cookie, scoped to `/api/v1/auth`, with `SameSite=Strict` and a seven-day default lifetime. In production it is also `Secure`. Postman clients should retain the cookie jar between verify, refresh, and logout requests.
+The refresh token is not returned in JSON. It is set as the `quicky_refresh` HttpOnly cookie, scoped to `/`, with `SameSite=Lax` and a seven-day default lifetime. In production it is also `Secure`. The Vercel deployment rewrites frontend and API requests onto the same origin. Postman clients should retain the cookie jar between verify, refresh, and logout requests.
 
 ### Roles
 
@@ -222,7 +222,7 @@ This table lists every HTTP endpoint registered by the current backend. The deta
 | `GET` | `/api/v1` | Public | `200` |
 | `GET` | `/health` | Public | `200` |
 | `GET` | `/ready` | Public | `200` |
-| `POST` | `/api/v1/auth/otp/request` | Public | `202` |
+| `POST` | `/api/v1/auth/otp/request` | Public | `200` |
 | `POST` | `/api/v1/auth/otp/verify` | Public | `200` |
 | `POST` | `/api/v1/auth/refresh` | Refresh cookie | `200` |
 | `POST` | `/api/v1/auth/logout` | Optional refresh cookie | `200` |
@@ -337,8 +337,8 @@ GET /ready
 
 | Method and path | Auth | Success | Other expected outcomes |
 |---|---|---:|---|
-| `POST /api/v1/auth/otp/request` | Public | `202` | `400 VALIDATION_ERROR`, `429 RATE_LIMIT_EXCEEDED`, `503 OTP_PROVIDER_UNAVAILABLE` |
-| `POST /api/v1/auth/otp/verify` | Public | `200` | `400 VALIDATION_ERROR` or `OTP_INVALID`, `403 ACCOUNT_DISABLED`, `429 RATE_LIMIT_EXCEEDED`, `503 OTP_PROVIDER_UNAVAILABLE` |
+| `POST /api/v1/auth/otp/request` | Public | `200` | `400 INVALID_PHONE` or `INVALID_EMAIL`, `429 OTP_LOCKED` or `OTP_RESEND_COOLDOWN`, `503 PHONE_AUTH_NOT_CONFIGURED` |
+| `POST /api/v1/auth/otp/verify` | Public | `200` | `400 INVALID_PHONE` or `INVALID_OTP`, `403 ACCOUNT_DISABLED`, `429 OTP_LOCKED` or `RATE_LIMIT_EXCEEDED` |
 | `POST /api/v1/auth/refresh` | Refresh cookie | `200` | `401 UNAUTHORIZED` or `REFRESH_TOKEN_INVALID`, `429 RATE_LIMIT_EXCEEDED` |
 | `POST /api/v1/auth/logout` | Optional refresh cookie | `200` | — |
 | `GET /api/v1/auth/me` | Any authenticated role | `200` | `401`, `404 NOT_FOUND` |
@@ -367,7 +367,7 @@ Content-Type: application/json
 }
 ```
 
-Returns `202 Accepted` with a generic message. The response intentionally does not disclose whether an account exists or return an OTP.
+Returns `200 OK` with a generic challenge-ready message. Phone codes are not sent by SMS or returned in the response. In local development the backend-only fixed code is `246810` by default; protected Preview testing requires the server-side allowlist configuration. Public Production rejects fixed-code phone requests with `503 PHONE_AUTH_NOT_CONFIGURED` unless a secure phone-auth provider is configured. The response does not disclose whether an account exists.
 
 #### Verify an OTP and start a session
 
@@ -917,6 +917,7 @@ Inventory adjustment body:
 | `503` | `DATABASE_UNAVAILABLE` | A request could not reach MongoDB. Retry after the database is available. |
 | `503` | `CHECKOUT_NOT_CONFIGURED` | Checkout settings or locality delivery pricing are incomplete. |
 | `503` | `OTP_PROVIDER_UNAVAILABLE` | OTP provider is unavailable or returned an unusable response. Retry later. |
+| `503` | `PHONE_AUTH_NOT_CONFIGURED` | Fixed-code phone sign-in is disabled in this environment. |
 
 The rate-limit middleware also returns `429 RATE_LIMIT_EXCEEDED`. Treat other codes not listed for a particular endpoint as unexpected and inspect logs/implementation before relying on them.
 An unmatched route returns `404` with `error.code: "NOT_FOUND"`.
