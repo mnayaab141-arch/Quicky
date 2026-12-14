@@ -456,6 +456,19 @@ describe('backend API foundation', () => {
     expect(response.headers['access-control-allow-methods']).toContain('POST');
   });
 
+  it('allows the exact same-origin deployment host without a separate CORS entry', async () => {
+    const response = await request(app)
+      .options('/api/v1/auth/otp/request')
+      .set('Host', 'quicky.example')
+      .set('X-Forwarded-Proto', 'https')
+      .set('Origin', 'https://quicky.example')
+      .set('Access-Control-Request-Method', 'POST');
+
+    expect(response.status).toBe(204);
+    expect(response.headers['access-control-allow-origin']).toBe('https://quicky.example');
+    expect(response.headers['access-control-allow-credentials']).toBe('true');
+  });
+
   it('rejects browser origins that are not configured', async () => {
     const response = await request(app)
       .get('/health')

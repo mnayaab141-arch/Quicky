@@ -76,7 +76,21 @@ const corsOptions = {
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
 };
 
-app.use(cors(corsOptions));
+const configuredCors = cors(corsOptions);
+app.use((req, res, next) => {
+  const origin = req.get('origin');
+  const requestHost = req.get('host');
+  const sameOrigin =
+    origin !== undefined
+    && requestHost !== undefined
+    && URL.canParse(origin)
+    && new URL(origin).origin === `${req.protocol}://${requestHost}`;
+
+  if (sameOrigin) {
+    return cors({ ...corsOptions, origin: true })(req, res, next);
+  }
+  return configuredCors(req, res, next);
+});
 app.use(express.json({
   limit: '5mb',
   verify: (req, _res, buf) => {
