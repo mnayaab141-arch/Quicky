@@ -64,7 +64,7 @@ export function CityAdminRiderAuditPanel({
   }
 
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(280px, 1fr) 2fr', gap: '1.25rem' }}>
+    <div className="ca-rider-audit-grid">
       {/* 1. Pending Verification Queue */}
       <div className="panel" style={{ padding: '1rem', height: 'fit-content' }}>
         <h3 style={{ fontSize: '0.9rem', fontWeight: 800, textTransform: 'uppercase', color: '#64748b', marginBottom: '0.75rem' }}>

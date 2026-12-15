@@ -904,7 +904,7 @@ export function SellerPortal({ initialView = 'overview', theme, onThemeChange }:
 
         {/* WORKSPACE 2: ORDERS & FULFILMENT */}
         {view === 'orders' && (
-          <section className="seller-workspace-panel seller-orders-workspace" style={{ background: '#ffffff', borderRadius: '16px', padding: '1.75rem', border: '1px solid #e2e8f0', boxShadow: '0 4px 16px rgba(15, 23, 42, 0.03)', display: 'grid', gap: '1.5rem' }}>
+          <section className="seller-workspace-panel seller-orders-workspace" style={{ background: '#ffffff', borderRadius: '16px', padding: '1.75rem', border: '1px solid #e2e8f0', boxShadow: '0 4px 16px rgba(15, 23, 42, 0.03)', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box', gap: '1.5rem' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
               <div>
                 <h2 style={{ margin: 0, fontSize: '1.4rem', color: '#0f172a' }}>Orders & Fulfilment</h2>

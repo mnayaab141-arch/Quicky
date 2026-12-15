@@ -117,7 +117,7 @@ export function SellerProfileView({
         {message && <Notice tone="success">{message}</Notice>}
         {error && <Notice tone="error">{error}</Notice>}
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1rem' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '1rem' }}>
           <label className="field">
             <span>Store / SHG Name</span>
             <input required minLength={2} maxLength={160} value={shgName} onChange={(e) => setShgName(e.target.value)} />

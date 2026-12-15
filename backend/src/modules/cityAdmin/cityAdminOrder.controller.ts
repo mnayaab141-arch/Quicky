@@ -26,6 +26,7 @@ import {
   deriveParentFulfilmentStatusFromReturns,
   findReturnRequestById,
   generateReturnRequestId,
+  returnPickupFeePaise,
   syncLegacyReturnRequestSnapshot,
 } from '../orders/returnPolicy.js';
 
@@ -539,8 +540,15 @@ export const arbitrateCityAdminReturnDispute: RequestHandler = async (req, res) 
   }
 
   const resolvedPickup = await resolveOrderSellerPickup(order.toObject());
-  const penaltyPaise = Math.round((input.penaltyAmountRupees ?? 0) * 100);
+  const extraPenaltyPaise = Math.round((input.penaltyAmountRupees ?? 0) * 100);
   const faultAttribution = input.decision === 'approved' ? (input.faultAttribution ?? 'no_fault') : 'no_fault';
+  // Quicky Policy: On seller_fault returns, the Seller automatically bears the reverse pickup fee
+  // (₹10 up to 3 km + ₹5/started km) plus any optional additional penalty logged by City Admin.
+  const autoReturnPickupFeePaise =
+    input.decision === 'approved' && faultAttribution === 'seller_fault'
+      ? returnPickupFeePaise(order.deliveryDistanceKm ?? 0)
+      : 0;
+  const penaltyPaise = autoReturnPickupFeePaise + extraPenaltyPaise;
 
   let createdLedgerId: mongoose.Types.ObjectId | undefined;
   let penaltyPartyId: mongoose.Types.ObjectId | undefined;
@@ -552,6 +560,14 @@ export const arbitrateCityAdminReturnDispute: RequestHandler = async (req, res) 
       order.items.find((i) => i.sellerId)?.sellerId?.toString();
     if (sellerIdStr) {
       penaltyPartyId = new mongoose.Types.ObjectId(sellerIdStr);
+      const distanceLabel =
+        typeof order.deliveryDistanceKm === 'number' && order.deliveryDistanceKm > 0
+          ? ` (${order.deliveryDistanceKm.toFixed(1)} km)`
+          : '';
+      const feeBreakdown =
+        extraPenaltyPaise > 0
+          ? `Seller-fault return pickup fee ₹${(autoReturnPickupFeePaise / 100).toFixed(2)}${distanceLabel} + penalty ₹${(extraPenaltyPaise / 100).toFixed(2)}`
+          : `Seller-fault return pickup fee ₹${(autoReturnPickupFeePaise / 100).toFixed(2)}${distanceLabel}`;
       const ledgerEntry = await PenaltyLedger.create({
         orderId: order._id,
         orderReference: order.orderReference,
@@ -560,7 +576,7 @@ export const arbitrateCityAdminReturnDispute: RequestHandler = async (req, res) 
         partyId: penaltyPartyId,
         partyName: targetReturn.sellerName || resolvedPickup.sellerName || 'Quicky Seller',
         penaltyAmountPaise: penaltyPaise,
-        reason: `Pre-dispatch/packaging discrepancy on ${targetReturn.returnRequestId || `Order #${order.orderReference}`} (${targetReturn.productName || 'Product'}): ${input.reviewNote}`,
+        reason: `${feeBreakdown} on ${targetReturn.returnRequestId || `Order #${order.orderReference}`} (${targetReturn.productName || 'Product'}): ${input.reviewNote}`,
         faultType: 'seller_fault',
         cityAdminId: new mongoose.Types.ObjectId(actorId),
         settlementStatus: 'SELLER_PENALTY_PENDING',

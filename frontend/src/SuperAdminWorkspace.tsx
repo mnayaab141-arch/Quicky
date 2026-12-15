@@ -684,6 +684,7 @@ type BeneficiaryChannel =
   | 'sellers'
   | 'partners'
   | 'city_admins'
+  | 'platform_income'
   | 'cash_deposits'
   | 'order_payments'
   | 'govt_tax_register';
@@ -1189,6 +1190,17 @@ export const SuperAdminAssistedPayoutDeskPage: React.FC<{ initialTab?: Beneficia
             </div>
             <span style={{ fontSize: '11px', color: '#a7f3d0' }}>{cityAdmins.length} active City Admin(s)</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('platform_income')}
+            style={{ textAlign: 'left', cursor: 'pointer', background: activeTab === 'platform_income' ? 'rgba(16, 185, 129, 0.28)' : 'rgba(255, 255, 255, 0.1)', padding: '14px 16px', borderRadius: '12px', border: activeTab === 'platform_income' ? '1px solid rgba(142,227,182,0.75)' : '1px solid rgba(255,255,255,0.12)' }}
+          >
+            <span style={{ fontSize: '11.5px', color: '#cbd5e1', fontWeight: 600 }}>Quicky Net Income</span>
+            <div style={{ fontSize: '22px', fontWeight: 800, color: '#8EE3B6', marginTop: '4px' }}>
+              {formatRupees(refundLedger?.summary.quickyGrossRevenuePaise ?? 0)}
+            </div>
+            <span style={{ fontSize: '11px', color: '#d1fae5' }}>Net after reversals &amp; rider pay</span>
+          </button>
         </div>
       </div>
 
@@ -1249,6 +1261,13 @@ export const SuperAdminAssistedPayoutDeskPage: React.FC<{ initialTab?: Beneficia
             className={`sa-tab-btn${activeTab === 'city_admins' ? ' is-active' : ''}`}
           >
             🏛️ City Admins ({cityAdmins.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('platform_income')}
+            className={`sa-tab-btn${activeTab === 'platform_income' ? ' is-active' : ''}`}
+          >
+            💰 Quicky Income
           </button>
           <button
             type="button"
@@ -1397,17 +1416,24 @@ export const SuperAdminAssistedPayoutDeskPage: React.FC<{ initialTab?: Beneficia
 
                         <div style={{ textAlign: 'right' }}>
                           <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--sa-green-text, #047857)', textTransform: 'uppercase' }}>
-                            🔒 Exact Payable Refund Amount
+                            🔒 Exact Refund to Pay
                           </span>
                           <div style={{ fontSize: '24px', fontWeight: 900, color: 'var(--sa-green-text, #065f46)', marginTop: '2px' }}>
                             {formatRupees(refundAmt)}
                           </div>
                           <div style={{ fontSize: '11px', color: 'var(--sa-muted, #64748b)', marginTop: '2px' }}>
-                            Eligible Paid: {formatRupees(calc?.eligibleAmountPaise ?? order.totalPaise)}
                             {(calc?.deductionAmountPaise ?? 0) > 0
-                              ? ` · Deducted: −${formatRupees(calc?.deductionAmountPaise ?? 0)}`
-                              : ' · ₹0 Deductions'}
+                              ? 'Net after customer-fault return fee & ₹5 commission'
+                              : 'Full refund (return charge deducted from seller)'}
                           </div>
+                          {(calc?.deductionAmountPaise ?? 0) > 0 && (
+                            <details style={{ marginTop: '4px', fontSize: '11px', color: 'var(--sa-muted, #64748b)' }}>
+                              <summary style={{ cursor: 'pointer', fontWeight: 600 }}>View calculation</summary>
+                              <div style={{ marginTop: '4px' }}>
+                                Eligible: {formatRupees(calc?.eligibleAmountPaise ?? order.totalPaise)} · Deducted: −{formatRupees(calc?.deductionAmountPaise ?? 0)}
+                              </div>
+                            </details>
+                          )}
                         </div>
                       </div>
 
@@ -1550,6 +1576,87 @@ export const SuperAdminAssistedPayoutDeskPage: React.FC<{ initialTab?: Beneficia
             </div>
           )}
 
+          {/* TAB: QUICKY NET INCOME (ALL PLATFORM INCOME SOURCES AFTER REVERSALS & PAYOUTS) */}
+          {activeTab === 'platform_income' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <div className="sa-payout-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px', marginBottom: '16px' }}>
+                  <div>
+                    <span style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--sa-green-text, #047857)', backgroundColor: 'var(--sa-green-soft, #dcfce7)', padding: '3px 9px', borderRadius: '6px' }}>
+                      NET PLATFORM INCOME
+                    </span>
+                    <h2 style={{ fontSize: '20px', fontWeight: 800, color: 'var(--sa-text, #0f172a)', margin: '6px 0 4px 0' }}>
+                      Quicky Income Sources ({refundLedger?.monthLabel || 'Current Cycle'})
+                    </h2>
+                    <p style={{ margin: 0, fontSize: '13px', color: 'var(--sa-muted, #64748b)' }}>
+                      Exact net income calculated after reversing commissions on returned products and deducting delivery partner payouts.
+                    </p>
+                  </div>
+                  <div style={{ textAlign: 'right' }}>
+                    <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--sa-muted, #64748b)', textTransform: 'uppercase' }}>
+                      Total Net Platform Income
+                    </span>
+                    <div style={{ fontSize: '28px', fontWeight: 900, color: 'var(--sa-green-text, #047857)', marginTop: '2px' }}>
+                      {formatRupees(refundLedger?.summary.quickyGrossRevenuePaise ?? 0)}
+                    </div>
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(220px, 100%), 1fr))', gap: '14px' }}>
+                  <div style={{ padding: '16px', borderRadius: '12px', background: 'var(--sa-surface-subtle, #f8fafc)', border: '1px solid var(--sa-border-strong, #e2e8f0)' }}>
+                    <div style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--sa-muted, #64748b)', textTransform: 'uppercase' }}>
+                      Net Product Commissions
+                    </div>
+                    <div style={{ fontSize: '22px', fontWeight: 800, color: 'var(--sa-text, #0f172a)', marginTop: '6px' }}>
+                      {formatRupees(refundLedger?.summary.productCommissionsPaise ?? 0)}
+                    </div>
+                    <div style={{ fontSize: '11.5px', color: 'var(--sa-muted, #64748b)', marginTop: '4px' }}>
+                      Category commissions on kept products only
+                    </div>
+                  </div>
+
+                  <div style={{ padding: '16px', borderRadius: '12px', background: 'var(--sa-surface-subtle, #f8fafc)', border: '1px solid var(--sa-border-strong, #e2e8f0)' }}>
+                    <div style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--sa-muted, #64748b)', textTransform: 'uppercase' }}>
+                      Return Commissions (₹5)
+                    </div>
+                    <div style={{ fontSize: '22px', fontWeight: 800, color: 'var(--sa-text, #0f172a)', marginTop: '6px' }}>
+                      {formatRupees(refundLedger?.summary.returnCommissionPaise ?? 0)}
+                    </div>
+                    <div style={{ fontSize: '11.5px', color: 'var(--sa-muted, #64748b)', marginTop: '4px' }}>
+                      Earned on completed customer-fault returns
+                    </div>
+                  </div>
+
+                  <div style={{ padding: '16px', borderRadius: '12px', background: 'var(--sa-surface-subtle, #f8fafc)', border: '1px solid var(--sa-border-strong, #e2e8f0)' }}>
+                    <div style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--sa-muted, #64748b)', textTransform: 'uppercase' }}>
+                      Net Delivery Margin
+                    </div>
+                    <div style={{ fontSize: '22px', fontWeight: 800, color: 'var(--sa-text, #0f172a)', marginTop: '6px' }}>
+                      {formatRupees(refundLedger?.summary.deliveryMarginPaise ?? 0)}
+                    </div>
+                    <div style={{ fontSize: '11.5px', color: 'var(--sa-muted, #64748b)', marginTop: '4px' }}>
+                      {(refundLedger?.summary.deliveryMarginRawPaise ?? 0) < 0
+                        ? `Net delivery subsidy: −${formatRupees(Math.abs(refundLedger?.summary.deliveryMarginRawPaise ?? 0))}`
+                        : 'Delivery fees & pickup recoveries minus rider payouts'}
+                    </div>
+                  </div>
+
+                  <div style={{ padding: '16px', borderRadius: '12px', background: 'var(--sa-surface-subtle, #f8fafc)', border: '1px solid var(--sa-border-strong, #e2e8f0)' }}>
+                    <div style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--sa-muted, #64748b)', textTransform: 'uppercase' }}>
+                      Fault Penalty Recoveries
+                    </div>
+                    <div style={{ fontSize: '22px', fontWeight: 800, color: 'var(--sa-text, #0f172a)', marginTop: '6px' }}>
+                      {formatRupees(refundLedger?.summary.penaltyIncomePaise ?? 0)}
+                    </div>
+                    <div style={{ fontSize: '11.5px', color: 'var(--sa-muted, #64748b)', marginTop: '4px' }}>
+                      Non-pickup handover &amp; dispute penalties
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* TAB: CITY ADMIN CASH DEPOSITS (Embedded under One Finance Hub) */}
           {activeTab === 'cash_deposits' && <SuperAdminCashSettlementsPanel />}
 
@@ -1678,14 +1785,22 @@ export const SuperAdminAssistedPayoutDeskPage: React.FC<{ initialTab?: Beneficia
                       {/* Locked Payout Card */}
                       <div style={{ textAlign: 'right' }}>
                         <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--sa-muted, #64748b)', textTransform: 'uppercase' }}>
-                          🔒 Pending Payable (₹100/day + {admin.incentivePercent ?? 0}% Bonus)
+                          🔒 Exact Amount to Pay
                         </span>
                         <div style={{ fontSize: '24px', fontWeight: 800, color: admin.netLockedPayablePaise > 0 ? 'var(--sa-green-text, #047857)' : 'var(--sa-muted, #64748b)', marginTop: '2px' }}>
                           {formatRupees(admin.netLockedPayablePaise)}
                         </div>
                         <div style={{ fontSize: '11.5px', color: 'var(--sa-muted, #64748b)', marginTop: '2px' }}>
-                          {admin.eligibleDays ?? 0}d × ₹100 = {formatRupees(admin.baseRemunerationPaise ?? 0)} · Bonus: +{formatRupees(admin.incentivePaise ?? 0)} · Paid: {formatRupees(admin.alreadyDisbursedPaise)}
+                          {admin.netLockedPayablePaise > 0
+                            ? 'Net payable balance after prior payouts'
+                            : 'All settled'}
                         </div>
+                        <details style={{ marginTop: '4px', fontSize: '11px', color: 'var(--sa-muted, #64748b)' }}>
+                          <summary style={{ cursor: 'pointer', fontWeight: 600 }}>View calculation</summary>
+                          <div style={{ marginTop: '4px' }}>
+                            {admin.eligibleDays ?? 0}d × ₹100 = {formatRupees(admin.baseRemunerationPaise ?? 0)} · Bonus ({admin.incentivePercent ?? 0}%): +{formatRupees(admin.incentivePaise ?? 0)} · Paid: {formatRupees(admin.alreadyDisbursedPaise)}
+                          </div>
+                        </details>
                         <div className="sa-action-row">
                           <button
                             type="button"
@@ -1851,9 +1966,9 @@ export const SuperAdminAssistedPayoutDeskPage: React.FC<{ initialTab?: Beneficia
                   const st = seller.statutoryTax;
                   const isGst = Boolean(st?.hasGst);
                   const taxIdLabel = isGst ? 'GSTIN' : 'Enrolment ID';
-                  const taxIdValue = isGst ? (st?.gstin || '23AAAAA0000A1Z5') : (st?.enrolmentId || 'ENR-MP-470661-0012');
-                  const panVal = st?.panNumber || 'ABCDE1234F';
-                  const fyGross = st?.fyGrossSalesPaise ?? seller.grossSalesPaise;
+                  const taxIdValue = isGst ? (st?.gstin || 'Not provided') : (st?.enrolmentId || 'Not provided');
+                  const panVal = st?.panNumber || 'Not provided';
+                  const fyGross = st?.fyGrossSalesPaise ?? seller.netSalesPaise ?? seller.grossSalesPaise;
                   const exceeds5L = Boolean(st?.exceeds5LakhThreshold || fyGross > 50_000_000);
                   const pct5L = Math.min(100, Math.round((fyGross / 50_000_000) * 1000) / 10);
                   const tcsPaise = seller.tcsDeductionPaise ?? st?.tcsTotalPaise ?? 0;
@@ -1897,16 +2012,32 @@ export const SuperAdminAssistedPayoutDeskPage: React.FC<{ initialTab?: Beneficia
                         {/* Locked Payout Card */}
                         <div style={{ textAlign: 'right' }}>
                           <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--sa-muted, #64748b)', textTransform: 'uppercase' }}>
-                            🔒 Pending Payable (After Commission, TCS &amp; TDS)
+                            🔒 Exact Amount to Pay
                           </span>
                           <div style={{ fontSize: '24px', fontWeight: 800, color: seller.netLockedPayablePaise > 0 ? 'var(--sa-green-text, #047857)' : 'var(--sa-muted, #64748b)', marginTop: '2px' }}>
                             {formatRupees(seller.netLockedPayablePaise)}
                           </div>
                           <div style={{ fontSize: '11.5px', color: 'var(--sa-muted, #64748b)', marginTop: '2px' }}>
-                            Gross: {formatRupees(seller.grossSalesPaise)} · Comm: −{formatRupees(seller.commissionDeductionsPaise)}
-                            {(seller.returnAdjustmentsPaise ?? 0) > 0 ? ` · Returns: −${formatRupees(seller.returnAdjustmentsPaise ?? 0)}` : ''} · TCS: −{formatRupees(tcsPaise)} · TDS: −{formatRupees(tdsPaise)} · Paid: {formatRupees(seller.alreadyDisbursedPaise)}
-                            {(seller.negativeCarryForwardPaise ?? 0) > 0 ? ` · Debit: −${formatRupees(seller.negativeCarryForwardPaise ?? 0)}` : ''}
+                            {seller.netLockedPayablePaise > 0
+                              ? 'Net after commission, returns, taxes & penalties'
+                              : (seller.negativeCarryForwardPaise ?? 0) > 0
+                                ? `Carry-forward deduction: ${formatRupees(seller.negativeCarryForwardPaise ?? 0)}`
+                                : 'All settled'}
                           </div>
+                          <details style={{ marginTop: '4px', fontSize: '11px', color: 'var(--sa-muted, #64748b)' }}>
+                            <summary style={{ cursor: 'pointer', fontWeight: 600 }}>View deduction breakdown</summary>
+                            <div style={{ marginTop: '4px', lineHeight: 1.5 }}>
+                              Net Sales: {formatRupees(seller.netSalesPaise ?? seller.grossSalesPaise)}
+                              {(seller.returnedGrossPaise ?? 0) > 0 ? ` (Returned: −${formatRupees(seller.returnedGrossPaise ?? 0)})` : ''}
+                              {(seller.heldReturnGrossPaise ?? 0) > 0 ? ` (Return Hold: −${formatRupees(seller.heldReturnGrossPaise ?? 0)})` : ''}
+                              {' · '}Comm: −{formatRupees(seller.commissionDeductionsPaise)}
+                              {tcsPaise > 0 ? ` · TCS (0.5%): −${formatRupees(tcsPaise)}` : ''}
+                              {tdsPaise > 0 ? ` · TDS (0.1%): −${formatRupees(tdsPaise)}` : ''}
+                              {seller.penaltyDeductionsPaise > 0 ? ` · Fault/Penalty: −${formatRupees(seller.penaltyDeductionsPaise)}` : ''}
+                              {seller.alreadyDisbursedPaise > 0 ? ` · Paid: −${formatRupees(seller.alreadyDisbursedPaise)}` : ''}
+                              {' · '}{st?.fyLabel || 'FY'} Sales: {formatRupees(fyGross)} ({pct5L}% of ₹5L{exceeds5L ? ', TDS active' : ''})
+                            </div>
+                          </details>
                           <div className="sa-action-row">
                             <button
                               type="button"
@@ -1946,54 +2077,6 @@ export const SuperAdminAssistedPayoutDeskPage: React.FC<{ initialTab?: Beneficia
                               </button>
                             )}
                           </div>
-                        </div>
-                      </div>
-
-                      {/* Statutory ₹5,00,000 Threshold & TCS/TDS Strip */}
-                      <div
-                        style={{
-                          marginTop: '14px',
-                          padding: '10px 14px',
-                          backgroundColor: exceeds5L ? '#faf5ff' : '#f0f9ff',
-                          borderRadius: '10px',
-                          border: `1px solid ${exceeds5L ? '#d8b4fe' : '#bae6fd'}`,
-                          display: 'flex',
-                          flexWrap: 'wrap',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: '12px',
-                          fontSize: '12px',
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                          <strong style={{ color: '#0f172a' }}>
-                            {st?.fyLabel || 'FY 2026-27'} Sales vs ₹5,00,000 Threshold (Sec 194-O):
-                          </strong>
-                          <span style={{ fontWeight: 800, color: exceeds5L ? '#7e22ce' : '#0369a1' }}>
-                            {formatRupees(fyGross)} / ₹5,00,000.00 ({pct5L}%)
-                          </span>
-                          <span
-                            style={{
-                              padding: '2px 8px',
-                              borderRadius: '999px',
-                              fontSize: '11px',
-                              fontWeight: 800,
-                              backgroundColor: exceeds5L ? '#f3e8ff' : '#dcfce7',
-                              color: exceeds5L ? '#7e22ce' : '#166534',
-                            }}
-                          >
-                            {exceeds5L ? '⚡ >₹5L: 0.1% TDS Deducted' : '✓ ≤₹5L: 0% TDS Exempt'}
-                          </span>
-                        </div>
-                        <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', color: '#334155' }}>
-                          <span>
-                            <strong>GSTR-8 TCS (0.5%):</strong>{' '}
-                            {isGst ? formatRupees(tcsPaise) : '₹0.00 (Enrolment ID Exempt)'}
-                          </span>
-                          <span>
-                            <strong>Sec 194-O TDS (0.1%):</strong>{' '}
-                            {exceeds5L ? formatRupees(tdsPaise) : '₹0.00 (Below ₹5L)'}
-                          </span>
                         </div>
                       </div>
 
@@ -2051,14 +2134,24 @@ export const SuperAdminAssistedPayoutDeskPage: React.FC<{ initialTab?: Beneficia
                       {/* Locked Payout Card */}
                       <div style={{ textAlign: 'right' }}>
                         <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--sa-muted, #64748b)', textTransform: 'uppercase' }}>
-                          🔒 Pending Payable (Distance Payouts)
+                          🔒 Exact Amount to Pay
                         </span>
                         <div style={{ fontSize: '24px', fontWeight: 800, color: partner.netLockedPayablePaise > 0 ? 'var(--sa-green-text, #047857)' : 'var(--sa-muted, #64748b)', marginTop: '2px' }}>
                           {formatRupees(partner.netLockedPayablePaise)}
                         </div>
                         <div style={{ fontSize: '11.5px', color: 'var(--sa-muted, #64748b)', marginTop: '2px' }}>
-                          Gross Trips: {formatRupees(partner.grossEarningsPaise)} · Paid: {formatRupees(partner.alreadyDisbursedPaise)}
+                          {partner.netLockedPayablePaise > 0
+                            ? 'Net payable after deductions & prior payouts'
+                            : 'All settled'}
                         </div>
+                        <details style={{ marginTop: '4px', fontSize: '11px', color: 'var(--sa-muted, #64748b)' }}>
+                          <summary style={{ cursor: 'pointer', fontWeight: 600 }}>View calculation</summary>
+                          <div style={{ marginTop: '4px' }}>
+                            Earned: {formatRupees(partner.grossEarningsPaise)}
+                            {partner.penaltyDeductionsPaise > 0 ? ` · Penalties: −${formatRupees(partner.penaltyDeductionsPaise)}` : ''}
+                            {partner.alreadyDisbursedPaise > 0 ? ` · Paid: −${formatRupees(partner.alreadyDisbursedPaise)}` : ''}
+                          </div>
+                        </details>
                         <div className="sa-action-row">
                           <button
                             type="button"
@@ -2212,7 +2305,7 @@ export const SuperAdminAssistedPayoutDeskPage: React.FC<{ initialTab?: Beneficia
                 </div>
 
                 {/* 3 Statutory Rule Cards */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '14px', marginTop: '18px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))', gap: '14px', marginTop: '18px' }}>
                   <div style={{ padding: '14px', borderRadius: '12px', backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', fontSize: '12px', lineHeight: 1.5 }}>
                     <strong style={{ color: '#0f172a', display: 'block', marginBottom: '4px' }}>
                       1. How We Detect Seller Earnings &gt; ₹5,00,000 (Sec 194-O)
@@ -2267,9 +2360,9 @@ export const SuperAdminAssistedPayoutDeskPage: React.FC<{ initialTab?: Beneficia
                     {filteredSellers.map((seller) => {
                       const st = seller.statutoryTax;
                       const isGst = Boolean(st?.hasGst);
-                      const idVal = isGst ? (st?.gstin || '23AAAAA0000A1Z5') : (st?.enrolmentId || 'ENR-MP-470661-0012');
-                      const panVal = st?.panNumber || 'ABCDE1234F';
-                      const rawFy = st?.fyGrossSalesPaise ?? seller.grossSalesPaise;
+                      const idVal = isGst ? (st?.gstin || 'Not provided') : (st?.enrolmentId || 'Not provided');
+                      const panVal = st?.panNumber || 'Not provided';
+                      const rawFy = st?.fyGrossSalesPaise ?? seller.netSalesPaise ?? seller.grossSalesPaise;
                       const effectiveFy = simulateAbove5Lakh ? Math.max(rawFy, 54_500_000) : rawFy;
                       const isAbove5L = effectiveFy > 50_000_000;
                       const pct = Math.min(100, Math.round((effectiveFy / 50_000_000) * 1000) / 10);
@@ -2480,7 +2573,7 @@ export const SuperAdminAssistedPayoutDeskPage: React.FC<{ initialTab?: Beneficia
                   {formatRupees(payoutModalData.netLockedPayablePaise)}
                 </div>
                 <div style={{ fontSize: '11px', color: '#047857' }}>
-                  Computed after 5% platform deduction, city commissions & verified penalty adjustments.
+                  Exact payable amount after deducting all applicable commissions, returns, taxes, and fault/penalty adjustments.
                 </div>
               </div>
               <button

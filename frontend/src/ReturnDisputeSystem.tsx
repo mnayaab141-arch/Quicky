@@ -2361,7 +2361,7 @@ export const CityAdminDisputeArbitrationPanel: React.FC<{
           </div>
 
           {/* Side-by-Side Gallery */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 16 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(320px, 100%), 1fr))', gap: 16 }}>
             {/* Seller 5 Pre-Dispatch Inspection Photos */}
             <div
               style={{
@@ -2501,7 +2501,7 @@ export const CityAdminDisputeArbitrationPanel: React.FC<{
               gap: 14,
             }}
           >
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 14 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))', gap: 14 }}>
               <label className="ca-return-field">
                 <span className="ca-return-field-label">1. City Admin Decision *</span>
                 <select
@@ -2544,6 +2544,9 @@ export const CityAdminDisputeArbitrationPanel: React.FC<{
                     onChange={(e) => setPenaltyRupees(e.target.value)}
                     placeholder="0"
                   />
+                  <span style={{ fontSize: 11, color: 'var(--ca-amber-text, #B45309)', marginTop: 4, display: 'block', fontWeight: 600 }}>
+                    Return pickup fee ({formatRupees(1000 + Math.ceil(Math.max(0, (selectedDispute.order.deliveryDistanceKm ?? 0) - 3)) * 500)}) is automatically deducted from the Seller&apos;s payout.
+                  </span>
                 </label>
               )}
             </div>
@@ -2774,7 +2777,7 @@ export const DeliveryPartnerPaySlipPanel: React.FC = () => {
             Delivery Partner Monthly Payout &amp; Earnings ({data.monthLabel})
           </h3>
           <p style={{ margin: '4px 0 0', fontSize: 12, color: 'var(--dp-text-muted, #64748B)' }}>
-            Customer delivery fee is ₹15. Guaranteed per-trip earnings with zero rider penalties.
+            Distance-based trip payouts (₹15 up to 3 km + ₹5/started km · ₹35 per reverse pickup).
           </p>
         </div>
       </div>
@@ -2795,13 +2798,13 @@ export const DeliveryPartnerPaySlipPanel: React.FC = () => {
             {data.completedDeliveriesCount} <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--dp-text-muted, #64748B)' }}>trips</span>
           </div>
           <div style={{ fontSize: 11, color: 'var(--dp-text-muted, #64748B)', marginTop: 2 }}>
-            ₹30 per forward / ₹35 per return
+            Distance payout + ₹35 reverse bonus
           </div>
         </div>
 
         <div style={{ padding: 16, borderRadius: 12, background: 'var(--dp-surface-purple, #FAF5FF)', border: '1.5px solid var(--dp-surface-purple-border, #D8B4FE)' }}>
           <div style={{ fontSize: 12, color: 'var(--dp-surface-purple-text, #6B21A8)', fontWeight: 700 }}>
-            Pending Payable Balance
+            Exact Net Payable Balance
           </div>
           <div style={{ fontSize: 24, fontWeight: 900, color: data.netSettlementPaise === 0 ? 'var(--dp-surface-green-text, #16A34A)' : 'var(--dp-surface-purple-text, #4A0E4E)', marginTop: 4 }}>
             {formatRupees(data.netSettlementPaise)}
@@ -2809,7 +2812,9 @@ export const DeliveryPartnerPaySlipPanel: React.FC = () => {
           <div style={{ fontSize: 11, color: data.netSettlementPaise === 0 ? 'var(--dp-surface-green-text, #16A34A)' : 'var(--dp-surface-purple-text, #6B21A8)', fontWeight: 700, marginTop: 2 }}>
             {data.netSettlementPaise === 0 && (data.alreadyDisbursedPaise ?? 0) > 0
               ? '✓ All Paid by Super Admin'
-              : 'Direct Bank / UPI Disbursement'}
+              : data.totalPenaltyDeductionsPaise > 0
+                ? 'After applicable deductions'
+                : 'Direct Bank / UPI Disbursement'}
           </div>
         </div>
 
@@ -2819,9 +2824,6 @@ export const DeliveryPartnerPaySlipPanel: React.FC = () => {
           </div>
           <div style={{ fontSize: 24, fontWeight: 900, color: 'var(--dp-surface-green-text, #15803D)', marginTop: 4 }}>
             {formatRupees(data.alreadyDisbursedPaise ?? 0)}
-          </div>
-          <div style={{ fontSize: 11, color: 'var(--dp-surface-green-text, #166534)', fontWeight: 600, marginTop: 2, opacity: 0.9 }}>
-            Gross Earned: {formatRupees(data.grossDeliveryEarningsPaise)}
           </div>
         </div>
       </div>
@@ -3426,19 +3428,19 @@ export const SuperAdminRefundsAndSettlementsView: React.FC = () => {
         </div>
       )}
 
-      {/* Platform Financial & Quicky Gross Revenue Summary (PRD Super Admin §10) */}
+      {/* Platform Financial & Quicky Net Income Summary */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>
         <div style={{ padding: 14, borderRadius: 12, background: 'var(--sa-surface, #FFFFFF)', border: '1px solid var(--sa-border, #E2E8F0)' }}>
-          <div style={{ fontSize: 12, color: 'var(--sa-muted, #64748B)', fontWeight: 600 }}>Gross Merchandise Sales</div>
+          <div style={{ fontSize: 12, color: 'var(--sa-muted, #64748B)', fontWeight: 600 }}>Net Merchandise Sales</div>
           <div style={{ fontSize: 19, fontWeight: 800, color: 'var(--sa-text, #0F172A)', marginTop: 4 }}>{formatRupees(ledger.summary.grossSalesPaise)}</div>
         </div>
         <div style={{ padding: 14, borderRadius: 12, background: 'var(--sa-plum-soft, #EEF2FF)', border: '1px solid var(--sa-border-strong, #C7D2FE)' }}>
-          <div style={{ fontSize: 12, color: 'var(--sa-plum, #3730A3)', fontWeight: 700 }}>Quicky Gross Revenue</div>
+          <div style={{ fontSize: 12, color: 'var(--sa-plum, #3730A3)', fontWeight: 700 }}>Quicky Net Income</div>
           <div style={{ fontSize: 19, fontWeight: 800, color: 'var(--sa-text, #4338CA)', marginTop: 4 }}>
             {formatRupees(ledger.summary.quickyGrossRevenuePaise ?? ledger.summary.platformCommissionsPaise)}
           </div>
           <div style={{ fontSize: 10.5, color: 'var(--sa-muted, #4338CA)' }}>
-            Comm: {formatRupees(ledger.summary.productCommissionsPaise ?? ledger.summary.platformCommissionsPaise)} · Del Margin: {formatRupees(ledger.summary.deliveryMarginPaise ?? 0)}
+            After return reversals &amp; rider payouts
           </div>
         </div>
         <div style={{ padding: 14, borderRadius: 12, background: 'var(--sa-red-soft, #FEF2F2)', border: '1px solid var(--sa-red-border, #FECACA)' }}>
@@ -3466,7 +3468,7 @@ export const SuperAdminRefundsAndSettlementsView: React.FC = () => {
       {/* All-Role Bank Details & Payable Amounts Snapshot (Sellers, City Admins, Delivery Partners) */}
       <div style={{ padding: 16, borderRadius: 12, background: 'var(--sa-surface, #FFFFFF)', border: '1px solid var(--sa-border, #E2E8F0)', color: 'var(--sa-text, #0F172A)', display: 'grid', gap: 14 }}>
         <h4 style={{ margin: 0, fontSize: 15, color: 'var(--sa-text, #0F172A)' }}>
-          🏦 Beneficiary Bank Details &amp; Reflected Payable Amounts (Sellers, City Admins &amp; Delivery Partners)
+          🏦 Beneficiary Bank Details &amp; Exact Net Payable Amounts
         </h4>
 
         {/* Sellers */}
@@ -3488,7 +3490,7 @@ export const SuperAdminRefundsAndSettlementsView: React.FC = () => {
                     Payable: {formatRupees(s.netSettlementPaise)}
                   </div>
                   <div style={{ fontSize: 11, color: 'var(--sa-muted, #64748B)' }}>
-                    Gross {formatRupees(s.grossMonthlyPayoutPaise)} − Comm {formatRupees(s.platformCommissionPaise)}{s.returnAdjustmentsPaise ? ` − Ret Adj ${formatRupees(s.returnAdjustmentsPaise)}` : ''} − Pen {formatRupees(s.penaltyDeductionsPaise)}
+                    Net after all deductions
                   </div>
                 </div>
               </div>
@@ -3516,7 +3518,7 @@ export const SuperAdminRefundsAndSettlementsView: React.FC = () => {
                       Payable: {formatRupees(c.netSettlementPaise)}
                     </div>
                     <div style={{ fontSize: 11, color: 'var(--sa-muted, #64748B)' }}>
-                      {c.eligibleDays}d × ₹100 = {formatRupees(c.baseRemunerationPaise)} + {c.incentivePercent}% ({c.ratingStars ? `${c.ratingStars}★` : 'Unrated'}) − Paid {formatRupees(c.alreadyDisbursedPaise)}
+                      Net balance payable
                     </div>
                   </div>
                 </div>
@@ -3544,7 +3546,7 @@ export const SuperAdminRefundsAndSettlementsView: React.FC = () => {
                     Payable: {formatRupees(p.netSettlementPaise)}
                   </div>
                   <div style={{ fontSize: 11, color: 'var(--sa-muted, #64748B)' }}>
-                    Earned: {formatRupees(p.grossDeliveryEarningsPaise)} · Disbursed: {formatRupees(p.alreadyDisbursedPaise ?? 0)}
+                    Net balance payable
                   </div>
                 </div>
               </div>

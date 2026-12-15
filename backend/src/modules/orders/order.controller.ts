@@ -50,8 +50,9 @@ import {
   syncLegacyReturnRequestSnapshot,
 } from './returnPolicy.js';
 import { DeliveryPartnerApplication } from '../cityAdmin/deliveryPartnerApplication.model.js';
-import { createOrder, computePartnerTripPayoutPaise, PARTNER_PAYOUT_FULFILMENT_STATUSES, resolveOrderPartnerPayoutPaise } from './order.service.js';
+import { createOrder, PARTNER_PAYOUT_FULFILMENT_STATUSES, resolveOrderPartnerPayoutPaise } from './order.service.js';
 import { PayoutRecord } from '../superAdmin/payoutRecord.model.js';
+import { computePartnerSettlement } from '../superAdmin/settlementCalculator.js';
 import { calculateRiderPickupRoute, isValidCoordinatePair } from './deliveryPricing.service.js';
 import { enqueueOrderStatusNotification } from '../notifications/orderNotification.service.js';
 import { CustomerNotification } from '../notifications/customerNotification.model.js';
@@ -1535,19 +1536,30 @@ export const getPartnerProfile: RequestHandler = async (req, res) => {
       $or: [
         { 'deliveryPartner.userId': partnerId },
         { 'returnRequest.reverseDeliveryPartner.userId': partnerId },
+        { 'returnRequests.reverseDeliveryPartner.userId': partnerId },
       ],
       fulfilmentStatus: { $in: PARTNER_PAYOUT_FULFILMENT_STATUSES },
-    }).select('deliveryPartnerPayoutPaise deliveryPricingSnapshot fulfilmentStatus').lean(),
+    }).select('deliveryPartnerPayoutPaise deliveryPricingSnapshot fulfilmentStatus deliveryPartner returnRequest returnRequests').lean(),
     PayoutRecord.find({
       beneficiaryId: partnerId,
       beneficiaryType: 'delivery_partner',
       status: { $in: ['disbursed', 'settled'] },
-    }).select('netPaidPaise').lean(),
+    }).select('netPaidPaise beneficiaryId beneficiaryType').lean(),
   ]);
+  const partnerPenalties = await PenaltyLedger.find({
+    partyType: 'delivery_partner',
+    partyId: partnerId,
+  }).lean();
   const unremittedCashPaise = unremittedOrders.reduce((acc, curr) => acc + (curr.totalPaise || 0), 0);
-  const grossEarningsPaise = completedForPay.reduce((sum, o) => sum + computePartnerTripPayoutPaise(o), 0);
-  const alreadyDisbursedPaise = pastPayouts.reduce((sum, p) => sum + (p.netPaidPaise || 0), 0);
-  const pendingPayoutPaise = Math.max(0, grossEarningsPaise - alreadyDisbursedPaise);
+  const partnerPayCalc = computePartnerSettlement({
+    partnerId: String(partner._id),
+    orders: completedForPay as any[],
+    penalties: partnerPenalties,
+    disbursedPayouts: pastPayouts,
+  });
+  const grossEarningsPaise = partnerPayCalc.grossEarningsPaise;
+  const alreadyDisbursedPaise = partnerPayCalc.alreadyDisbursedPaise;
+  const pendingPayoutPaise = partnerPayCalc.netLockedPayablePaise;
 
   sendData(res, {
     _id: String(partner._id),
@@ -2597,15 +2609,16 @@ export const updatePartnerReverseOrderStatus: RequestHandler = async (req, res) 
 
 export const getPartnerSettlements: RequestHandler = async (req, res) => {
   const partnerId = authenticatedUserId(req);
-  const [completedOrders, disbursedPayouts] = await Promise.all([
+  const [completedOrders, disbursedPayouts, partnerPenalties] = await Promise.all([
     Order.find({
       $or: [
         { 'deliveryPartner.userId': partnerId },
         { 'returnRequest.reverseDeliveryPartner.userId': partnerId },
+        { 'returnRequests.reverseDeliveryPartner.userId': partnerId },
       ],
       fulfilmentStatus: { $in: PARTNER_PAYOUT_FULFILMENT_STATUSES },
     })
-      .select('orderReference totalPaise deliveryFeePaise deliveryDistanceKm deliveryPartnerPayoutPaise deliveryPricingSnapshot fulfilmentStatus updatedAt createdAt')
+      .select('orderReference totalPaise deliveryFeePaise deliveryDistanceKm deliveryPartnerPayoutPaise deliveryPricingSnapshot fulfilmentStatus deliveryPartner returnRequest returnRequests updatedAt createdAt')
       .sort({ updatedAt: -1 })
       .lean(),
     PayoutRecord.find({
@@ -2614,25 +2627,30 @@ export const getPartnerSettlements: RequestHandler = async (req, res) => {
       status: { $in: ['disbursed', 'settled'] },
     })
       .sort({ disbursedAt: -1, createdAt: -1 })
-      .limit(25)
+      .lean(),
+    PenaltyLedger.find({
+      partyType: 'delivery_partner',
+      partyId: partnerId,
+    })
+      .sort({ createdAt: -1 })
       .lean(),
   ]);
 
-  const grossDeliveryEarningsPaise = completedOrders.reduce((sum, o) => sum + computePartnerTripPayoutPaise(o), 0);
-
-  // 100% Penalty-Free Policy: No penalties or fines are ever levied on delivery partners
-  const totalPenaltyDeductionsPaise = 0;
-  const alreadyDisbursedPaise = disbursedPayouts.reduce((sum, p) => sum + (p.netPaidPaise || 0), 0);
-  const netSettlementPaise = Math.max(0, grossDeliveryEarningsPaise - totalPenaltyDeductionsPaise - alreadyDisbursedPaise);
+  const partnerCalc = computePartnerSettlement({
+    partnerId: String(partnerId),
+    orders: completedOrders as any[],
+    penalties: partnerPenalties,
+    disbursedPayouts,
+  });
 
   sendData(res, {
     monthLabel: new Date().toLocaleString('en-IN', { month: 'long', year: 'numeric' }),
-    completedDeliveriesCount: completedOrders.length,
-    grossDeliveryEarningsPaise,
-    totalPenaltyDeductionsPaise,
-    alreadyDisbursedPaise,
-    netSettlementPaise,
-    payoutHistory: disbursedPayouts.map((p) => ({
+    completedDeliveriesCount: partnerCalc.tripsCompleted,
+    grossDeliveryEarningsPaise: partnerCalc.grossEarningsPaise,
+    totalPenaltyDeductionsPaise: partnerCalc.penaltyDeductionsPaise,
+    alreadyDisbursedPaise: partnerCalc.alreadyDisbursedPaise,
+    netSettlementPaise: partnerCalc.netLockedPayablePaise,
+    payoutHistory: disbursedPayouts.slice(0, 25).map((p) => ({
       _id: String(p._id),
       payoutReference: p.payoutReference,
       netPaidPaise: p.netPaidPaise,
@@ -2641,14 +2659,22 @@ export const getPartnerSettlements: RequestHandler = async (req, res) => {
       disbursedAt: p.disbursedAt || p.createdAt,
       status: p.status,
     })),
-    completedTrips: completedOrders.map((o) => ({
+    completedTrips: partnerCalc.partnerOrders.map(({ order: o, payoutPaise }) => ({
       orderId: String(o._id),
       orderReference: o.orderReference,
       fulfilmentStatus: o.fulfilmentStatus,
-      payoutPaise: computePartnerTripPayoutPaise(o),
+      payoutPaise,
       completedAt: o.updatedAt ?? o.createdAt,
     })),
-    penalties: [] as Array<any>,
+    penalties: partnerCalc.activePenalties.map((p: any) => ({
+      _id: String(p._id),
+      orderId: String(p.orderId),
+      orderReference: p.orderReference,
+      penaltyAmountPaise: p.penaltyAmountPaise,
+      reason: p.reason,
+      settlementStatus: p.settlementStatus,
+      createdAt: p.createdAt,
+    })),
   });
 };
 

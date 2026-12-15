@@ -4,21 +4,27 @@ import mongoose from 'mongoose';
 import { randomBytes } from 'node:crypto';
 import { User } from '../auth/user.model.js';
 import { Order } from '../orders/order.model.js';
-import { INACTIVE_ITEM_STATUSES } from '../orders/orderItemProcessing.js';
-import { calculateSellerCommissionPaise } from '../catalog/commissionRates.js';
-import { computePartnerTripPayoutPaise, PARTNER_PAYOUT_FULFILMENT_STATUSES, resolveOrderPartnerPayoutPaise } from '../orders/order.service.js';
+import { PARTNER_PAYOUT_FULFILMENT_STATUSES } from '../orders/order.service.js';
 import { PenaltyLedger } from '../orders/penaltyLedger.model.js';
 import { PayoutRecord } from './payoutRecord.model.js';
 import { SellerApplication } from '../seller/sellerApplication.model.js';
 import { Seller } from '../../models/Seller.js';
 import { DeliveryPartner } from '../../models/DeliveryPartner.js';
-import { computeSellerStatutoryTaxSummary, getIndianFinancialYearBounds } from '../catalog/pricingTaxEngine.js';
 import { DeliveryPartnerApplication } from '../cityAdmin/deliveryPartnerApplication.model.js';
 import { authenticatedUserId } from '../../utils/authenticatedUser.js';
 import { sendData } from '../../utils/apiResponse.js';
 import { AppError } from '../../utils/AppError.js';
 import { AuditLog } from '../audit/auditLog.model.js';
 import { decryptBankAccountNumber } from '../../utils/bankCrypto.js';
+import {
+  POST_DELIVERY_FULFILMENT_STATUSES,
+  computePartnerSettlement,
+  computeSellerReturnAdjustmentForOrder,
+  computeSellerSettlement,
+  type SettlementOrderLike,
+} from './settlementCalculator.js';
+
+export { computeSellerReturnAdjustmentForOrder };
 
 function generatePayoutReference(): string {
   const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
@@ -163,105 +169,13 @@ export function resolveSuperAdminBankAccount(
   };
 }
 
-const COMPLETED_FULFILMENT_STATUSES = [
-  'delivered',
-  'completed',
-  'return_delivered_to_seller',
-  'ready_for_refund',
-  'refund_completed',
-] as const;
+const COMPLETED_FULFILMENT_STATUSES = POST_DELIVERY_FULFILMENT_STATUSES;
 
-interface CompletedOrderLean {
+type CompletedOrderLean = SettlementOrderLike & {
   _id: mongoose.Types.ObjectId;
   orderReference: string;
-  subtotalPaise?: number;
-  totalPaise?: number;
-  deliveryFeePaise?: number;
-  deliveryDistanceKm?: number;
-  deliveryPartnerPayoutPaise?: number;
-  deliveryPricingSnapshot?: { deliveryPartnerPayoutPaise?: number };
-  fulfilmentStatus: string;
-  paymentStatus: string;
-  address?: { city?: string };
-  items?: Array<{
-    productId?: mongoose.Types.ObjectId;
-    sellerId?: mongoose.Types.ObjectId;
-    lineTotalPaise?: number;
-    commissionPaise?: number;
-    quantity?: number;
-    productName: string;
-  }>;
-  sellerPickup?: { sellerId?: mongoose.Types.ObjectId };
-  deliveryPartner?: { userId?: mongoose.Types.ObjectId };
-  returnRequest?: {
-    productId?: mongoose.Types.ObjectId;
-    sellerId?: mongoose.Types.ObjectId;
-    eligibleAmountPaise?: number;
-    status?: string;
-    refund?: { refundAmountPaise?: number };
-    reverseDeliveryPartner?: { userId?: mongoose.Types.ObjectId };
-  };
-  returnRequests?: Array<{
-    productId?: mongoose.Types.ObjectId;
-    sellerId?: mongoose.Types.ObjectId;
-    eligibleAmountPaise?: number;
-    status?: string;
-    refund?: { refundAmountPaise?: number };
-  }>;
   createdAt: Date;
-}
-
-/**
- * PRD Return Policy §16 & Seller Policy §21:
- * When a Seller's product is returned and refunded, reverse its original net Seller payout
- * (product price minus reversed commission) against settlements.
- */
-export function computeSellerReturnAdjustmentForOrder(order: CompletedOrderLean, sellerId: string): {
-  returnedGrossPaise: number;
-  reversedCommissionPaise: number;
-  netReturnAdjustmentPaise: number;
-} {
-  const refundedEntries = (order.returnRequests?.length
-    ? order.returnRequests
-    : order.returnRequest
-      ? [order.returnRequest]
-      : []
-  ).filter((r) => r.status === 'refund_completed' || order.fulfilmentStatus === 'refund_completed');
-
-  if (refundedEntries.length === 0) {
-    return { returnedGrossPaise: 0, reversedCommissionPaise: 0, netReturnAdjustmentPaise: 0 };
-  }
-
-  let returnedGrossPaise = 0;
-  let reversedCommissionPaise = 0;
-
-  for (const ret of refundedEntries) {
-    const matchedItem = (order.items || []).find(
-      (it) =>
-        (!ret.productId || String(it.productId) === String(ret.productId)) &&
-        ((it.sellerId && String(it.sellerId) === sellerId) ||
-          (!it.sellerId && order.sellerPickup?.sellerId && String(order.sellerPickup.sellerId) === sellerId)),
-    );
-    const belongsToSeller =
-      Boolean(matchedItem) ||
-      (ret.sellerId && String(ret.sellerId) === sellerId) ||
-      (!ret.sellerId && order.sellerPickup?.sellerId && String(order.sellerPickup.sellerId) === sellerId);
-    if (!belongsToSeller) continue;
-
-    const gross = ret.eligibleAmountPaise ?? matchedItem?.lineTotalPaise ?? order.subtotalPaise ?? 0;
-    const comm = matchedItem
-      ? calculateSellerCommissionPaise([matchedItem], 0)
-      : calculateSellerCommissionPaise([], gross);
-    returnedGrossPaise += gross;
-    reversedCommissionPaise += comm;
-  }
-
-  return {
-    returnedGrossPaise,
-    reversedCommissionPaise,
-    netReturnAdjustmentPaise: Math.max(0, returnedGrossPaise - reversedCommissionPaise),
-  };
-}
+};
 
 export const getSuperAdminCityAdminSettlements: RequestHandler = async (_req, res) => {
   const cityAdmins = await User.find({ role: 'city_admin' })
@@ -442,109 +356,38 @@ export const getSuperAdminSellerSettlements: RequestHandler = async (_req, res) 
   ]);
 
   const sellerProfileByUserId = new Map(sellerProfiles.map((sp) => [String(sp.userId), sp]));
-  const { fyStart, fyEnd } = getIndianFinancialYearBounds();
 
-  const allCompletedOrders = await Order.find({
-    fulfilmentStatus: { $in: COMPLETED_FULFILMENT_STATUSES },
-    paymentStatus: { $in: ['confirmed', 'refunded'] },
-  })
-    .sort({ createdAt: -1 })
-    .lean<CompletedOrderLean[]>();
-
-  const allDisbursedPayouts = await PayoutRecord.find({
-    beneficiaryType: 'seller',
-    status: { $in: ['disbursed', 'settled'] },
-  }).lean();
-
-  const penalties = await PenaltyLedger.find({ partyType: 'seller' }).lean();
+  const [allCompletedOrders, allDisbursedPayouts, penalties] = await Promise.all([
+    Order.find({
+      fulfilmentStatus: { $in: COMPLETED_FULFILMENT_STATUSES },
+      paymentStatus: { $in: ['confirmed', 'refunded'] },
+    })
+      .sort({ createdAt: -1 })
+      .lean<CompletedOrderLean[]>(),
+    PayoutRecord.find({
+      beneficiaryType: 'seller',
+      status: { $in: ['disbursed', 'settled'] },
+    })
+      .sort({ disbursedAt: -1, createdAt: -1 })
+      .lean(),
+    PenaltyLedger.find({ partyType: 'seller' }).lean(),
+  ]);
 
   const results = sellers.map((seller) => {
     const sId = String(seller._id);
     const app = sellerApps.find((a) => String(a.sellerId) === sId || a.phoneE164 === seller.phoneE164);
     const profile = sellerProfileByUserId.get(sId);
 
-    let grossSalesPaise = 0;
-    let commissionDeductionsPaise = 0;
-    let returnAdjustmentsPaise = 0;
-    let fyOrdersGrossPaise = 0;
-    let unitsSold = 0;
-    const sellerOrdersList: Array<{ orderReference: string; itemTotalPaise: number; productName: string }> = [];
-
-    for (const order of allCompletedOrders) {
-      let orderMatched = false;
-      let orderSellerGross = 0;
-      const sellerItems: NonNullable<CompletedOrderLean['items']> = [];
-
-      for (const item of order.items || []) {
-        if (INACTIVE_ITEM_STATUSES.has((item as any).itemStatus || '')) continue;
-        if (item.sellerId && String(item.sellerId) === sId) {
-          const itemLine = item.lineTotalPaise || 0;
-          grossSalesPaise += itemLine;
-          orderSellerGross += itemLine;
-          unitsSold += item.quantity || 1;
-          sellerItems.push(item);
-          orderMatched = true;
-          sellerOrdersList.push({
-            orderReference: order.orderReference,
-            itemTotalPaise: itemLine,
-            productName: item.productName,
-          });
-        }
-      }
-      if (!orderMatched && order.sellerPickup?.sellerId && String(order.sellerPickup.sellerId) === sId) {
-        const sub = order.subtotalPaise || 0;
-        grossSalesPaise += sub;
-        orderSellerGross += sub;
-        sellerOrdersList.push({
-          orderReference: order.orderReference,
-          itemTotalPaise: sub,
-          productName: order.items?.[0]?.productName || 'Order items',
-        });
-      }
-      if (orderSellerGross > 0) {
-        commissionDeductionsPaise += calculateSellerCommissionPaise(sellerItems, orderMatched ? 0 : orderSellerGross);
-        const returnAdj = computeSellerReturnAdjustmentForOrder(order, sId);
-        returnAdjustmentsPaise += returnAdj.netReturnAdjustmentPaise;
-        // Reversed commission on returned items is also removed from commission total
-        commissionDeductionsPaise = Math.max(0, commissionDeductionsPaise - returnAdj.reversedCommissionPaise);
-        const createdDate = new Date(order.createdAt);
-        if (createdDate >= fyStart && createdDate <= fyEnd) {
-          fyOrdersGrossPaise += Math.max(0, orderSellerGross - returnAdj.returnedGrossPaise);
-        }
-      }
-    }
-
-    const fyGrossSalesPaise = Math.max(fyOrdersGrossPaise, Math.max(0, grossSalesPaise - returnAdjustmentsPaise));
-    const statutoryTax = computeSellerStatutoryTaxSummary({
-      fyGrossSalesPaise,
-      periodGrossSalesPaise: Math.max(0, grossSalesPaise - returnAdjustmentsPaise),
-      hasGst: profile?.taxDetails?.hasGst,
-      gstin: profile?.taxDetails?.gstin,
-      enrolmentId: profile?.taxDetails?.enrolmentId,
-      panNumber: profile?.taxDetails?.panNumber,
+    const calc = computeSellerSettlement({
+      sellerId: sId,
+      sellerPhoneE164: seller.phoneE164,
+      orders: allCompletedOrders,
+      penalties,
+      disbursedPayouts: allDisbursedPayouts,
+      taxDetails: profile?.taxDetails,
     });
 
-    const tcsDeductionPaise = statutoryTax.tcsTotalPaise;
-    const tdsDeductionPaise = statutoryTax.tds194OPaise;
-
-    const grossArtisanSharePaise = Math.max(
-      0,
-      grossSalesPaise - commissionDeductionsPaise - tcsDeductionPaise - tdsDeductionPaise,
-    );
-
-    const sellerPenalties = penalties.filter(
-      (p) => String(p.partyId) === sId && p.settlementStatus !== 'WAIVED',
-    );
-    const penaltyDeductionsPaise = sellerPenalties.reduce((sum, p) => sum + (p.penaltyAmountPaise || 0), 0);
-
-    const disbursedPayouts = allDisbursedPayouts.filter(
-      (p) => String(p.beneficiaryId) === sId,
-    );
-    const alreadyDisbursedPaise = disbursedPayouts.reduce((sum, p) => sum + (p.netPaidPaise || 0), 0);
-
-    const rawNetBalance = grossArtisanSharePaise - returnAdjustmentsPaise - penaltyDeductionsPaise - alreadyDisbursedPaise;
-    const netLockedPayablePaise = Math.max(0, rawNetBalance);
-    const negativeCarryForwardPaise = rawNetBalance < 0 ? Math.abs(rawNetBalance) : 0;
+    const disbursedPayouts = allDisbursedPayouts.filter((p) => String(p.beneficiaryId) === sId);
 
     const bankAccount = resolveSuperAdminBankAccount(
       [seller.bankAccount, profile?.bankDetails],
@@ -559,18 +402,21 @@ export const getSuperAdminSellerSettlements: RequestHandler = async (_req, res) 
       fssaiNumber: profile?.supplierDetails?.fssaiNumber || app?.fssaiRegistrationNumber || null,
       phoneE164: seller.phoneE164,
       city: profile?.pickupAddress?.city || app?.city || seller.assignedCity || 'Damoh',
-      unitsSold,
-      grossSalesPaise,
-      commissionDeductionsPaise, // PRD category-wise commission
-      returnAdjustmentsPaise, // PRD §16 negative return adjustments
-      negativeCarryForwardPaise,
-      tcsDeductionPaise,
-      tdsDeductionPaise,
-      statutoryTax,
-      grossArtisanSharePaise,
-      penaltyDeductionsPaise,
-      alreadyDisbursedPaise,
-      netLockedPayablePaise, // non-editable
+      unitsSold: calc.unitsSold,
+      grossSalesPaise: calc.grossSalesPaise,
+      returnedGrossPaise: calc.returnedGrossPaise,
+      heldReturnGrossPaise: calc.heldReturnGrossPaise,
+      netSalesPaise: calc.netSalesPaise,
+      commissionDeductionsPaise: calc.commissionDeductionsPaise, // PRD category-wise commission on kept items only
+      returnAdjustmentsPaise: calc.returnAdjustmentsPaise, // PRD §16 negative return adjustments
+      negativeCarryForwardPaise: calc.negativeCarryForwardPaise,
+      tcsDeductionPaise: calc.tcsDeductionPaise,
+      tdsDeductionPaise: calc.tdsDeductionPaise,
+      statutoryTax: calc.statutoryTax,
+      grossArtisanSharePaise: calc.grossArtisanSharePaise,
+      penaltyDeductionsPaise: calc.penaltyDeductionsPaise,
+      alreadyDisbursedPaise: calc.alreadyDisbursedPaise,
+      netLockedPayablePaise: calc.netLockedPayablePaise, // non-editable exact net payable
       bankAccount,
       recentDisbursements: disbursedPayouts.slice(0, 3).map((p) => ({
         payoutReference: p.payoutReference,
@@ -578,7 +424,7 @@ export const getSuperAdminSellerSettlements: RequestHandler = async (_req, res) 
         utrReference: p.utrReference,
         disbursedAt: p.disbursedAt,
       })),
-      recentOrders: sellerOrdersList.slice(0, 5),
+      recentOrders: calc.recentOrders.slice(0, 5),
     };
   });
 
@@ -590,7 +436,7 @@ export const getSuperAdminPartnerSettlements: RequestHandler = async (_req, res)
     .select('_id name phoneE164 email assignedCity bankAccount isOnline availabilityStatus')
     .lean();
 
-  const [partnerApps, partnerProfiles] = await Promise.all([
+  const [partnerApps, partnerProfiles, allCompletedDeliveries, allDisbursedPayouts, partnerPenalties] = await Promise.all([
     DeliveryPartnerApplication.find({
       phoneE164: { $in: partners.map((p) => p.phoneE164) },
     })
@@ -599,45 +445,40 @@ export const getSuperAdminPartnerSettlements: RequestHandler = async (_req, res)
     DeliveryPartner.find({
       userId: { $in: partners.map((p) => p._id) },
     }).lean(),
+    Order.find({
+      fulfilmentStatus: { $in: PARTNER_PAYOUT_FULFILMENT_STATUSES },
+      $or: [
+        { 'deliveryPartner.userId': { $exists: true } },
+        { 'returnRequest.reverseDeliveryPartner.userId': { $exists: true } },
+        { 'returnRequests.reverseDeliveryPartner.userId': { $exists: true } },
+      ],
+    })
+      .sort({ createdAt: -1 })
+      .lean<CompletedOrderLean[]>(),
+    PayoutRecord.find({
+      beneficiaryType: 'delivery_partner',
+      status: { $in: ['disbursed', 'settled'] },
+    })
+      .sort({ disbursedAt: -1, createdAt: -1 })
+      .lean(),
+    PenaltyLedger.find({ partyType: 'delivery_partner' }).lean(),
   ]);
 
   const dpByUserId = new Map(partnerProfiles.map((dp) => [String(dp.userId), dp]));
-
-  const allCompletedDeliveries = await Order.find({
-    fulfilmentStatus: { $in: PARTNER_PAYOUT_FULFILMENT_STATUSES },
-    $or: [
-      { 'deliveryPartner.userId': { $exists: true } },
-      { 'returnRequest.reverseDeliveryPartner.userId': { $exists: true } },
-    ],
-  })
-    .sort({ createdAt: -1 })
-    .lean<CompletedOrderLean[]>();
-
-  const allDisbursedPayouts = await PayoutRecord.find({
-    beneficiaryType: 'delivery_partner',
-    status: { $in: ['disbursed', 'settled'] },
-  }).sort({ disbursedAt: -1, createdAt: -1 }).lean();
 
   const results = partners.map((partner) => {
     const pId = String(partner._id);
     const app = partnerApps.find((a) => a.phoneE164 === partner.phoneE164);
     const dp = dpByUserId.get(pId);
 
-    const partnerDeliveries = allCompletedDeliveries.filter(
-      (o) =>
-        String(o.deliveryPartner?.userId) === pId ||
-        String(o.returnRequest?.reverseDeliveryPartner?.userId) === pId,
-    );
+    const calc = computePartnerSettlement({
+      partnerId: pId,
+      orders: allCompletedDeliveries,
+      penalties: partnerPenalties,
+      disbursedPayouts: allDisbursedPayouts,
+    });
 
-    // Confirmed Quicky delivery partner payout: forward distance pay + ₹35 reverse bonus when applicable
-    const grossEarningsPaise = partnerDeliveries.reduce((sum, o) => sum + computePartnerTripPayoutPaise(o), 0);
-    const penaltyDeductionsPaise = 0;
-
-    const disbursedPayouts = allDisbursedPayouts.filter(
-      (p) => String(p.beneficiaryId) === pId,
-    );
-    const alreadyDisbursedPaise = disbursedPayouts.reduce((sum, p) => sum + (p.netPaidPaise || 0), 0);
-    const netLockedPayablePaise = Math.max(0, grossEarningsPaise - penaltyDeductionsPaise - alreadyDisbursedPaise);
+    const disbursedPayouts = allDisbursedPayouts.filter((p) => String(p.beneficiaryId) === pId);
 
     const bankAccount = resolveSuperAdminBankAccount(
       [partner.bankAccount, dp?.bankDetails, app?.bankDetails],
@@ -649,11 +490,11 @@ export const getSuperAdminPartnerSettlements: RequestHandler = async (_req, res)
       partnerName: partner.name || app?.name || 'Delivery Partner',
       phoneE164: partner.phoneE164,
       city: partner.assignedCity || dp?.operatingCity || 'Damoh',
-      tripsCompleted: partnerDeliveries.length,
-      grossEarningsPaise,
-      penaltyDeductionsPaise,
-      alreadyDisbursedPaise,
-      netLockedPayablePaise, // non-editable
+      tripsCompleted: calc.tripsCompleted,
+      grossEarningsPaise: calc.grossEarningsPaise,
+      penaltyDeductionsPaise: calc.penaltyDeductionsPaise,
+      alreadyDisbursedPaise: calc.alreadyDisbursedPaise,
+      netLockedPayablePaise: calc.netLockedPayablePaise, // non-editable exact net payable
       bankAccount,
       recentDisbursements: disbursedPayouts.slice(0, 3).map((p) => ({
         payoutReference: p.payoutReference,
@@ -661,10 +502,10 @@ export const getSuperAdminPartnerSettlements: RequestHandler = async (_req, res)
         utrReference: p.utrReference,
         disbursedAt: p.disbursedAt,
       })),
-      recentDeliveries: partnerDeliveries.slice(0, 5).map((o) => ({
-        orderReference: o.orderReference,
-        deliveryFeePaise: computePartnerTripPayoutPaise(o),
-        createdAt: o.createdAt,
+      recentDeliveries: calc.partnerOrders.slice(0, 5).map(({ order, payoutPaise }) => ({
+        orderReference: order.orderReference || '',
+        deliveryFeePaise: payoutPaise,
+        createdAt: order.createdAt,
       })),
     };
   });
@@ -723,13 +564,18 @@ export const recordSuperAdminDisbursement: RequestHandler = async (req, res) => 
     .lean();
   if (!beneficiary) throw new AppError(404, 'BENEFICIARY_NOT_FOUND', 'The target beneficiary user was not found.');
 
-  // Recalculate exact net payable to guarantee ZERO manipulation or front-end spoofing
+  // Recalculate exact net payable using centralized settlement calculator to guarantee ZERO manipulation or divergence
+  const pastPayouts = await PayoutRecord.find({
+    beneficiaryId: beneficiary._id as mongoose.Types.ObjectId,
+    beneficiaryType: input.beneficiaryType,
+    status: { $in: ['disbursed', 'settled'] },
+  }).lean();
+  const alreadyDisbursedPaise = pastPayouts.reduce((sum, p) => sum + (p.netPaidPaise || 0), 0);
+
   let grossPaise = 0;
   let commissionPaise = 0;
-  let returnAdjustmentsPaise = 0;
-  let tcsPaise = 0;
-  let tdsPaise = 0;
   let penaltyDeductionsPaise = 0;
+  let netPayablePaise = 0;
   let resolvedBank: SuperAdminBankAccountDetails = resolveSuperAdminBankAccount(
     [beneficiary.bankAccount],
     beneficiary.name || 'Beneficiary',
@@ -744,16 +590,26 @@ export const recordSuperAdminDisbursement: RequestHandler = async (req, res) => 
     });
     grossPaise = rem.baseRemunerationPaise;
     commissionPaise = rem.totalRemunerationPaise;
+    penaltyDeductionsPaise = 0;
+    netPayablePaise = Math.max(0, rem.totalRemunerationPaise - alreadyDisbursedPaise);
   } else if (input.beneficiaryType === 'seller') {
-    const [sellerOrders, sellerProfile] = await Promise.all([
+    const [sellerOrders, sellerProfile, sellerPenalties] = await Promise.all([
       Order.find({
         fulfilmentStatus: { $in: COMPLETED_FULFILMENT_STATUSES },
         paymentStatus: { $in: ['confirmed', 'refunded'] },
-        $or: [{ 'items.sellerId': beneficiary._id }, { 'sellerPickup.sellerId': beneficiary._id }],
+        $or: [
+          { 'items.sellerId': beneficiary._id },
+          { 'sellerPickup.sellerId': beneficiary._id },
+          ...(beneficiary.phoneE164 ? [{ 'sellerPickup.phoneE164': beneficiary.phoneE164 }] : []),
+        ],
       }).lean<CompletedOrderLean[]>(),
       Seller.findOne({ userId: beneficiary._id })
         .select('+bankDetails.accountNumber +bankDetails.accountNumberEncrypted')
         .lean(),
+      PenaltyLedger.find({
+        partyType: 'seller',
+        partyId: beneficiary._id as mongoose.Types.ObjectId,
+      }).lean(),
     ]);
 
     resolvedBank = resolveSuperAdminBankAccount(
@@ -761,98 +617,57 @@ export const recordSuperAdminDisbursement: RequestHandler = async (req, res) => 
       beneficiary.name || 'Seller',
     );
 
-    const { fyStart, fyEnd } = getIndianFinancialYearBounds();
-    let fyGross = 0;
-    const sId = String(beneficiary._id);
-
-    for (const order of sellerOrders) {
-      let matched = false;
-      let orderGross = 0;
-      const sellerItems: NonNullable<CompletedOrderLean['items']> = [];
-      for (const item of order.items || []) {
-        if (INACTIVE_ITEM_STATUSES.has((item as any).itemStatus || '')) continue;
-        if (item.sellerId && String(item.sellerId) === sId) {
-          const line = item.lineTotalPaise || 0;
-          grossPaise += line;
-          orderGross += line;
-          sellerItems.push(item);
-          matched = true;
-        }
-      }
-      if (!matched && order.sellerPickup?.sellerId && String(order.sellerPickup.sellerId) === sId) {
-        const sub = order.subtotalPaise || 0;
-        grossPaise += sub;
-        orderGross += sub;
-      }
-      if (orderGross > 0) {
-        commissionPaise += calculateSellerCommissionPaise(sellerItems, matched ? 0 : orderGross);
-        const returnAdj = computeSellerReturnAdjustmentForOrder(order, sId);
-        returnAdjustmentsPaise += returnAdj.netReturnAdjustmentPaise;
-        commissionPaise = Math.max(0, commissionPaise - returnAdj.reversedCommissionPaise);
-        const d = new Date(order.createdAt);
-        if (d >= fyStart && d <= fyEnd) fyGross += Math.max(0, orderGross - returnAdj.returnedGrossPaise);
-      }
-    }
-    const statutoryTax = computeSellerStatutoryTaxSummary({
-      fyGrossSalesPaise: Math.max(fyGross, Math.max(0, grossPaise - returnAdjustmentsPaise)),
-      periodGrossSalesPaise: Math.max(0, grossPaise - returnAdjustmentsPaise),
-      hasGst: sellerProfile?.taxDetails?.hasGst,
-      gstin: sellerProfile?.taxDetails?.gstin,
-      enrolmentId: sellerProfile?.taxDetails?.enrolmentId,
-      panNumber: sellerProfile?.taxDetails?.panNumber,
+    const calc = computeSellerSettlement({
+      sellerId: String(beneficiary._id),
+      sellerPhoneE164: beneficiary.phoneE164,
+      orders: sellerOrders,
+      penalties: sellerPenalties,
+      disbursedPayouts: pastPayouts,
+      taxDetails: sellerProfile?.taxDetails,
     });
-    tcsPaise = statutoryTax.tcsTotalPaise;
-    tdsPaise = statutoryTax.tds194OPaise;
+    grossPaise = calc.netSalesPaise;
+    commissionPaise = calc.commissionDeductionsPaise;
+    penaltyDeductionsPaise = calc.penaltyDeductionsPaise;
+    netPayablePaise = calc.netLockedPayablePaise;
   } else {
-    const [partnerOrders, partnerProfile, partnerApp] = await Promise.all([
+    const [partnerOrders, partnerProfile, partnerApp, partnerPenalties] = await Promise.all([
       Order.find({
         fulfilmentStatus: { $in: PARTNER_PAYOUT_FULFILMENT_STATUSES },
         $or: [
           { 'deliveryPartner.userId': beneficiary._id },
           { 'returnRequest.reverseDeliveryPartner.userId': beneficiary._id },
+          { 'returnRequests.reverseDeliveryPartner.userId': beneficiary._id },
         ],
       }).lean<CompletedOrderLean[]>(),
       DeliveryPartner.findOne({ userId: beneficiary._id }).lean(),
       DeliveryPartnerApplication.findOne({ phoneE164: beneficiary.phoneE164 })
         .select('+bankDetails.accountNumberEncrypted')
         .lean(),
+      PenaltyLedger.find({
+        partyType: 'delivery_partner',
+        partyId: beneficiary._id as mongoose.Types.ObjectId,
+      }).lean(),
     ]);
 
     resolvedBank = resolveSuperAdminBankAccount(
       [beneficiary.bankAccount, partnerProfile?.bankDetails, partnerApp?.bankDetails],
       beneficiary.name || 'Delivery Partner',
     );
-    grossPaise = partnerOrders.reduce((sum, o) => sum + computePartnerTripPayoutPaise(o), 0);
+
+    const calc = computePartnerSettlement({
+      partnerId: String(beneficiary._id),
+      orders: partnerOrders,
+      penalties: partnerPenalties,
+      disbursedPayouts: pastPayouts,
+    });
+    grossPaise = calc.grossEarningsPaise;
+    penaltyDeductionsPaise = calc.penaltyDeductionsPaise;
+    netPayablePaise = calc.netLockedPayablePaise;
   }
 
   if (resolvedBank.isPending && !input.markPaidDirect) {
     throw new AppError(409, 'BANK_DETAILS_PENDING', 'Beneficiary bank account or UPI ID is missing. Add verified bank details or use Mark Paid (Direct) to confirm settlement.');
   }
-
-  if (input.beneficiaryType === 'seller') {
-    const penalties = await PenaltyLedger.find({
-      partyId: beneficiary._id as mongoose.Types.ObjectId,
-      settlementStatus: { $ne: 'WAIVED' },
-    }).lean();
-    penaltyDeductionsPaise = penalties.reduce((sum, p) => sum + (p.penaltyAmountPaise || 0), 0);
-  } else {
-    penaltyDeductionsPaise = 0;
-  }
-
-  const pastPayouts = await PayoutRecord.find({
-    beneficiaryId: beneficiary._id as mongoose.Types.ObjectId,
-    beneficiaryType: input.beneficiaryType,
-    status: { $in: ['disbursed', 'settled'] },
-  }).lean();
-  const alreadyDisbursedPaise = pastPayouts.reduce((sum, p) => sum + (p.netPaidPaise || 0), 0);
-
-  const baseEligible = input.beneficiaryType === 'city_admin'
-    ? commissionPaise
-    : input.beneficiaryType === 'seller'
-    ? Math.max(0, grossPaise - commissionPaise - tcsPaise - tdsPaise - returnAdjustmentsPaise)
-    : grossPaise;
-
-  const netPayablePaise = Math.max(0, baseEligible - penaltyDeductionsPaise - alreadyDisbursedPaise);
 
   if (netPayablePaise <= 0) {
     throw new AppError(400, 'NO_PENDING_BALANCE', 'This beneficiary has no remaining pending payable balance.');

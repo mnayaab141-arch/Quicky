@@ -53,7 +53,7 @@ node -e "console.log(require('node:crypto').randomBytes(64).toString('hex'))"
 
 Set `MONGODB_URI` to a replica-set connection string. For a local single-node replica set, start MongoDB with replica-set mode and run `rs.initiate()` once in `mongosh`. Keep credentials in `.env` or a deployment secret store; do not commit them.
 
-For local phone sign-in, use `OTP_PROVIDER=development`. The backend-only `FIXED_LOGIN_CODE` defaults to `246810` in development/test and may be overridden. No SMS is sent, and the code is never returned by the API or logged. Production Preview accepts it only when `OTP_TEST_MODE=true`, the phone is in `OTP_TEST_PHONE_ALLOWLIST`, and `VERCEL_ENV=preview`; public Production rejects fixed-code phone requests.
+For local phone sign-in, use `OTP_PROVIDER=development`. The backend-only `FIXED_LOGIN_CODE` defaults to `246810` in development/test and may be overridden. No SMS is sent, and the code is never returned by the API or logged. Deployed environments accept the fixed code only when `OTP_TEST_MODE=true`, the phone is in `OTP_TEST_PHONE_ALLOWLIST`, and a 6-digit `FIXED_LOGIN_CODE` is configured; all other numbers require an SMS provider.
 
 ### Run and verify
 
@@ -368,7 +368,7 @@ Content-Type: application/json
 }
 ```
 
-Returns `200 OK` with a generic challenge-ready message. Phone codes are not sent by SMS or returned in the response. In local development the backend-only fixed code is `246810` by default; protected Preview testing requires the server-side allowlist configuration. Public Production rejects fixed-code phone requests with `503 PHONE_AUTH_NOT_CONFIGURED` unless a secure phone-auth provider is configured. The response does not disclose whether an account exists.
+Returns `200 OK` with a generic challenge-ready message. Phone codes are not sent by SMS or returned in the response. In local development the backend-only fixed code is `246810` by default; deployed allowlist testing requires `OTP_TEST_MODE=true`, `OTP_TEST_PHONE_ALLOWLIST`, and `FIXED_LOGIN_CODE`. Non-allowlisted numbers in production are rejected with `503 PHONE_AUTH_NOT_CONFIGURED` unless a secure phone-auth provider is configured. The response does not disclose whether an account exists.
 
 #### Verify an OTP and start a session
 

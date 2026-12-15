@@ -106,10 +106,12 @@ html {
 }
 body {
   margin: 0;
-  min-width: 320px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   background: var(--canvas);
   color: var(--text);
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 button, input, select, textarea { font: inherit; }
 button, a, select { -webkit-tap-highlight-color: transparent; }
@@ -482,7 +484,7 @@ h1 em, h2 em { color: #6B21A8; font-weight: 600; }
 .review-field-grid div { padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-soft); }
 .review-field-grid dt { margin-bottom: 8px; color: var(--text-muted); font-size: .68rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
 .review-field-grid dd { margin: 0; color: var(--text); font-size: .82rem; line-height: 1.5; }
-.city-admin-review-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; margin-top: 18px; }
+.city-admin-review-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 18px; margin-top: 18px; }
 .city-admin-review-card { overflow: hidden; }
 .status-pill { display: inline-flex; align-items: center; justify-content: center; min-height: 32px; padding: 0 12px; border-radius: 999px; background: var(--rose-soft); color: var(--rose-deep); font-size: .68rem; font-weight: 700; }
 .status-pill.status-pending-review { background: #fdf5df; color: #99691d; }
@@ -1511,7 +1513,7 @@ td a { color: var(--rose); font-weight: 600; }
 /* 4 Executive KPI Cards */
 .city-admin-kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
   gap: 16px;
   margin-bottom: 24px;
 }
@@ -2672,7 +2674,7 @@ td a { color: var(--rose); font-weight: 600; }
 }
 .testimonials-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
   gap: 24px;
   margin-top: 28px;
 }
@@ -3692,7 +3694,7 @@ td a { color: var(--rose); font-weight: 600; }
 
 .shg-applications-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr));
   gap: 16px;
   padding: 16px;
 }

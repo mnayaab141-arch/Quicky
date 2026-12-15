@@ -521,7 +521,7 @@ export const OrderReceiptsModal: React.FC<OrderReceiptsModalProps> = ({
             )}
 
             {/* Payment & Summary Footer Grid */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 16, marginTop: 12 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))', gap: 16, marginTop: 12 }}>
               <div style={{ border: '1px solid #e2e8f0', borderRadius: 10, padding: 14, fontSize: 12.5 }}>
                 <div style={{ fontWeight: 800, marginBottom: 6, color: '#0f172a' }}>Payment Verification</div>
                 <div style={{ color: '#334155' }}>{snap.payment.note}</div>

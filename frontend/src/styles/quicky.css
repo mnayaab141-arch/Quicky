@@ -2104,6 +2104,10 @@ h1, h2, h3, h4, h5, h6 {
   display: flex;
   flex-direction: column;
   gap: 0.9rem;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
 }
 
 .q-profile-avatar {
@@ -2143,6 +2147,11 @@ h1, h2, h3, h4, h5, h6 {
   border: 1px solid var(--q-border);
   background: var(--q-surface);
   transition: border-color 0.15s ease, background-color 0.15s ease;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
 }
 
 .q-profile-info-icon {
@@ -3034,8 +3043,12 @@ h1, h2, h3, h4, h5, h6 {
 
 html,
 body,
-.app-shell {
+#root,
+.app-shell,
+#main-content {
+  width: 100%;
   max-width: 100%;
+  min-width: 0;
   overflow-x: clip;
 }
 
@@ -3323,6 +3336,20 @@ body,
 
   .q-return-form {
     padding: 0.95rem 0.85rem;
+  }
+
+  .q-profile-card {
+    padding: 1rem 0.9rem;
+  }
+
+  .q-profile-info-card {
+    gap: 0.55rem;
+    padding: 0.65rem 0.7rem;
+  }
+
+  .q-profile-pill-action {
+    padding: 0.25rem 0.55rem;
+    font-size: 0.72rem;
   }
 }
 

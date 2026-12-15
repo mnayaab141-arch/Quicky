@@ -22,7 +22,7 @@ From the repository root, run `npm run dev` to start both the backend and fronte
 
    Set the output separately as `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET`. The example values are intentionally invalid placeholders; the server will refuse to start until they are replaced.
 4. Configure `MONGODB_URI` for a replica-set MongoDB instance. For a local single-node replica set, start MongoDB with `--replSet rs0`, then run `rs.initiate()` once in `mongosh`.
-5. Set `OTP_PROVIDER=development` for local development. Phone sign-in uses `FIXED_LOGIN_CODE` (default `246810` in development/test only); no SMS is sent, and the code is never returned by the API or written to logs. Fixed-code phone sign-in is disabled in public Production. For a protected Vercel Preview demonstration, configure the allowlisted test mode below.
+5. Set `OTP_PROVIDER=development` for local development. Phone sign-in uses `FIXED_LOGIN_CODE` (default `246810` in development/test only); no SMS is sent, and the code is never returned by the API or written to logs. Deployed environments reject non-allowlisted fixed-code phone sign-in unless MSG91 is configured; to test deployed sign-in with specific phone numbers, configure the allowlisted test mode below.
 6. Start the API with `npm run dev`.
 7. Provision the first admin from a trusted terminal:
 
@@ -61,19 +61,18 @@ The migration does not create or delete products and does not change stock, sell
 
 The existing optional phone OTP integration can be configured with `OTP_PROVIDER=msg91`, `MSG91_AUTH_KEY`, and `MSG91_OTP_TEMPLATE_ID`. It is not required for local development or the protected Preview fixed-code flow. Public Production must not use a shared fixed code; if no secure phone-auth method is configured, phone sign-in fails closed.
 
-## Protected Vercel Preview OTP testing
+## Allowlisted deployed OTP testing
 
-To test the deployed sign-in flow without an SMS provider, use a Vercel Preview deployment with Vercel Deployment Protection enabled, not the public Production deployment. Enable Vercel's system environment variables so the backend receives `VERCEL_ENV=preview`, then set these variables for the **Preview** environment only:
+To test deployed phone sign-in (Vercel Preview or Production) without an SMS provider, set these server environment variables for the target deployment environment and redeploy:
 
 ```env
 OTP_PROVIDER=development
 FIXED_LOGIN_CODE=246810
 OTP_TEST_MODE=true
 OTP_TEST_PHONE_ALLOWLIST=+91<your-test-phone-number>
-CLIENT_ORIGINS=https://your-protected-preview-domain.vercel.app
 ```
 
-Replace the phone placeholder with the exact Indian E.164 test number (for example, `+919876543210`) and use the exact HTTPS frontend origin for the protected Preview. Multiple test numbers may be comma-separated. The fixed code is accepted only for those numbers and only when Vercel identifies the deployment as Preview. Never copy these Preview variables into Production. Remove the allowlist or disable `OTP_TEST_MODE` when testing is complete. `OTP_FIXED_CODE_MODE` is no longer supported and cannot enable fixed-code sign-in in Production.
+Replace the phone placeholder with your Indian mobile number (for example, `+919876543210`; 10-digit numbers like `9876543210` are also normalized to `+91...`). Multiple test numbers may be comma-separated. The fixed code is accepted **only** for numbers on `OTP_TEST_PHONE_ALLOWLIST` while `OTP_TEST_MODE=true` and `FIXED_LOGIN_CODE` (6 digits) is set; all other phone numbers are rejected unless MSG91 is configured. Remove the allowlist or set `OTP_TEST_MODE=false` once testing is complete. `OTP_FIXED_CODE_MODE` is no longer supported.
 
 References provided for the integration:
 

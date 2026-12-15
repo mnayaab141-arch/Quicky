@@ -897,7 +897,7 @@ export function QuickyProfilePage({ forceOnboarding = false }: { forceOnboarding
           )}
 
           {/* 3 Clean Summary Rows matching Reference Mockup */}
-          <div style={{ display: 'grid', gap: '0.65rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '0.65rem', minWidth: 0, width: '100%' }}>
             {/* 1. Delivery Address */}
             <div className="q-profile-info-card q-profile-info-card--amber">
               <div className="q-profile-info-icon" aria-hidden="true">

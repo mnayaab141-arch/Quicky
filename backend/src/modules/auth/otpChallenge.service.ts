@@ -180,13 +180,30 @@ export async function issueOtpChallenge(params: {
   if (
     channel === 'phone'
     && env.NODE_ENV === 'production'
-    && env.OTP_PROVIDER !== 'msg91'
-    && !fixedLoginCodeAllowed
+    && fixedLoginCodeAllowed
+    && (!env.FIXED_LOGIN_CODE || !/^\d{6}$/.test(env.FIXED_LOGIN_CODE))
   ) {
+    logger.warn('Allowlisted phone OTP requested without a 6-digit FIXED_LOGIN_CODE configured');
     throw new AppError(
       503,
       'PHONE_AUTH_NOT_CONFIGURED',
-      'Fixed-code phone sign-in is disabled outside local development and allowlisted Vercel Preview testing.',
+      'Allowlisted phone sign-in is enabled, but the server login code is not configured yet.',
+    );
+  }
+
+  if (
+    channel === 'phone'
+    && env.NODE_ENV === 'production'
+    && env.OTP_PROVIDER !== 'msg91'
+    && !fixedLoginCodeAllowed
+  ) {
+    const allowlistActive = env.OTP_TEST_MODE && env.OTP_TEST_PHONE_ALLOWLIST.length > 0;
+    throw new AppError(
+      503,
+      'PHONE_AUTH_NOT_CONFIGURED',
+      allowlistActive
+        ? 'Phone OTP sign-in is currently restricted to allowlisted test numbers until SMS delivery is configured.'
+        : 'Phone OTP sign-in is not configured for this deployment yet.',
     );
   }
   if (channel === 'email' && env.NODE_ENV === 'production' && !isEmailProviderConfigured()) {

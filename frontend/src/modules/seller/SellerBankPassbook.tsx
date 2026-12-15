@@ -44,11 +44,13 @@ export function SellerBankPassbook({
     };
   }, []);
 
-  const bankName = sellerRecord?.bankDetails?.bankName || 'State Bank of India (SBI)';
-  const rawAccount = sellerRecord?.bankDetails?.accountNumber || '48219012345';
-  const maskedAccount = rawAccount.length > 4 ? `•••• •••• ${rawAccount.slice(-4)}` : `•••• ${rawAccount}`;
-  const ifscCode = sellerRecord?.bankDetails?.ifscCode || 'SBIN0000364';
-  const accountHolder = sellerRecord?.bankDetails?.accountHolderName || sellerRecord?.supplierDetails?.shgName || 'Maitri Mahila SHG';
+  const bankName = sellerRecord?.bankDetails?.bankName || 'Bank not linked';
+  const rawAccount = sellerRecord?.bankDetails?.accountNumber || '';
+  const maskedAccount = rawAccount
+    ? (rawAccount.length > 4 ? `•••• •••• ${rawAccount.slice(-4)}` : `•••• ${rawAccount}`)
+    : 'Not linked';
+  const ifscCode = sellerRecord?.bankDetails?.ifscCode || '—';
+  const accountHolder = sellerRecord?.bankDetails?.accountHolderName || sellerRecord?.supplierDetails?.shgName || 'Seller Account';
   const city = sellerRecord?.pickupAddress?.city || '';
 
   const netPaise = settlements?.netSettlementPaise ?? 0;
@@ -60,10 +62,10 @@ export function SellerBankPassbook({
   const isGstRegistered = Boolean(
     taxLedger?.hasGst ?? (sellerRecord?.taxDetails?.hasGst && sellerRecord?.taxDetails?.gstin)
   );
-  const gstinDisplay = taxLedger?.gstin || sellerRecord?.taxDetails?.gstin || '23AAAAA0000A1Z5';
+  const gstinDisplay = taxLedger?.gstin || sellerRecord?.taxDetails?.gstin || '—';
   const enrolmentIdDisplay =
-    taxLedger?.enrolmentId || sellerRecord?.taxDetails?.enrolmentId || 'ENR-MP-470661-0012';
-  const panDisplay = taxLedger?.panNumber || sellerRecord?.taxDetails?.panNumber || 'ABCDE1234F';
+    taxLedger?.enrolmentId || sellerRecord?.taxDetails?.enrolmentId || '—';
+  const panDisplay = taxLedger?.panNumber || sellerRecord?.taxDetails?.panNumber || '—';
 
   const FIVE_LAKH_PAISE = 50_000_000;
   const realFyGrossPaise = taxLedger?.fyGrossSalesPaise ?? grossPaise;
@@ -199,7 +201,7 @@ export function SellerBankPassbook({
             }}
           >
             <div style={{ fontSize: '0.8rem', opacity: 0.9, fontWeight: 600 }}>
-              🟣 Gross Monthly Sales
+              🟣 Net Monthly Sales (After Returns)
             </div>
             <div style={{ fontSize: '1.75rem', fontWeight: 800, marginTop: '0.25rem', color: '#ffffff' }}>
               {formatRupees(grossPaise)}
@@ -290,7 +292,7 @@ export function SellerBankPassbook({
             <div style={{ fontSize: '0.98rem', fontWeight: 800, color: '#0f172a', marginTop: '0.2rem' }}>
               T+3 Settlement
             </div>
-            <div style={{ fontSize: '0.76rem', color: '#64748b' }}>Zero Commission Deductions</div>
+            <div style={{ fontSize: '0.76rem', color: '#64748b' }}>Net of Category Commission &amp; Taxes</div>
           </div>
         </div>
       </section>
@@ -587,7 +589,7 @@ export function SellerBankPassbook({
                     </div>
                   </td>
                   <td style={{ padding: '0.85rem', textAlign: 'right', fontWeight: 700 }}>{formatRupees(grossPaise)}</td>
-                  <td style={{ padding: '0.85rem', textAlign: 'right', color: '#b45309' }}>−{formatRupees(settlements?.commissionPaise ?? Math.round(grossPaise * 0.1))}</td>
+                  <td style={{ padding: '0.85rem', textAlign: 'right', color: '#b45309' }}>−{formatRupees(settlements?.commissionPaise ?? 0)}</td>
                   <td style={{ padding: '0.85rem', textAlign: 'right', fontWeight: 800, color: '#15803d', fontSize: '0.98rem' }}>
                     +{formatRupees(netPaise)}
                   </td>

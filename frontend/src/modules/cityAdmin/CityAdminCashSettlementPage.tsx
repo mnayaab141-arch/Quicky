@@ -385,7 +385,7 @@ export function CityAdminCashSettlementPage() {
 
       {/* TAB 1: Two-Step Deposit & Transfer */}
       {tab === 'settle' && (
-        <div style={{ marginTop: 18, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: 18 }}>
+        <div style={{ marginTop: 18, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(320px, 100%), 1fr))', gap: 18 }}>
           {/* Step 1: Bank Deposit */}
           <section className="city-admin-panel">
             <div className="city-admin-panel-heading">
@@ -403,7 +403,7 @@ export function CityAdminCashSettlementPage() {
                 </div>
               )}
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(140px, 100%), 1fr))', gap: 10 }}>
                 <label style={labelStyle}>
                   <span>Deposit Amount (₹) *</span>
                   <input type="number" step="0.01" min="0.01" required disabled={depositVerified} value={depAmount} onChange={(e) => setDepAmount(e.target.value)} style={fieldStyle} />
@@ -418,7 +418,7 @@ export function CityAdminCashSettlementPage() {
                 </label>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(140px, 100%), 1fr))', gap: 10 }}>
                 <label style={labelStyle}>
                   <span>Bank Account Used *</span>
                   <input type="text" required disabled={depositVerified} placeholder="e.g. SBI ••••4821" value={depBankAccount} onChange={(e) => setDepBankAccount(e.target.value)} style={fieldStyle} />
@@ -502,7 +502,7 @@ export function CityAdminCashSettlementPage() {
                 </div>
               )}
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(140px, 100%), 1fr))', gap: 10 }}>
                 <label style={labelStyle}>
                   <span>Transfer Date *</span>
                   <input type="date" required disabled={!depositSubmitted || transferVerified} value={trDate} onChange={(e) => setTrDate(e.target.value)} style={fieldStyle} />
@@ -513,7 +513,7 @@ export function CityAdminCashSettlementPage() {
                 </label>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(140px, 100%), 1fr))', gap: 10 }}>
                 <label style={labelStyle}>
                   <span>Mode *</span>
                   <select disabled={!depositSubmitted || transferVerified} value={trMethod} onChange={(e) => setTrMethod(e.target.value)} style={fieldStyle}>
@@ -674,7 +674,7 @@ export function CityAdminCashSettlementPage() {
 
       {/* TAB 3: History & Audit */}
       {tab === 'history' && (
-        <div style={{ marginTop: 18, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 18 }}>
+        <div style={{ marginTop: 18, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(320px, 100%), 1fr))', gap: 18 }}>
           <section className="city-admin-panel">
             <div className="city-admin-panel-heading">
               <div>

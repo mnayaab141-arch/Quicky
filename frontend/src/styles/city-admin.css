@@ -41,8 +41,11 @@
   --ca-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
 
   min-height: 100vh;
+  width: 100%;
+  max-width: 100%;
   display: grid;
   grid-template-columns: 248px minmax(0, 1fr);
+  overflow-x: clip;
   color: var(--ca-text);
   background-color: var(--ca-bg);
   background-image: var(--ca-bg-image);
@@ -1169,4 +1172,207 @@
 .ca-return-btn-ghost:hover:not(:disabled) {
   background: var(--ca-surface-hover, #F1F5F9);
   color: var(--ca-text, #0F172A);
+}
+
+.ca-rider-audit-grid {
+  display: grid;
+  grid-template-columns: minmax(280px, 1fr) minmax(0, 2fr);
+  gap: 1.25rem;
+}
+
+.ca-rider-audit-grid > * {
+  min-width: 0;
+}
+
+/* ==========================================================================
+   City Admin Responsive Safeguards (Tablet & Mobile)
+   Placed AFTER base .city-admin-shell rules so mobile collapse is never overridden
+   ========================================================================== */
+
+.city-admin-main,
+.city-admin-page,
+.city-admin-panel,
+.city-admin-metric {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.city-admin-panel {
+  overflow: hidden;
+}
+
+@media (max-width: 1100px) and (min-width: 801px) {
+  .city-admin-shell {
+    grid-template-columns: 220px minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 900px) {
+  .ca-rider-audit-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 800px) {
+  .city-admin-shell {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .city-admin-main {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow-x: clip;
+  }
+
+  .city-admin-topbar {
+    min-height: auto !important;
+    padding: 8px 12px !important;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px !important;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .city-admin-topbar-leading {
+    flex: 1 1 100%;
+    min-width: 0;
+    gap: 8px;
+  }
+
+  .city-admin-search {
+    flex: 1 1 auto;
+    width: auto !important;
+    min-width: 0 !important;
+    max-width: 100%;
+  }
+
+  .city-admin-search kbd {
+    display: none;
+  }
+
+  .city-admin-topbar-actions {
+    flex: 1 1 100%;
+    min-width: 0;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 6px !important;
+  }
+
+  .city-admin-notif-pill,
+  .city-admin-live-badge {
+    font-size: 0.7rem;
+    padding: 4px 9px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .city-admin-mobile-signout {
+    display: inline-flex;
+    align-items: center;
+    padding: 5px 10px;
+    border: 1px solid var(--ca-border-strong);
+    border-radius: 8px;
+    background: var(--ca-surface-subtle);
+    color: var(--ca-text);
+    font-size: 0.72rem;
+    font-weight: 700;
+    margin-left: auto;
+  }
+
+  .city-admin-page {
+    width: 100%;
+    max-width: 100%;
+    padding: 14px 12px 28px !important;
+  }
+
+  .city-admin-insight-grid,
+  .city-admin-lower-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  .city-admin-table-wrap {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .city-admin-tabs {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    max-width: 100%;
+    scrollbar-width: none;
+  }
+
+  .city-admin-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .city-admin-tabs button {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 640px) {
+  .city-admin-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+  }
+
+  .city-admin-metric {
+    padding: 11px 12px !important;
+    min-height: 78px;
+  }
+
+  .city-admin-metric > strong {
+    font-size: clamp(0.95rem, 4.4vw, 1.25rem) !important;
+    overflow-wrap: anywhere;
+  }
+
+  .city-admin-cockpit-hero {
+    padding: 16px 14px !important;
+    gap: 12px !important;
+  }
+
+  .city-admin-order-tools {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    padding: 12px !important;
+  }
+
+  .city-admin-search-field,
+  .city-admin-order-tools select,
+  .city-admin-date-filter {
+    min-width: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    box-sizing: border-box;
+  }
+
+  .city-admin-panel-heading {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 12px 14px 10px !important;
+  }
+
+  .ca-return-panel {
+    padding: 14px 12px;
+  }
+
+  .ca-return-search {
+    width: 100%;
+  }
+
+  .ca-return-modal {
+    padding: 14px 12px;
+  }
 }

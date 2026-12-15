@@ -248,7 +248,7 @@ export function resolveCategoryCommissionRate(
 }
 
 export function calculateSellerCommissionPaise(
-  items: ReadonlyArray<{ lineTotalPaise?: number; commissionPaise?: number | null }>,
+  items: ReadonlyArray<{ lineTotalPaise?: number | undefined; commissionPaise?: number | null | undefined }>,
   legacyGrossPaise = 0,
 ): number {
   if (items.length === 0) return Math.round(legacyGrossPaise * 0.10);

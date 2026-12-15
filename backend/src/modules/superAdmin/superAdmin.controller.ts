@@ -12,12 +12,9 @@ import mongoose from 'mongoose';
 import { z } from 'zod';
 import { FULFILMENT_STATUS_ENUM, Order } from '../orders/order.model.js';
 import { INACTIVE_ITEM_STATUSES } from '../orders/orderItemProcessing.js';
-import { resolveOrderPartnerPayoutPaise } from '../orders/order.service.js';
 import { PenaltyLedger } from '../orders/penaltyLedger.model.js';
 import { resolveOrderSellerPickup, resolveOrderSellerPickupsBatch } from '../orders/order.controller.js';
 import { Product } from '../catalog/product.model.js';
-import { calculateSellerCommissionPaise } from '../catalog/commissionRates.js';
-import { computeSellerStatutoryTaxSummary, getIndianFinancialYearBounds } from '../catalog/pricingTaxEngine.js';
 import { User } from '../auth/user.model.js';
 import { Seller } from '../../models/Seller.js';
 import { DeliveryPartner } from '../../models/DeliveryPartner.js';
@@ -26,9 +23,15 @@ import { SellerApplication } from '../seller/sellerApplication.model.js';
 import { PayoutRecord } from './payoutRecord.model.js';
 import {
   computeCityAdminRemuneration,
-  computeSellerReturnAdjustmentForOrder,
   resolveSuperAdminBankAccount,
 } from './settlementPayout.controller.js';
+import {
+  POST_DELIVERY_FULFILMENT_STATUSES,
+  computePartnerSettlement,
+  computePlatformRevenueSummary,
+  computeSellerSettlement,
+  resolveReturnFault,
+} from './settlementCalculator.js';
 import { sendData, sendPage } from '../../utils/apiResponse.js';
 import { AppError } from '../../utils/AppError.js';
 import { authenticatedUserId } from '../../utils/authenticatedUser.js';
@@ -377,11 +380,8 @@ export const processSuperAdminOrderRefund: RequestHandler = async (req, res) => 
   }
 
   // Quicky Rule: Customer Fault vs Seller Fault allocation (calculated strictly on THIS product's paid amount)
-  const isCustomerFault =
-    returnRequest.arbitration?.faultAttribution === 'customer_fault' ||
-    returnRequest.reasonCode === 'changed_mind' ||
-    returnRequest.reasonCode === 'size_fit' ||
-    returnRequest.arbitration?.faultAttribution === 'no_fault';
+  const resolvedFault = resolveReturnFault(returnRequest);
+  const isCustomerFault = resolvedFault === 'customer';
 
   const matchedItem = (order.items || []).find(
     (it: any) =>
@@ -395,7 +395,7 @@ export const processSuperAdminOrderRefund: RequestHandler = async (req, res) => 
   const { refundPaise: actualRefundPaise, deductionPaise: returnFeeDeductionPaise, pickupFeePaise } = computeReturnRefund(
     eligibleAmountPaise,
     order.deliveryDistanceKm ?? 0,
-    isCustomerFault ? 'customer' : 'seller',
+    resolvedFault,
   );
 
   const resolvedGateway = paymentMethod ?? (bankDetails.upiId && !bankDetails.accountNumber ? 'upi' : 'bank_transfer');
@@ -465,6 +465,54 @@ export const processSuperAdminOrderRefund: RequestHandler = async (req, res) => 
       { _id: returnRequest.arbitration.penaltyLedgerId },
       { $set: { settlementStatus: 'SETTLED', settledAt: now } },
     );
+  } else if (!isCustomerFault && pickupFeePaise > 0) {
+    // Ensure legacy/unlogged seller_fault return automatically logs its pickup fee deduction once (without duplicating)
+    const sellerIdStr =
+      returnRequest.sellerId?.toString() ||
+      matchedItem?.sellerId?.toString() ||
+      order.sellerPickup?.sellerId?.toString();
+    if (sellerIdStr) {
+      const existingSellerFaultEntry = await PenaltyLedger.findOne({
+        orderId: order._id,
+        partyType: 'seller',
+        partyId: new mongoose.Types.ObjectId(sellerIdStr),
+        faultType: 'seller_fault',
+      }).lean();
+      if (!existingSellerFaultEntry) {
+        const createdFeeEntry = await PenaltyLedger.create({
+          orderId: order._id,
+          orderReference: order.orderReference,
+          city: order.address?.city || order.sellerPickup?.city || 'Damoh',
+          partyType: 'seller',
+          partyId: new mongoose.Types.ObjectId(sellerIdStr),
+          partyName: returnRequest.sellerName || order.sellerPickup?.sellerName || 'Quicky Seller',
+          penaltyAmountPaise: pickupFeePaise,
+          reason: `Seller-fault return pickup fee ₹${(pickupFeePaise / 100).toFixed(2)} on ${returnRequest.returnRequestId || `Order #${order.orderReference}`} (${returnRequest.productName || 'Product'})`,
+          faultType: 'seller_fault',
+          cityAdminId: new mongoose.Types.ObjectId(actorId),
+          settlementStatus: 'SETTLED',
+          settledAt: now,
+        });
+        if (!returnRequest.arbitration) {
+          returnRequest.arbitration = {
+            decision: 'approved',
+            faultAttribution: 'seller_fault',
+            penaltyAmountPaise: pickupFeePaise,
+            penaltyPartyId: new mongoose.Types.ObjectId(sellerIdStr),
+            penaltyLedgerId: createdFeeEntry._id,
+            reviewNote: 'Auto-recorded seller-fault return pickup fee at refund completion.',
+            reviewedBy: new mongoose.Types.ObjectId(actorId),
+            reviewedAt: now,
+          };
+        } else {
+          returnRequest.arbitration.penaltyLedgerId = createdFeeEntry._id;
+          returnRequest.arbitration.penaltyAmountPaise = Math.max(
+            returnRequest.arbitration.penaltyAmountPaise ?? 0,
+            pickupFeePaise,
+          );
+        }
+      }
+    }
   }
 
   await order.save();
@@ -565,29 +613,24 @@ export const getSuperAdminSettlementsLedger: RequestHandler = async (_req, res) 
   const partnerProfileMap = new Map(partnerProfiles.map((dp) => [String(dp.userId), dp]));
   const partnerAppByPhone = new Map(partnerApps.map((a) => [a.phoneE164, a]));
 
-  const activeOrdersRaw = allOrdersRaw.filter((o) => o.fulfilmentStatus !== 'cancelled');
-  const grossSalesPaise = activeOrdersRaw.reduce((sum, o) => sum + (o.subtotalPaise ?? 0), 0);
-
-  let productCommissionsPaise = 0;
-  let deliveryMarginPaise = 0;
-  let returnCommissionPaise = 0;
-  for (const o of activeOrdersRaw) {
-    const activeItems = (o.items ?? []).filter((it: any) => !INACTIVE_ITEM_STATUSES.has(it.itemStatus || ''));
-    productCommissionsPaise += calculateSellerCommissionPaise(activeItems, o.subtotalPaise ?? 0);
-    if (['delivered', 'completed', 'return_delivered_to_seller', 'ready_for_refund', 'refund_completed'].includes(o.fulfilmentStatus)) {
-      const custFee = o.deliveryFeePaise ?? 0;
-      const partPay = resolveOrderPartnerPayoutPaise(o);
-      deliveryMarginPaise += Math.max(0, custFee - partPay);
-    }
-    if (o.fulfilmentStatus === 'refund_completed' && (o.returnRequest?.refund?.deductionAmountPaise ?? 0) > 0) {
-      returnCommissionPaise += RETURN_COMMISSION_PAISE;
-    }
-  }
-  const platformCommissionsPaise = productCommissionsPaise;
-  const quickyGrossRevenuePaise = productCommissionsPaise + deliveryMarginPaise + returnCommissionPaise;
+  const revenueSummary = computePlatformRevenueSummary({
+    orders: allOrdersRaw as any[],
+    penalties: penaltiesRaw,
+  });
+  const {
+    grossSalesPaise,
+    returnedSalesPaise,
+    productCommissionsPaise,
+    platformCommissionsPaise,
+    deliveryMarginPaise,
+    deliveryMarginRawPaise,
+    returnCommissionPaise,
+    penaltyIncomePaise,
+    quickyGrossRevenuePaise,
+  } = revenueSummary;
 
   const activePenaltiesPaise = penaltiesRaw
-    .filter((p) => p.settlementStatus === 'SELLER_PENALTY_PENDING')
+    .filter((p) => p.settlementStatus === 'SELLER_PENALTY_PENDING' || p.settlementStatus === 'DELIVERY_PARTNER_PENALTY_PENDING')
     .reduce((sum, p) => sum + (p.penaltyAmountPaise ?? 0), 0);
   const settledPenaltiesPaise = penaltiesRaw
     .filter((p) => p.settlementStatus === 'SETTLED')
@@ -595,12 +638,7 @@ export const getSuperAdminSettlementsLedger: RequestHandler = async (_req, res) 
   const totalPenaltiesPaise = activePenaltiesPaise + settledPenaltiesPaise;
 
   const computeReturnEntryRefundMeta = (o: (typeof allOrdersRaw)[number], ret: any) => {
-    const isCustomerFault =
-      ret?.arbitration?.faultAttribution === 'customer_fault' ||
-      ret?.reasonCode === 'changed_mind' ||
-      ret?.reasonCode === 'size_fit' ||
-      ret?.arbitration?.faultAttribution === 'no_fault';
-    const fault: 'customer' | 'seller' = isCustomerFault ? 'customer' : 'seller';
+    const fault = resolveReturnFault(ret);
     const eligibleAmountPaise = ret?.eligibleAmountPaise ?? o.subtotalPaise ?? 0;
     const calc = computeReturnRefund(eligibleAmountPaise, o.deliveryDistanceKm ?? 0, fault);
     const isCompletedRefund = ret?.status === 'refund_completed' && typeof ret?.refund?.refundAmountPaise === 'number';
@@ -752,9 +790,9 @@ export const getSuperAdminSettlementsLedger: RequestHandler = async (_req, res) 
     0,
   );
 
-  const completedOrdersForSettlement = allOrdersRaw.filter((o) =>
-    ['delivered', 'completed', 'return_delivered_to_seller', 'ready_for_refund', 'refund_completed'].includes(o.fulfilmentStatus) &&
-    ['confirmed', 'refunded'].includes(o.paymentStatus),
+  const postDeliverySet = new Set<string>(POST_DELIVERY_FULFILMENT_STATUSES);
+  const completedOrdersForSettlement = allOrdersRaw.filter(
+    (o) => postDeliverySet.has(o.fulfilmentStatus) && ['confirmed', 'refunded'].includes(o.paymentStatus),
   );
   const sellerIdsSet = new Set<string>([
     ...sellers.map((s) => String(s._id)),
@@ -770,44 +808,16 @@ export const getSuperAdminSettlementsLedger: RequestHandler = async (_req, res) 
   const sellerSettlements = [...sellerIdsSet].map((sellerId) => {
     const sellerDoc = sellerMap.get(sellerId);
     const profile = sellerProfileMap.get(sellerId);
-    let grossPaise = 0;
-    let commissionPaise = 0;
-    let returnAdjustmentsPaise = 0;
-
-    for (const order of completedOrdersForSettlement) {
-      let matched = false;
-      let orderGross = 0;
-      const sellerItems: Array<{ lineTotalPaise?: number; commissionPaise?: number | null }> = [];
-      for (const item of order.items ?? []) {
-        if (INACTIVE_ITEM_STATUSES.has((item as any).itemStatus || '')) continue;
-        if (item.sellerId && String(item.sellerId) === sellerId) {
-          orderGross += item.lineTotalPaise ?? 0;
-          sellerItems.push(item);
-          matched = true;
-        }
-      }
-      if (!matched && order.sellerPickup?.sellerId && String(order.sellerPickup.sellerId) === sellerId) {
-        orderGross += order.subtotalPaise ?? 0;
-      }
-      if (orderGross > 0) {
-        grossPaise += orderGross;
-        commissionPaise += calculateSellerCommissionPaise(sellerItems, matched ? 0 : orderGross);
-        const retAdj = computeSellerReturnAdjustmentForOrder(order as any, sellerId);
-        returnAdjustmentsPaise += retAdj.netReturnAdjustmentPaise;
-        commissionPaise = Math.max(0, commissionPaise - retAdj.reversedCommissionPaise);
-      }
-    }
-
+    const calc = computeSellerSettlement({
+      sellerId,
+      sellerPhoneE164: sellerDoc?.phoneE164,
+      orders: completedOrdersForSettlement as any[],
+      penalties: penaltiesRaw,
+      disbursedPayouts: allDisbursedPayouts,
+      taxDetails: profile?.taxDetails,
+    });
     const sellerPenalties = penaltiesRaw.filter(
       (p) => p.partyType === 'seller' && String(p.partyId) === sellerId && p.settlementStatus !== 'WAIVED',
-    );
-    const penaltyDeductionsPaise = sellerPenalties.reduce((sum, p) => sum + (p.penaltyAmountPaise ?? 0), 0);
-    const alreadyDisbursedPaise = allDisbursedPayouts
-      .filter((p) => p.beneficiaryType === 'seller' && String(p.beneficiaryId) === sellerId)
-      .reduce((sum, p) => sum + (p.netPaidPaise ?? 0), 0);
-    const netSettlementPaise = Math.max(
-      0,
-      grossPaise - commissionPaise - returnAdjustmentsPaise - penaltyDeductionsPaise - alreadyDisbursedPaise,
     );
     const bankAccount = resolveSuperAdminBankAccount(
       [sellerDoc?.bankAccount, profile?.bankDetails],
@@ -819,12 +829,16 @@ export const getSuperAdminSettlementsLedger: RequestHandler = async (_req, res) 
       sellerName: profile?.supplierDetails?.storeDisplayName || profile?.supplierDetails?.shgName || sellerDoc?.name || sellerPenalties[0]?.partyName || 'Quicky Seller',
       phoneE164: sellerDoc?.phoneE164 || '',
       city: profile?.pickupAddress?.city || sellerDoc?.assignedCity || 'Damoh',
-      grossMonthlyPayoutPaise: grossPaise,
-      platformCommissionPaise: commissionPaise,
-      returnAdjustmentsPaise,
-      penaltyDeductionsPaise,
-      alreadyDisbursedPaise,
-      netSettlementPaise,
+      grossMonthlyPayoutPaise: calc.grossSalesPaise,
+      netSalesPaise: calc.netSalesPaise,
+      platformCommissionPaise: calc.commissionDeductionsPaise,
+      returnAdjustmentsPaise: calc.returnAdjustmentsPaise,
+      tcsDeductionPaise: calc.tcsDeductionPaise,
+      tdsDeductionPaise: calc.tdsDeductionPaise,
+      penaltyDeductionsPaise: calc.penaltyDeductionsPaise,
+      alreadyDisbursedPaise: calc.alreadyDisbursedPaise,
+      netSettlementPaise: calc.netLockedPayablePaise,
+      negativeCarryForwardPaise: calc.negativeCarryForwardPaise,
       bankAccount,
       penalties: sellerPenalties.map((p) => ({
         _id: String(p._id),
@@ -838,38 +852,34 @@ export const getSuperAdminSettlementsLedger: RequestHandler = async (_req, res) 
     };
   });
 
-  const partnerGrossByPartnerId = new Map<string, { grossPaise: number; tripsCount: number }>();
-  for (const order of allOrdersRaw) {
-    if (
-      order.deliveryPartner?.userId &&
-      ['delivered', 'completed', 'return_delivered_to_seller', 'ready_for_refund', 'refund_completed'].includes(
-        order.fulfilmentStatus,
-      )
-    ) {
-      const pid = String(order.deliveryPartner.userId);
-      const current = partnerGrossByPartnerId.get(pid) ?? { grossPaise: 0, tripsCount: 0 };
-      const fee = resolveOrderPartnerPayoutPaise(order);
-      partnerGrossByPartnerId.set(pid, {
-        grossPaise: current.grossPaise + fee,
-        tripsCount: current.tripsCount + 1,
-      });
-    }
-  }
-
+  const postDeliveryPartnerOrders = allOrdersRaw.filter((o) => postDeliverySet.has(o.fulfilmentStatus));
   const partnerIdsSet = new Set<string>([
     ...partners.map((p) => String(p._id)),
-    ...partnerGrossByPartnerId.keys(),
+    ...penaltiesRaw.filter((p) => p.partyType === 'delivery_partner').map((p) => String(p.partyId)),
   ]);
+  for (const order of postDeliveryPartnerOrders) {
+    if (order.deliveryPartner?.userId) partnerIdsSet.add(String(order.deliveryPartner.userId));
+    if ((order.returnRequest as any)?.reverseDeliveryPartner?.userId) {
+      partnerIdsSet.add(String((order.returnRequest as any).reverseDeliveryPartner.userId));
+    }
+    for (const ret of (order.returnRequests ?? []) as any[]) {
+      if (ret?.reverseDeliveryPartner?.userId) partnerIdsSet.add(String(ret.reverseDeliveryPartner.userId));
+    }
+  }
 
   const deliveryPartnerSettlements = [...partnerIdsSet].map((partnerId) => {
     const partnerDoc = partnerMap.get(partnerId);
     const dp = partnerProfileMap.get(partnerId);
     const app = partnerDoc?.phoneE164 ? partnerAppByPhone.get(partnerDoc.phoneE164) : undefined;
-    const stats = partnerGrossByPartnerId.get(partnerId) ?? { grossPaise: 0, tripsCount: 0 };
-    const alreadyDisbursedPaise = allDisbursedPayouts
-      .filter((p) => p.beneficiaryType === 'delivery_partner' && String(p.beneficiaryId) === partnerId)
-      .reduce((sum, p) => sum + (p.netPaidPaise ?? 0), 0);
-    const netSettlementPaise = Math.max(0, stats.grossPaise - alreadyDisbursedPaise);
+    const calc = computePartnerSettlement({
+      partnerId,
+      orders: postDeliveryPartnerOrders as any[],
+      penalties: penaltiesRaw,
+      disbursedPayouts: allDisbursedPayouts,
+    });
+    const partnerPenalties = penaltiesRaw.filter(
+      (p) => p.partyType === 'delivery_partner' && String(p.partyId) === partnerId && p.settlementStatus !== 'WAIVED',
+    );
     const bankAccount = resolveSuperAdminBankAccount(
       [partnerDoc?.bankAccount, dp?.bankDetails, app?.bankDetails],
       partnerDoc?.name || app?.name || 'Delivery Partner',
@@ -879,13 +889,21 @@ export const getSuperAdminSettlementsLedger: RequestHandler = async (_req, res) 
       partnerName: partnerDoc?.name || app?.name || 'Delivery Partner',
       phoneE164: partnerDoc?.phoneE164 || '',
       city: partnerDoc?.assignedCity || dp?.operatingCity || 'Damoh',
-      tripsCount: stats.tripsCount,
-      grossDeliveryEarningsPaise: stats.grossPaise,
-      penaltyDeductionsPaise: 0,
-      alreadyDisbursedPaise,
-      netSettlementPaise,
+      tripsCount: calc.tripsCompleted,
+      grossDeliveryEarningsPaise: calc.grossEarningsPaise,
+      penaltyDeductionsPaise: calc.penaltyDeductionsPaise,
+      alreadyDisbursedPaise: calc.alreadyDisbursedPaise,
+      netSettlementPaise: calc.netLockedPayablePaise,
       bankAccount,
-      penalties: [],
+      penalties: partnerPenalties.map((p) => ({
+        _id: String(p._id),
+        orderId: String(p.orderId),
+        orderReference: p.orderReference,
+        penaltyAmountPaise: p.penaltyAmountPaise,
+        reason: p.reason,
+        settlementStatus: p.settlementStatus,
+        createdAt: p.createdAt,
+      })),
     };
   });
 
@@ -929,10 +947,13 @@ export const getSuperAdminSettlementsLedger: RequestHandler = async (_req, res) 
     monthLabel: new Date().toLocaleString('en-IN', { month: 'long', year: 'numeric' }),
     summary: {
       grossSalesPaise,
+      returnedSalesPaise,
       platformCommissionsPaise,
       productCommissionsPaise,
       deliveryMarginPaise,
+      deliveryMarginRawPaise,
       returnCommissionPaise,
+      penaltyIncomePaise,
       quickyGrossRevenuePaise,
       activePenaltiesPaise,
       settledPenaltiesPaise,
@@ -1290,49 +1311,31 @@ export const getSuperAdminSellers: RequestHandler = async (req, res) => {
       .lean(),
     User.countDocuments({ role: 'seller' }),
     Order.find({
-      fulfilmentStatus: { $in: ['delivered', 'completed', 'return_delivered_to_seller', 'ready_for_refund', 'refund_completed'] },
-      paymentStatus: 'confirmed',
+      fulfilmentStatus: { $in: POST_DELIVERY_FULFILMENT_STATUSES },
+      paymentStatus: { $in: ['confirmed', 'refunded'] },
     })
-      .select('items sellerPickup subtotalPaise createdAt')
+      .select('items sellerPickup subtotalPaise deliveryDistanceKm fulfilmentStatus paymentStatus returnRequest returnRequests createdAt')
       .lean(),
   ]);
   const sellerIds = sellers.map((s) => s._id);
-  const sellerDocs = await Seller.find({ userId: { $in: sellerIds } } as any).lean();
+  const [sellerDocs, sellerPenalties, sellerPayouts] = await Promise.all([
+    Seller.find({ userId: { $in: sellerIds } } as any).lean(),
+    PenaltyLedger.find({ partyType: 'seller', partyId: { $in: sellerIds } }).lean(),
+    PayoutRecord.find({ beneficiaryType: 'seller', beneficiaryId: { $in: sellerIds }, status: { $in: ['disbursed', 'settled'] } }).lean(),
+  ]);
   const sellerDocMap = new Map((sellerDocs as any[]).map((s) => [String(s.userId), s]));
-  const { fyStart, fyEnd } = getIndianFinancialYearBounds();
 
   const enriched = sellers.map((seller: any) => {
     const sId = String(seller._id);
     const profile = sellerDocMap.get(sId) as any;
 
-    let grossSalesPaise = 0;
-    let fyGrossPaise = 0;
-    for (const o of completedOrders as any[]) {
-      let matched = false;
-      let orderGross = 0;
-      for (const item of o.items || []) {
-        if (item.sellerId && String(item.sellerId) === sId) {
-          orderGross += item.lineTotalPaise || 0;
-          matched = true;
-        }
-      }
-      if (!matched && o.sellerPickup?.sellerId && String(o.sellerPickup.sellerId) === sId) {
-        orderGross += o.subtotalPaise || 0;
-      }
-      if (orderGross > 0) {
-        grossSalesPaise += orderGross;
-        const d = new Date(o.createdAt);
-        if (d >= fyStart && d <= fyEnd) fyGrossPaise += orderGross;
-      }
-    }
-
-    const statutoryTax = computeSellerStatutoryTaxSummary({
-      fyGrossSalesPaise: Math.max(fyGrossPaise, grossSalesPaise),
-      periodGrossSalesPaise: grossSalesPaise,
-      hasGst: profile?.taxDetails?.hasGst,
-      gstin: profile?.taxDetails?.gstin,
-      enrolmentId: profile?.taxDetails?.enrolmentId,
-      panNumber: profile?.taxDetails?.panNumber,
+    const calc = computeSellerSettlement({
+      sellerId: sId,
+      sellerPhoneE164: seller.phoneE164,
+      orders: completedOrders as any[],
+      penalties: sellerPenalties,
+      disbursedPayouts: sellerPayouts,
+      taxDetails: profile?.taxDetails,
     });
 
     return {
@@ -1344,8 +1347,9 @@ export const getSuperAdminSellers: RequestHandler = async (req, res) => {
       category: profile?.supplierDetails?.category,
       verificationStatus: profile?.status === 'ACTIVE' ? 'verified' : 'verified',
       sellerProfile: profile,
-      grossSalesPaise,
-      statutoryTax,
+      grossSalesPaise: calc.netSalesPaise,
+      netLockedPayablePaise: calc.netLockedPayablePaise,
+      statutoryTax: calc.statutoryTax,
     };
   });
   sendPage(res, enriched, query.page, query.limit, total);
@@ -1491,61 +1495,29 @@ export const getSuperAdminSeller: RequestHandler = async (req, res) => {
       .select('+bankDetails.accountNumber +bankDetails.accountNumberEncrypted')
       .lean(),
     Order.find({
-      fulfilmentStatus: { $in: ['delivered', 'completed', 'return_delivered_to_seller', 'ready_for_refund', 'refund_completed'] },
+      fulfilmentStatus: { $in: POST_DELIVERY_FULFILMENT_STATUSES },
       paymentStatus: { $in: ['confirmed', 'refunded'] },
-      $or: [{ 'items.sellerId': sellerObjId }, { 'sellerPickup.sellerId': sellerObjId }],
+      $or: [
+        { 'items.sellerId': sellerObjId },
+        { 'sellerPickup.sellerId': sellerObjId },
+        ...(seller.phoneE164 ? [{ 'sellerPickup.phoneE164': seller.phoneE164 }] : []),
+      ],
     })
-      .select('items sellerPickup subtotalPaise fulfilmentStatus returnRequest returnRequests createdAt')
+      .select('items sellerPickup subtotalPaise deliveryDistanceKm fulfilmentStatus paymentStatus returnRequest returnRequests createdAt')
       .lean(),
-    PenaltyLedger.find({ partyType: 'seller', partyId: sellerObjId, settlementStatus: { $ne: 'WAIVED' } }).lean(),
+    PenaltyLedger.find({ partyType: 'seller', partyId: sellerObjId }).lean(),
     PayoutRecord.find({ beneficiaryType: 'seller', beneficiaryId: sellerObjId, status: { $in: ['disbursed', 'settled'] } }).lean(),
   ]);
 
-  const { fyStart, fyEnd } = getIndianFinancialYearBounds();
-  let grossSalesPaise = 0;
-  let fyGrossPaise = 0;
-  let commissionPaise = 0;
-  let returnAdjustmentsPaise = 0;
-  for (const o of sellerOrders as any[]) {
-    let matched = false;
-    let orderGross = 0;
-    const sellerItems: Array<{ lineTotalPaise?: number; commissionPaise?: number | null }> = [];
-    for (const item of o.items || []) {
-      if (item.sellerId && String(item.sellerId) === userId) {
-        orderGross += item.lineTotalPaise || 0;
-        sellerItems.push(item);
-        matched = true;
-      }
-    }
-    if (!matched && o.sellerPickup?.sellerId && String(o.sellerPickup.sellerId) === userId) {
-      orderGross += o.subtotalPaise || 0;
-    }
-    if (orderGross > 0) {
-      grossSalesPaise += orderGross;
-      commissionPaise += calculateSellerCommissionPaise(sellerItems, matched ? 0 : orderGross);
-      const retAdj = computeSellerReturnAdjustmentForOrder(o, userId);
-      returnAdjustmentsPaise += retAdj.netReturnAdjustmentPaise;
-      commissionPaise = Math.max(0, commissionPaise - retAdj.reversedCommissionPaise);
-      const d = new Date(o.createdAt);
-      if (d >= fyStart && d <= fyEnd) fyGrossPaise += Math.max(0, orderGross - retAdj.returnedGrossPaise);
-    }
-  }
-
-  const statutoryTax = computeSellerStatutoryTaxSummary({
-    fyGrossSalesPaise: Math.max(fyGrossPaise, Math.max(0, grossSalesPaise - returnAdjustmentsPaise)),
-    periodGrossSalesPaise: Math.max(0, grossSalesPaise - returnAdjustmentsPaise),
-    hasGst: sellerProfile?.taxDetails?.hasGst,
-    gstin: sellerProfile?.taxDetails?.gstin,
-    enrolmentId: sellerProfile?.taxDetails?.enrolmentId,
-    panNumber: sellerProfile?.taxDetails?.panNumber,
+  const calc = computeSellerSettlement({
+    sellerId: userId,
+    sellerPhoneE164: seller.phoneE164,
+    orders: sellerOrders as any[],
+    penalties: sellerPenalties,
+    disbursedPayouts,
+    taxDetails: sellerProfile?.taxDetails,
   });
 
-  const penaltyDeductionsPaise = sellerPenalties.reduce((sum, p) => sum + (p.penaltyAmountPaise || 0), 0);
-  const alreadyDisbursedPaise = disbursedPayouts.reduce((sum, p) => sum + (p.netPaidPaise || 0), 0);
-  const netLockedPayablePaise = Math.max(
-    0,
-    grossSalesPaise - commissionPaise - statutoryTax.tcsTotalPaise - statutoryTax.tds194OPaise - returnAdjustmentsPaise - penaltyDeductionsPaise - alreadyDisbursedPaise,
-  );
   const resolvedBankAccount = resolveSuperAdminBankAccount(
     [seller.bankAccount, sellerProfile?.bankDetails],
     sellerProfile?.supplierDetails?.shgLeaderName || seller.name || 'Seller',
@@ -1555,13 +1527,15 @@ export const getSuperAdminSeller: RequestHandler = async (req, res) => {
     ...seller,
     sellerProfile,
     resolvedBankAccount,
-    grossSalesPaise,
-    commissionDeductionsPaise: commissionPaise,
-    returnAdjustmentsPaise,
-    penaltyDeductionsPaise,
-    alreadyDisbursedPaise,
-    netLockedPayablePaise,
-    statutoryTax,
+    grossSalesPaise: calc.grossSalesPaise,
+    netSalesPaise: calc.netSalesPaise,
+    commissionDeductionsPaise: calc.commissionDeductionsPaise,
+    returnAdjustmentsPaise: calc.returnAdjustmentsPaise,
+    penaltyDeductionsPaise: calc.penaltyDeductionsPaise,
+    alreadyDisbursedPaise: calc.alreadyDisbursedPaise,
+    netLockedPayablePaise: calc.netLockedPayablePaise,
+    negativeCarryForwardPaise: calc.negativeCarryForwardPaise,
+    statutoryTax: calc.statutoryTax,
   });
 };
 

@@ -54,7 +54,7 @@ export function SellerCategoriesView({
         </button>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '1rem' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(260px, 100%), 1fr))', gap: '1rem' }}>
         {categories.map((cat) => {
           const count = products.filter((p) => p.categoryId === cat.categoryId || p.category === cat.categoryName).length;
           return (

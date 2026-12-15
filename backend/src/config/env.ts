@@ -2,6 +2,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { z } from 'zod';
+import { parseOtpPhoneAllowlist } from '../modules/auth/otpPreviewTestMode.js';
 
 const backendEnvPath = resolve(dirname(fileURLToPath(import.meta.url)), '../../.env');
 dotenv.config({ path: backendEnvPath });
@@ -24,9 +25,9 @@ const sanitizedEnv: Record<string, string | undefined> = {
   OTP_PROVIDER: cleanEnvString(process.env.OTP_PROVIDER),
   FIXED_LOGIN_CODE: cleanEnvString(process.env.FIXED_LOGIN_CODE),
   DEV_OTP_CODE: cleanEnvString(process.env.DEV_OTP_CODE),
-  OTP_TEST_MODE: cleanEnvString(process.env.OTP_TEST_MODE),
+  OTP_TEST_MODE: cleanEnvString(process.env.OTP_TEST_MODE)?.toLowerCase(),
   OTP_TEST_PHONE_ALLOWLIST: cleanEnvString(process.env.OTP_TEST_PHONE_ALLOWLIST),
-  VERCEL_ENV: cleanEnvString(process.env.VERCEL_ENV),
+  VERCEL_ENV: cleanEnvString(process.env.VERCEL_ENV)?.toLowerCase(),
   MSG91_AUTH_KEY: cleanEnvString(process.env.MSG91_AUTH_KEY),
   MSG91_OTP_TEMPLATE_ID: cleanEnvString(process.env.MSG91_OTP_TEMPLATE_ID),
   LOG_LEVEL: cleanEnvString(process.env.LOG_LEVEL),
@@ -43,18 +44,14 @@ const envSchema = z.object({
   JWT_REFRESH_SECRET: z.string().regex(/^[a-fA-F0-9]{128}$/, 'Use a different 64 random bytes encoded as 128 hex characters.'),
   JWT_REFRESH_TTL_DAYS: z.coerce.number().int().min(1).max(30).catch(7).default(7),
   OTP_PROVIDER: z.string().optional(),
-  FIXED_LOGIN_CODE: z.string().regex(/^\d{6}$/).optional(),
+  FIXED_LOGIN_CODE: z.string().regex(/^\d{6}$/, 'Use a 6-digit numeric login code.').optional(),
   DEV_OTP_CODE: z.string().regex(/^\d{6}$/).catch('246810').default('246810'),
-  OTP_TEST_MODE: z.enum(['true', 'false']).catch('false').default('false').transform((value) => value === 'true'),
-  OTP_TEST_PHONE_ALLOWLIST: z.string()
-    .default('')
-    .refine(
-      (value) => value.split(',').map((phone) => phone.trim()).filter(Boolean)
-        .every((phone) => /^\+91[6-9]\d{9}$/.test(phone)),
-      'Use comma-separated Indian E.164 phone numbers, such as +919876543210.',
-    )
-    .transform((value) => value.split(',').map((phone) => phone.trim()).filter(Boolean)),
-  VERCEL_ENV: z.enum(['production', 'preview', 'development']).optional(),
+  OTP_TEST_MODE: z.enum(['true', 'false', '1', '0', 'yes', 'no', 'on', 'off'])
+    .catch('false')
+    .default('false')
+    .transform((value) => value === 'true' || value === '1' || value === 'yes' || value === 'on'),
+  OTP_TEST_PHONE_ALLOWLIST: z.string().default(''),
+  VERCEL_ENV: z.enum(['production', 'preview', 'development']).optional().catch(undefined),
   MSG91_AUTH_KEY: z.string().optional(),
   MSG91_OTP_TEMPLATE_ID: z.string().optional(),
   FIREBASE_SERVICE_ACCOUNT_JSON: z.string().optional(),
@@ -75,15 +72,18 @@ const config = parsed.data;
 const otpProvider: 'development' | 'msg91' =
   config.OTP_PROVIDER === 'msg91' && config.MSG91_AUTH_KEY && config.MSG91_OTP_TEMPLATE_ID ? 'msg91' : 'development';
 
-if (
-  config.NODE_ENV === 'production'
-  && config.VERCEL_ENV === 'preview'
-  && config.OTP_TEST_MODE
-  && config.OTP_TEST_PHONE_ALLOWLIST.length > 0
-  && !config.FIXED_LOGIN_CODE
-) {
-  throw new Error('FIXED_LOGIN_CODE is required for allowlisted fixed-code Vercel Preview testing.');
+const allowlistResult = parseOtpPhoneAllowlist(config.OTP_TEST_PHONE_ALLOWLIST);
+if (allowlistResult.invalidEntries.length > 0) {
+  console.warn(
+    `WARNING: Ignoring ${allowlistResult.invalidEntries.length} invalid OTP_TEST_PHONE_ALLOWLIST entr${allowlistResult.invalidEntries.length === 1 ? 'y' : 'ies'}. Use Indian mobile numbers such as +919876543210.`,
+  );
 }
+
+const explicitFixedLoginCode = config.FIXED_LOGIN_CODE ?? (
+  sanitizedEnv.DEV_OTP_CODE && /^\d{6}$/.test(sanitizedEnv.DEV_OTP_CODE)
+    ? sanitizedEnv.DEV_OTP_CODE
+    : undefined
+);
 
 const configuredCorsOrigins = config.CLIENT_ORIGINS
   .split(',')
@@ -104,13 +104,26 @@ if (corsOrigins.length === 0 && config.NODE_ENV !== 'production') {
   corsOrigins.push('http://localhost:5173');
 }
 
-if (config.NODE_ENV === 'production' && otpProvider !== 'msg91' && config.VERCEL_ENV !== 'preview') {
-  console.warn('WARNING: fixed-code phone sign-in is disabled outside protected Vercel Preview deployments.');
+if (config.NODE_ENV === 'production' && otpProvider !== 'msg91') {
+  if (config.OTP_TEST_MODE && allowlistResult.phones.length > 0 && explicitFixedLoginCode) {
+    console.warn(
+      `WARNING: Allowlisted fixed-code phone sign-in is active for ${allowlistResult.phones.length} phone number(s). Disable OTP_TEST_MODE or clear OTP_TEST_PHONE_ALLOWLIST once SMS OTP (MSG91) is configured.`,
+    );
+  } else if (config.OTP_TEST_MODE && allowlistResult.phones.length > 0 && !explicitFixedLoginCode) {
+    console.warn(
+      'WARNING: OTP_TEST_MODE is enabled with OTP_TEST_PHONE_ALLOWLIST, but FIXED_LOGIN_CODE is missing. Set a 6-digit FIXED_LOGIN_CODE to enable allowlisted phone sign-in.',
+    );
+  } else if (config.OTP_TEST_MODE && allowlistResult.phones.length === 0) {
+    console.warn('WARNING: OTP_TEST_MODE is enabled, but OTP_TEST_PHONE_ALLOWLIST has no valid Indian mobile numbers.');
+  } else {
+    console.warn('WARNING: Phone OTP sign-in is disabled in production until MSG91 or allowlisted OTP_TEST_MODE is configured.');
+  }
 }
 
 export const env = {
   ...config,
-  FIXED_LOGIN_CODE: config.FIXED_LOGIN_CODE ?? (config.NODE_ENV === 'production' ? undefined : '246810'),
+  OTP_TEST_PHONE_ALLOWLIST: allowlistResult.phones,
+  FIXED_LOGIN_CODE: explicitFixedLoginCode ?? (config.NODE_ENV === 'production' ? undefined : '246810'),
   OTP_PROVIDER: otpProvider,
   corsOrigins,
 };

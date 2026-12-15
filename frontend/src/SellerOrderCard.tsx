@@ -158,7 +158,7 @@ const SELLER_TIMELINE_STEPS: Array<{ key: string; label: string; statuses: strin
 
 export function SellerOrderSkeleton({ count = 2 }: { count?: number }): ReactNode {
   return (
-    <div style={{ display: 'grid', gap: '1rem' }} aria-busy="true" aria-label="Syncing seller orders">
+    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '1rem', minWidth: 0, width: '100%' }} aria-busy="true" aria-label="Syncing seller orders">
       {Array.from({ length: count }).map((_, index) => (
         <div
           key={index}
@@ -166,14 +166,18 @@ export function SellerOrderSkeleton({ count = 2 }: { count?: number }): ReactNod
             borderRadius: '16px',
             border: '1px solid rgba(107, 33, 92, 0.14)',
             background: '#fff',
-            padding: '1.25rem',
+            padding: '1.1rem',
             display: 'grid',
+            gridTemplateColumns: 'minmax(0, 1fr)',
             gap: '0.85rem',
+            minWidth: 0,
+            maxWidth: '100%',
+            boxSizing: 'border-box',
           }}
         >
-          <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem' }}>
-            <div style={{ height: '22px', width: '220px', borderRadius: '6px', background: 'rgba(107, 33, 92, 0.09)' }} />
-            <div style={{ height: '26px', width: '140px', borderRadius: '999px', background: 'rgba(107, 33, 92, 0.09)' }} />
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', minWidth: 0 }}>
+            <div style={{ height: '22px', width: 'min(220px, 56%)', borderRadius: '6px', background: 'rgba(107, 33, 92, 0.09)' }} />
+            <div style={{ height: '26px', width: 'min(120px, 34%)', borderRadius: '999px', background: 'rgba(107, 33, 92, 0.09)' }} />
           </div>
           <div style={{ height: '18px', width: '65%', borderRadius: '6px', background: 'rgba(107, 33, 92, 0.06)' }} />
           <div style={{ height: '44px', width: '100%', borderRadius: '10px', background: 'rgba(107, 33, 92, 0.05)' }} />

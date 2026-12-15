@@ -1952,15 +1952,18 @@ export const reportSellerHandoverFailure: RequestHandler = async (req, res, next
     const totalPenaltyPaise = fiftyPercentPenaltyPaise + deliveryChargePaise;
 
     const penalty = await PenaltyLedger.create({
-      partyType: 'seller',
-      partyId: sub.sellerId,
       orderId: order._id,
       orderReference: order.orderReference,
-      reason: `Seller handover failure (50% penalty + delivery charge): ${parsed.data.reason}`,
+      city: sub.city || order.address?.city || order.sellerPickup?.city || 'Damoh',
+      partyType: 'seller',
+      partyId: sub.sellerId,
+      partyName: sub.sellerName || order.sellerPickup?.sellerName || 'Quicky Seller',
       penaltyAmountPaise: totalPenaltyPaise,
-      settlementStatus: 'PENDING',
-      issuedBy: new mongoose.Types.ObjectId(req.user!.id),
-    } as any);
+      reason: `Seller handover failure (50% penalty + delivery charge): ${parsed.data.reason}`,
+      faultType: 'seller_fault',
+      cityAdminId: new mongoose.Types.ObjectId(req.user!.id),
+      settlementStatus: 'SELLER_PENALTY_PENDING',
+    });
 
     const seller: any = await Seller.findOne({ userId: sub.sellerId });
     if (seller) {

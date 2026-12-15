@@ -13,8 +13,10 @@ import { DeliveryPartnerApplication } from '../cityAdmin/deliveryPartnerApplicat
 import { Seller } from '../../models/Seller.js';
 import { SellerApplication } from '../seller/sellerApplication.model.js';
 import { PayoutRecord } from '../superAdmin/payoutRecord.model.js';
+import { PenaltyLedger } from '../orders/penaltyLedger.model.js';
 import { resolveSuperAdminBankAccount } from '../superAdmin/settlementPayout.controller.js';
-import { resolveOrderPartnerPayoutPaise } from '../orders/order.service.js';
+import { PARTNER_PAYOUT_FULFILMENT_STATUSES } from '../orders/order.service.js';
+import { computePartnerSettlement } from '../superAdmin/settlementCalculator.js';
 import { computeReturnRefund } from '../orders/returnPolicy.js';
 
 const pageSchema = z.object({
@@ -297,26 +299,41 @@ export const getDeliveryPartner: RequestHandler = async (req, res) => {
     DeliveryPartner.findOne({ userId }).lean(),
   ]);
   if (!partner) throw new AppError(404, 'NOT_FOUND', 'Delivery partner not found.');
-  const filter = { 'deliveryPartner.userId': partner._id };
-  const [orders, total, partnerApp, completedOrders, disbursedPayouts] = await Promise.all([
+  const filter = {
+    $or: [
+      { 'deliveryPartner.userId': partner._id },
+      { 'returnRequest.reverseDeliveryPartner.userId': partner._id },
+      { 'returnRequests.reverseDeliveryPartner.userId': partner._id },
+    ],
+  };
+  const [orders, total, partnerApp, completedOrders, disbursedPayouts, partnerPenalties] = await Promise.all([
     Order.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
     Order.countDocuments(filter),
     DeliveryPartnerApplication.findOne({ phoneE164: partner.phoneE164 })
       .select('+bankDetails.accountNumberEncrypted')
       .lean(),
     Order.find({
-      'deliveryPartner.userId': partner._id,
-      fulfilmentStatus: { $in: ['delivered', 'completed', 'return_delivered_to_seller', 'ready_for_refund', 'refund_completed'] },
-    }).select('deliveryFeePaise deliveryDistanceKm deliveryPartnerPayoutPaise deliveryPricingSnapshot').lean(),
+      ...filter,
+      fulfilmentStatus: { $in: PARTNER_PAYOUT_FULFILMENT_STATUSES },
+    })
+      .select('deliveryFeePaise deliveryDistanceKm deliveryPartnerPayoutPaise deliveryPricingSnapshot fulfilmentStatus deliveryPartner returnRequest returnRequests')
+      .lean(),
     PayoutRecord.find({
       beneficiaryId: partner._id,
       beneficiaryType: 'delivery_partner',
       status: { $in: ['disbursed', 'settled'] },
     }).lean(),
+    PenaltyLedger.find({
+      partyType: 'delivery_partner',
+      partyId: partner._id,
+    }).lean(),
   ]);
-  const grossEarningsPaise = completedOrders.reduce((sum, o) => sum + resolveOrderPartnerPayoutPaise(o), 0);
-  const alreadyDisbursedPaise = disbursedPayouts.reduce((sum, p) => sum + (p.netPaidPaise || 0), 0);
-  const netLockedPayablePaise = Math.max(0, grossEarningsPaise - alreadyDisbursedPaise);
+  const partnerCalc = computePartnerSettlement({
+    partnerId: String(partner._id),
+    orders: completedOrders as any[],
+    penalties: partnerPenalties,
+    disbursedPayouts,
+  });
   const resolvedBankAccount = resolveSuperAdminBankAccount(
     [partner.bankAccount, partnerProfile?.bankDetails, partnerApp?.bankDetails],
     partner.name || 'Delivery Partner',
@@ -331,10 +348,11 @@ export const getDeliveryPartner: RequestHandler = async (req, res) => {
       bankDetails: partnerProfile?.bankDetails,
       resolvedBankAccount,
       earningsSummary: {
-        tripsCompleted: completedOrders.length,
-        grossEarningsPaise,
-        alreadyDisbursedPaise,
-        netLockedPayablePaise,
+        tripsCompleted: partnerCalc.tripsCompleted,
+        grossEarningsPaise: partnerCalc.grossEarningsPaise,
+        penaltyDeductionsPaise: partnerCalc.penaltyDeductionsPaise,
+        alreadyDisbursedPaise: partnerCalc.alreadyDisbursedPaise,
+        netLockedPayablePaise: partnerCalc.netLockedPayablePaise,
       },
       partnerProfile,
     },

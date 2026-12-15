@@ -34,7 +34,14 @@ type Checkout = z.infer<typeof createOrderSchema>;
 export const PARTNER_PAYOUT_FULFILMENT_STATUSES = [
   'delivered',
   'completed',
+  'return_requested',
+  'return_cancelled',
+  'return_rejected',
+  'return_accepted',
+  'return_partner_assigned',
+  'return_picked_up',
   'return_delivered_to_seller',
+  'return_seller_refused',
   'ready_for_refund',
   'refund_completed',
 ] as const;

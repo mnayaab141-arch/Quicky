@@ -6,7 +6,11 @@ import { User } from '../auth/user.model.js';
 import { Order } from '../orders/order.model.js';
 import { PenaltyLedger } from '../orders/penaltyLedger.model.js';
 import { PayoutRecord } from '../superAdmin/payoutRecord.model.js';
-import { computeSellerReturnAdjustmentForOrder } from '../superAdmin/settlementPayout.controller.js';
+import {
+  POST_DELIVERY_FULFILMENT_STATUSES,
+  computeSellerReturnAdjustmentForOrder,
+  computeSellerSettlement,
+} from '../superAdmin/settlementCalculator.js';
 import { resolveOrderSellerPickup } from '../orders/order.controller.js';
 import { calculateSellerCommissionPaise } from '../catalog/commissionRates.js';
 import { Product } from '../catalog/product.model.js';
@@ -2699,29 +2703,19 @@ export const getSellerSettlements: RequestHandler = async (req, res) => {
   const sellerId = authenticatedUserId(req);
   const sellerObjectId = new mongoose.Types.ObjectId(sellerId);
   const user = await User.findById(sellerId).select('phoneE164 name').lean();
-  const { fyStart, fyEnd } = getIndianFinancialYearBounds();
 
-  const [deliveredOrders, penalties, sellerProfile, disbursedPayouts] = await Promise.all([
+  const [deliveredOrders, allSellerPenalties, sellerProfile, disbursedPayouts] = await Promise.all([
     Order.find({
       ...sellerOrdersFilter(sellerId, user?.phoneE164),
-      fulfilmentStatus: {
-        $in: [
-          'delivered',
-          'completed',
-          'return_delivered_to_seller',
-          'ready_for_refund',
-          'refund_completed',
-        ],
-      },
+      fulfilmentStatus: { $in: POST_DELIVERY_FULFILMENT_STATUSES },
       paymentStatus: { $in: ['confirmed', 'refunded'] },
     })
-      .select('orderReference items fulfilmentStatus paymentStatus sellerPickup subtotalPaise totalPaise returnRequest returnRequests createdAt updatedAt')
+      .select('orderReference items fulfilmentStatus paymentStatus sellerPickup subtotalPaise totalPaise deliveryDistanceKm returnRequest returnRequests createdAt updatedAt')
       .sort({ createdAt: -1 })
       .lean(),
     PenaltyLedger.find({
       partyType: 'seller',
       partyId: sellerObjectId,
-      settlementStatus: { $ne: 'WAIVED' },
     })
       .sort({ createdAt: -1 })
       .lean(),
@@ -2732,9 +2726,21 @@ export const getSellerSettlements: RequestHandler = async (req, res) => {
       status: { $in: ['disbursed', 'settled'] },
     })
       .sort({ disbursedAt: -1, createdAt: -1 })
-      .limit(25)
       .lean(),
   ]);
+
+  const penalties = allSellerPenalties.filter((p) => p.settlementStatus !== 'WAIVED');
+
+  const calc = computeSellerSettlement({
+    sellerId,
+    sellerPhoneE164: user?.phoneE164,
+    orders: deliveredOrders as any[],
+    penalties: allSellerPenalties,
+    disbursedPayouts,
+    taxDetails: sellerProfile?.taxDetails,
+  });
+
+  const taxSummary = calc.statutoryTax;
 
   const sellerItemsForOrder = (order: any): any[] => {
     const isSingleSellerMatch =
@@ -2754,84 +2760,55 @@ export const getSellerSettlements: RequestHandler = async (req, res) => {
     return sellerItemsSubtotal || (isSingleSellerMatch ? order.subtotalPaise || order.totalPaise || 0 : 0);
   };
 
-  let grossMonthlyPayoutPaise = 0;
-  let commissionPaise = 0;
-  let returnAdjustmentsPaise = 0;
-  let fyOrdersGross = 0;
-
-  for (const order of deliveredOrders) {
-    const orderGross = computeOrderSellerGross(order);
-    if (orderGross <= 0) continue;
-    grossMonthlyPayoutPaise += orderGross;
-    const matchedItems = sellerItemsForOrder(order);
-    commissionPaise += calculateSellerCommissionPaise(matchedItems, matchedItems.length > 0 ? 0 : orderGross);
-    const returnAdj = computeSellerReturnAdjustmentForOrder(order as any, sellerId);
-    returnAdjustmentsPaise += returnAdj.netReturnAdjustmentPaise;
-    commissionPaise = Math.max(0, commissionPaise - returnAdj.reversedCommissionPaise);
-    const d = new Date(order.createdAt);
-    if (d >= fyStart && d <= fyEnd) {
-      fyOrdersGross += Math.max(0, orderGross - returnAdj.returnedGrossPaise);
-    }
-  }
-
-  const fyGrossSalesPaise = Math.max(fyOrdersGross, Math.max(0, grossMonthlyPayoutPaise - returnAdjustmentsPaise));
-
-  const taxSummary = computeSellerStatutoryTaxSummary({
-    fyGrossSalesPaise,
-    periodGrossSalesPaise: Math.max(0, grossMonthlyPayoutPaise - returnAdjustmentsPaise),
-    hasGst: sellerProfile?.taxDetails?.hasGst,
-    gstin: sellerProfile?.taxDetails?.gstin,
-    enrolmentId: sellerProfile?.taxDetails?.enrolmentId,
-    panNumber: sellerProfile?.taxDetails?.panNumber,
-  });
-
-  const tcsGstPaise = taxSummary.tcsTotalPaise;
-  const tds194OPaise = taxSummary.tds194OPaise;
-  const totalPenaltyDeductionsPaise = penalties.reduce((sum, p) => sum + (p.penaltyAmountPaise ?? 0), 0);
-  const alreadyDisbursedPaise = disbursedPayouts.reduce((sum, p) => sum + (p.netPaidPaise ?? 0), 0);
-  const netSettlementPaise = Math.max(
-    0,
-    grossMonthlyPayoutPaise - commissionPaise - tcsGstPaise - tds194OPaise - returnAdjustmentsPaise - totalPenaltyDeductionsPaise - alreadyDisbursedPaise,
-  );
-
-  // T+3 settlement maturation window
-  const RETURNED_STATUSES = new Set(['return_delivered_to_seller', 'ready_for_refund', 'refund_completed']);
-  const settledOrders = deliveredOrders.filter((o) => !RETURNED_STATUSES.has(o.fulfilmentStatus));
-  const returnedOrders = deliveredOrders.filter((o) => RETURNED_STATUSES.has(o.fulfilmentStatus));
+  // T+3 settlement maturation window & per-order ledger (consistent with unified settlement formula)
   const T_PLUS_3_MS = 3 * 24 * 60 * 60 * 1000;
   const nowMs = Date.now();
   let pendingSettlementPaise = 0;
   let eligibleSettlementPaise = 0;
-  for (const o of settledOrders) {
-    const g = computeOrderSellerGross(o);
-    const comm = Math.round(g * 0.10);
-    const commGst = Math.round(comm * 0.18);
-    const net = Math.max(0, g - comm - commGst);
+
+  for (const o of deliveredOrders) {
+    const gross = computeOrderSellerGross(o);
+    if (gross <= 0) continue;
+    const matchedItems = sellerItemsForOrder(o);
+    const initialComm = calculateSellerCommissionPaise(matchedItems, matchedItems.length > 0 ? 0 : gross);
+    const retAdj = computeSellerReturnAdjustmentForOrder(o as any, sellerId);
+    const keptGross = Math.max(0, gross - retAdj.returnedGrossPaise - retAdj.heldReturnGrossPaise);
+    const effectiveComm = Math.max(0, initialComm - retAdj.reversedCommissionPaise - retAdj.heldReturnCommissionPaise);
+    const orderTaxable = taxSummary.hasGst ? Math.round(keptGross / 1.05) : keptGross;
+    const orderTcs = taxSummary.hasGst ? Math.round(orderTaxable * 0.005) : 0;
+    const orderTds = taxSummary.exceeds5LakhThreshold ? Math.round(keptGross * 0.001) : 0;
+    const net = Math.max(0, keptGross - effectiveComm - orderTcs - orderTds);
     const ageMs = nowMs - new Date(o.updatedAt || o.createdAt).getTime();
     if (ageMs < T_PLUS_3_MS) pendingSettlementPaise += net;
     else eligibleSettlementPaise += net;
   }
 
   const orderLedger = deliveredOrders.slice(0, 25).map((o) => {
-    const isReturned = RETURNED_STATUSES.has(o.fulfilmentStatus);
     const grossPaise = computeOrderSellerGross(o);
-    const orderCommPaise = calculateSellerCommissionPaise(sellerItemsForOrder(o), grossPaise);
-    const orderCommGstPaise = Math.round(orderCommPaise * 0.18);
-    const orderTaxablePaise = taxSummary.hasGst ? Math.round(grossPaise / 1.05) : grossPaise;
-    const orderTcsPaise = !isReturned && taxSummary.hasGst ? Math.round(orderTaxablePaise * 0.005) : 0;
-    const orderTdsPaise = !isReturned && taxSummary.exceeds5LakhThreshold ? Math.round(grossPaise * 0.001) : 0;
-    const orderNetPaise = isReturned ? 0 : Math.max(0, grossPaise - orderCommPaise - orderCommGstPaise - orderTcsPaise - orderTdsPaise);
+    const matchedItems = sellerItemsForOrder(o);
+    const initialCommPaise = calculateSellerCommissionPaise(matchedItems, matchedItems.length > 0 ? 0 : grossPaise);
+    const retAdj = computeSellerReturnAdjustmentForOrder(o as any, sellerId);
+    const keptGrossPaise = Math.max(0, grossPaise - retAdj.returnedGrossPaise - retAdj.heldReturnGrossPaise);
+    const orderCommPaise = Math.max(0, initialCommPaise - retAdj.reversedCommissionPaise - retAdj.heldReturnCommissionPaise);
+    const isFullyReturned = keptGrossPaise === 0 && (retAdj.returnedGrossPaise > 0 || retAdj.heldReturnGrossPaise > 0);
+    const orderTaxablePaise = taxSummary.hasGst ? Math.round(keptGrossPaise / 1.05) : keptGrossPaise;
+    const orderTcsPaise = taxSummary.hasGst ? Math.round(orderTaxablePaise * 0.005) : 0;
+    const orderTdsPaise = taxSummary.exceeds5LakhThreshold ? Math.round(keptGrossPaise * 0.001) : 0;
+    const orderNetPaise = Math.max(0, keptGrossPaise - orderCommPaise - orderTcsPaise - orderTdsPaise);
     const ageMs = nowMs - new Date(o.updatedAt || o.createdAt).getTime();
     return {
       orderId: String(o._id),
       orderReference: o.orderReference,
       createdAt: o.createdAt,
       fulfilmentStatus: o.fulfilmentStatus,
-      settlementStatus: isReturned ? 'returned_reversed' : ageMs < T_PLUS_3_MS ? 'pending_t_plus_3' : 'eligible_for_payout',
-      productSummary: (o.items ?? []).map((it: any) => `${it.productName}${it.sku ? ` [${it.sku}]` : ''} ×${it.quantity || 1}`).join(', '),
-      grossPaise,
+      settlementStatus: isFullyReturned
+        ? (retAdj.heldReturnGrossPaise > 0 ? 'return_on_hold' : 'returned_reversed')
+        : ageMs < T_PLUS_3_MS
+          ? 'pending_t_plus_3'
+          : 'eligible_for_payout',
+      productSummary: matchedItems.map((it: any) => `${it.productName}${it.sku ? ` [${it.sku}]` : ''} ×${it.quantity || 1}`).join(', '),
+      grossPaise: keptGrossPaise,
       commissionPaise: orderCommPaise,
-      gstOnCommissionPaise: orderCommGstPaise,
       tcsPaise: orderTcsPaise,
       tdsPaise: orderTdsPaise,
       netPaise: orderNetPaise,
@@ -2841,23 +2818,27 @@ export const getSellerSettlements: RequestHandler = async (req, res) => {
   sendData(res, {
     monthLabel: new Date().toLocaleString('en-IN', { month: 'long', year: 'numeric' }),
     settlementCycle: 'T+3',
-    grossMonthlyPayoutPaise,
-    commissionPaise,
-    returnAdjustmentsPaise,
-    tcsGstPaise,
+    grossMonthlyPayoutPaise: calc.netSalesPaise,
+    grossSalesBeforeReturnsPaise: calc.grossSalesPaise,
+    returnedGrossPaise: calc.returnedGrossPaise,
+    heldReturnGrossPaise: calc.heldReturnGrossPaise,
+    commissionPaise: calc.commissionDeductionsPaise,
+    returnAdjustmentsPaise: calc.returnAdjustmentsPaise,
+    tcsGstPaise: calc.tcsDeductionPaise,
     tcsCgstPaise: taxSummary.tcsCgstPaise,
     tcsSgstPaise: taxSummary.tcsSgstPaise,
-    tds194OPaise,
-    totalPenaltyDeductionsPaise,
-    alreadyDisbursedPaise,
-    netSettlementPaise,
+    tds194OPaise: calc.tdsDeductionPaise,
+    totalPenaltyDeductionsPaise: calc.penaltyDeductionsPaise,
+    alreadyDisbursedPaise: calc.alreadyDisbursedPaise,
+    netSettlementPaise: calc.netLockedPayablePaise,
+    negativeCarryForwardPaise: calc.negativeCarryForwardPaise,
     pendingSettlementPaise,
-    completedSettlementPaise: Math.max(0, eligibleSettlementPaise - totalPenaltyDeductionsPaise),
-    completedOrdersCount: settledOrders.length,
-    returnedOrdersCount: returnedOrders.length,
+    completedSettlementPaise: Math.max(0, eligibleSettlementPaise - calc.penaltyDeductionsPaise - calc.alreadyDisbursedPaise),
+    completedOrdersCount: calc.completedOrdersCount,
+    returnedOrdersCount: calc.returnedOrdersCount,
     statutoryTaxLedger: taxSummary,
     orderLedger,
-    payoutHistory: disbursedPayouts.map((p) => ({
+    payoutHistory: disbursedPayouts.slice(0, 25).map((p) => ({
       _id: String(p._id),
       payoutReference: p.payoutReference,
       netPaidPaise: p.netPaidPaise,

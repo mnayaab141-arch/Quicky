@@ -41,6 +41,9 @@
   --sa-shadow: 0 2px 12px rgba(15, 23, 42, 0.05);
 
   color-scheme: light;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: clip;
   color: var(--sa-text) !important;
   background-color: var(--sa-bg) !important;
   background-image: var(--sa-bg-image);
@@ -170,6 +173,8 @@
 .super-admin-content {
   background: transparent !important;
   min-width: 0;
+  max-width: 100%;
+  overflow-x: clip;
 }
 
 .super-admin-topbar {
@@ -394,7 +399,7 @@
 /* Super Admin Payout Desk & Executive Quick Cards */
 .sa-quick-hero-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(290px, 100%), 1fr));
   gap: 16px;
   margin-bottom: 22px;
 }
@@ -782,6 +787,21 @@
     align-items: flex-start !important;
   }
   .super-admin-topbar {
-    padding: 0 12px !important;
+    padding: 8px 12px !important;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .super-admin-breadcrumb {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .super-admin-metric strong {
+    font-size: clamp(0.95rem, 4.2vw, 1.15rem) !important;
+  }
+  .super-admin-page,
+  .super-admin-panel {
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
   }
 }

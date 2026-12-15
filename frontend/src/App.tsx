@@ -1921,7 +1921,7 @@ function SuperAdminCityAdminDetailPage(): ReactNode {
             <div><dt>Account Number</dt><dd><code>{admin.resolvedBankAccount.accountNumber || admin.resolvedBankAccount.accountNumberMasked}</code></dd></div>
             <div><dt>IFSC Code</dt><dd><code>{admin.resolvedBankAccount.ifscCode}</code></dd></div>
             <div><dt>UPI VPA ID</dt><dd><code>{admin.resolvedBankAccount.upiId || '— (IMPS/NEFT Mode)'}</code></dd></div>
-            <div><dt>Net Payable Amount</dt><dd><strong style={{ color: '#047857' }}>{formatMoney(admin.remunerationSummary?.netLockedPayablePaise ?? 0)}</strong> (Disbursed: {formatMoney(admin.remunerationSummary?.alreadyDisbursedPaise ?? 0)})</dd></div>
+            <div><dt>Net Payable Amount</dt><dd><strong style={{ color: '#047857' }}>{formatMoney(admin.remunerationSummary?.netLockedPayablePaise ?? 0)}</strong></dd></div>
           </dl>
         ) : (
           <div style={{ padding: '16px', background: '#fef3c7', borderRadius: '8px', color: '#92400e', fontWeight: 600, fontSize: '13px' }}>
@@ -2159,7 +2159,7 @@ function SuperAdminSellerDetailPage(): ReactNode {
             <div><dt>Account Number</dt><dd><code>{seller.resolvedBankAccount.accountNumber || seller.resolvedBankAccount.accountNumberMasked}</code></dd></div>
             <div><dt>IFSC Code</dt><dd><code>{seller.resolvedBankAccount.ifscCode}</code></dd></div>
             <div><dt>UPI ID</dt><dd><code>{seller.resolvedBankAccount.upiId || '—'}</code></dd></div>
-            <div><dt>Net Payable Balance</dt><dd><strong style={{ color: '#047857' }}>{formatMoney(seller.netLockedPayablePaise ?? 0)}</strong> (Comm: −{formatMoney(seller.commissionDeductionsPaise ?? 0)} · Return Adj: −{formatMoney(seller.returnAdjustmentsPaise ?? 0)} · Disbursed: {formatMoney(seller.alreadyDisbursedPaise ?? 0)})</dd></div>
+            <div><dt>Net Payable Balance</dt><dd><strong style={{ color: '#047857' }}>{formatMoney(seller.netLockedPayablePaise ?? 0)}</strong></dd></div>
           </dl>
         ) : (
           <div style={{ padding: '14px', background: '#fef3c7', borderRadius: '8px', color: '#92400e', fontWeight: 600, fontSize: '13px' }}>
@@ -2370,7 +2370,7 @@ function SuperAdminDeliveryPartnerDetailPage(): ReactNode {
             <div><dt>Account Number</dt><dd><code>{partner.resolvedBankAccount.accountNumber || partner.resolvedBankAccount.accountNumberMasked}</code></dd></div>
             <div><dt>IFSC Code</dt><dd><code>{partner.resolvedBankAccount.ifscCode}</code></dd></div>
             <div><dt>UPI ID</dt><dd><code>{partner.resolvedBankAccount.upiId || '—'}</code></dd></div>
-            <div><dt>Net Payable Earnings</dt><dd><strong style={{ color: '#047857' }}>{formatMoney(partner.earningsSummary?.netLockedPayablePaise ?? 0)}</strong> (Earned: {formatMoney(partner.earningsSummary?.grossEarningsPaise ?? 0)} across {partner.earningsSummary?.tripsCompleted ?? 0} trips · Disbursed: {formatMoney(partner.earningsSummary?.alreadyDisbursedPaise ?? 0)})</dd></div>
+            <div><dt>Net Payable Earnings</dt><dd><strong style={{ color: '#047857' }}>{formatMoney(partner.earningsSummary?.netLockedPayablePaise ?? 0)}</strong></dd></div>
           </dl>
         ) : (
           <div style={{ padding: '14px', background: '#fef3c7', borderRadius: '8px', color: '#92400e', fontWeight: 600, fontSize: '13px' }}>
@@ -2517,9 +2517,15 @@ function SuperAdminReportsPage(): ReactNode {
         <>
           <div className="super-admin-metrics">
             <SuperAdminMetric label="Total orders" value={overview.metrics.totalOrders} icon="orders" />
-            <SuperAdminMetric label="Gross merchandise sales" value={formatMoney(ledger?.summary.grossSalesPaise ?? overview.metrics.orderValuePaise)} icon="payments" detail="Product sales across all districts" />
-            <SuperAdminMetric label="Quicky gross revenue" value={formatMoney(ledger?.summary.quickyGrossRevenuePaise ?? ledger?.summary.platformCommissionsPaise ?? 0)} icon="settlements" detail={`Comm ${formatMoney(ledger?.summary.productCommissionsPaise ?? 0)} + Del Margin ${formatMoney(ledger?.summary.deliveryMarginPaise ?? 0)}`} />
-            <SuperAdminMetric label="Pending refunds & payouts" value={formatMoney((ledger?.summary.pendingRefundsAmountPaise ?? 0) + (ledger?.summary.finalNetPayoutsPaise ?? 0))} icon="refunds" detail={`Refunds ${formatMoney(ledger?.summary.pendingRefundsAmountPaise ?? 0)} · Payouts ${formatMoney(ledger?.summary.finalNetPayoutsPaise ?? 0)}`} />
+            <SuperAdminMetric label="Net merchandise sales" value={formatMoney(ledger?.summary.grossSalesPaise ?? overview.metrics.orderValuePaise)} icon="payments" detail="After returned & refunded items" />
+            <SuperAdminMetric label="Quicky net income" value={formatMoney(ledger?.summary.quickyGrossRevenuePaise ?? ledger?.summary.platformCommissionsPaise ?? 0)} icon="settlements" detail="All net income streams combined" />
+            <SuperAdminMetric label="Net payable (refunds & payouts)" value={formatMoney((ledger?.summary.pendingRefundsAmountPaise ?? 0) + (ledger?.summary.finalNetPayoutsPaise ?? 0))} icon="refunds" detail={`Refunds ${formatMoney(ledger?.summary.pendingRefundsAmountPaise ?? 0)} · Payouts ${formatMoney(ledger?.summary.finalNetPayoutsPaise ?? 0)}`} />
+          </div>
+          <div className="super-admin-metrics">
+            <SuperAdminMetric label="Net product commissions" value={formatMoney(ledger?.summary.productCommissionsPaise ?? 0)} icon="payments" detail="Net of reversed return commissions" />
+            <SuperAdminMetric label="Return commissions (₹5)" value={formatMoney(ledger?.summary.returnCommissionPaise ?? 0)} icon="refunds" detail="Customer-fault completed returns" />
+            <SuperAdminMetric label="Net delivery margin" value={formatMoney(ledger?.summary.deliveryMarginPaise ?? 0)} icon="delivery" detail="Delivery fees & recoveries − rider payouts" />
+            <SuperAdminMetric label="Penalty recoveries" value={formatMoney(ledger?.summary.penaltyIncomePaise ?? 0)} icon="security" detail="Non-pickup fault penalties" />
           </div>
           <div className="super-admin-metrics">
             <SuperAdminMetric label="Refunds disbursed" value={formatMoney(ledger?.summary.totalRefundsDisbursedPaise ?? 0)} icon="refunds" detail="Completed customer return refunds" />
@@ -5650,7 +5656,7 @@ function CityAdminProfilePage(): ReactNode {
           </div>
 
           {/* TWO COLUMN GRID FOR PERSONAL & BANK DETAILS */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '20px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(320px, 100%), 1fr))', gap: '20px' }}>
             {/* PERSONAL & GOVERNMENT IDENTITY CARD */}
             <section className="city-admin-panel" style={{ margin: 0 }}>
               <div className="city-admin-panel-heading">

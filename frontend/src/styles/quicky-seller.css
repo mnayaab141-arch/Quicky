@@ -1130,8 +1130,18 @@
 }
 
 .seller-orders-workspace {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
   padding: clamp(1rem, 2.5vw, 1.75rem) !important;
   gap: 1.25rem !important;
+}
+
+.seller-orders-workspace > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .seller-orders-workspace h2 {
@@ -1146,6 +1156,8 @@
   display: flex;
   align-items: center;
   gap: 0.55rem;
+  min-width: 0;
+  max-width: 100%;
   overflow-x: auto;
   padding: 0.15rem 0 0.45rem;
   scrollbar-width: thin;
@@ -1487,6 +1499,13 @@
   box-sizing: border-box;
 }
 
+.qs-wizard-card-body {
+  padding: 1.5rem 1.5rem 1.75rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.25rem;
+}
+
 /* Fluid Workspace Container */
 .qs-workspace-container {
   width: 100%;
@@ -1629,11 +1648,23 @@
   .qs-content {
     padding: 0.75rem 0.65rem 1.5rem;
     gap: 0.9rem;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
   }
 
   .qs-card {
     border-radius: 14px;
     padding: 0.85rem !important;
+  }
+
+  .qs-card.qs-wizard-card {
+    padding: 0 !important;
+  }
+
+  .qs-wizard-card-body {
+    padding: 1.1rem 0.95rem 1.35rem;
+    gap: 1rem;
   }
 
   .qs-kpi-grid {

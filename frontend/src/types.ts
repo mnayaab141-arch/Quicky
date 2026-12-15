@@ -229,8 +229,12 @@ export interface SellerStatutoryTaxSummary {
 export interface SellerSettlementsResponse {
   monthLabel: string;
   grossMonthlyPayoutPaise: number;
+  grossSalesBeforeReturnsPaise?: number;
+  returnedGrossPaise?: number;
+  heldReturnGrossPaise?: number;
   commissionPaise?: number;
   returnAdjustmentsPaise?: number;
+  negativeCarryForwardPaise?: number;
   tcsGstPaise?: number;
   tcsCgstPaise?: number;
   tcsSgstPaise?: number;
@@ -293,10 +297,13 @@ export interface SuperAdminSettlementsLedgerResponse {
   monthLabel: string;
   summary: {
     grossSalesPaise: number;
+    returnedSalesPaise?: number;
     platformCommissionsPaise: number;
     productCommissionsPaise?: number;
     deliveryMarginPaise?: number;
+    deliveryMarginRawPaise?: number;
     returnCommissionPaise?: number;
+    penaltyIncomePaise?: number;
     quickyGrossRevenuePaise?: number;
     activePenaltiesPaise: number;
     settledPenaltiesPaise: number;
@@ -463,6 +470,7 @@ export interface User {
   earningsSummary?: {
     tripsCompleted: number;
     grossEarningsPaise: number;
+    penaltyDeductionsPaise?: number;
     alreadyDisbursedPaise: number;
     netLockedPayablePaise: number;
   };
@@ -2301,6 +2309,9 @@ export interface SellerPayoutSettlementItem {
   city: string;
   unitsSold: number;
   grossSalesPaise: number;
+  returnedGrossPaise?: number;
+  heldReturnGrossPaise?: number;
+  netSalesPaise?: number;
   commissionDeductionsPaise: number;
   returnAdjustmentsPaise?: number;
   negativeCarryForwardPaise?: number;

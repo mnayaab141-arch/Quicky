@@ -1,35 +1,75 @@
 import { describe, expect, it } from 'vitest';
-import { isFixedLoginCodeAllowed, isPreviewOtpTestAllowed } from '../src/modules/auth/otpPreviewTestMode.js';
+import {
+  isAllowlistedOtpTestAllowed,
+  isFixedLoginCodeAllowed,
+  isPreviewOtpTestAllowed,
+  normalizeAllowlistPhone,
+  parseOtpPhoneAllowlist,
+} from '../src/modules/auth/otpPreviewTestMode.js';
 
-describe('Vercel Preview OTP test mode', () => {
+describe('OTP allowlist test mode', () => {
   const phoneE164 = '+919876543210';
 
-  it('allows an explicitly enabled, allowlisted phone only in Preview', () => {
+  it('normalizes common Indian phone formats and filters invalid allowlist entries', () => {
+    expect(normalizeAllowlistPhone('+919876543210')).toBe('+919876543210');
+    expect(normalizeAllowlistPhone('9876543210')).toBe('+919876543210');
+    expect(normalizeAllowlistPhone('919876543210')).toBe('+919876543210');
+    expect(normalizeAllowlistPhone('09876543210')).toBe('+919876543210');
+    expect(normalizeAllowlistPhone('+91 98765-43210')).toBe('+919876543210');
+    expect(normalizeAllowlistPhone('"(+91) 98765 43210"')).toBe('+919876543210');
+    expect(normalizeAllowlistPhone('+911234567890')).toBeNull();
+    expect(normalizeAllowlistPhone('+14155551234')).toBeNull();
+    expect(normalizeAllowlistPhone('+91<your-test-phone-number>')).toBeNull();
+
+    const parsed = parseOtpPhoneAllowlist(
+      '"+919876543210", 9876543211; +91 98765 43210\n919876543212, invalid-entry',
+    );
+    expect(parsed.phones).toEqual(['+919876543210', '+919876543211', '+919876543212']);
+    expect(parsed.invalidEntries).toEqual(['invalid-entry']);
+  });
+
+  it('allows an explicitly enabled, allowlisted phone in both Preview and Production deployments', () => {
+    expect(isAllowlistedOtpTestAllowed({
+      enabled: true,
+      phoneAllowlist: [phoneE164],
+      phoneE164,
+    })).toBe(true);
     expect(isPreviewOtpTestAllowed({
       vercelEnv: 'preview',
       enabled: true,
       phoneAllowlist: [phoneE164],
       phoneE164,
     })).toBe(true);
+    expect(isPreviewOtpTestAllowed({
+      vercelEnv: 'production',
+      enabled: true,
+      phoneAllowlist: ['9876543210'],
+      phoneE164,
+    })).toBe(true);
+    expect(isPreviewOtpTestAllowed({
+      vercelEnv: undefined,
+      enabled: true,
+      phoneAllowlist: [phoneE164],
+      phoneE164,
+    })).toBe(true);
   });
 
-  it('rejects Production, disabled mode, and phones not on the allowlist', () => {
+  it('rejects disabled mode, empty allowlists, and phones not on the allowlist', () => {
     const base = {
       enabled: true,
       phoneAllowlist: [phoneE164],
       phoneE164,
     };
 
-    expect(isPreviewOtpTestAllowed({ ...base, vercelEnv: 'production' })).toBe(false);
-    expect(isPreviewOtpTestAllowed({ ...base, enabled: false, vercelEnv: 'preview' })).toBe(false);
-    expect(isPreviewOtpTestAllowed({
+    expect(isAllowlistedOtpTestAllowed({ ...base, enabled: false })).toBe(false);
+    expect(isAllowlistedOtpTestAllowed({ ...base, phoneAllowlist: [] })).toBe(false);
+    expect(isAllowlistedOtpTestAllowed({
       ...base,
       phoneE164: '+919876543211',
-      vercelEnv: 'preview',
     })).toBe(false);
   });
 
-  it('allows the fixed phone code locally, and in production only for allowlisted Preview phones', () => {
+  it('allows the fixed phone code locally, and in production only for allowlisted phones when enabled', () => {
     const base = {
       previewTestEnabled: true,
       phoneAllowlist: [phoneE164],
@@ -50,17 +90,22 @@ describe('Vercel Preview OTP test mode', () => {
       ...base,
       nodeEnv: 'production',
       vercelEnv: 'production',
-    })).toBe(false);
+    })).toBe(true);
     expect(isFixedLoginCodeAllowed({
       ...base,
       nodeEnv: 'production',
-      vercelEnv: 'preview',
+      vercelEnv: undefined,
+    })).toBe(true);
+    expect(isFixedLoginCodeAllowed({
+      ...base,
+      nodeEnv: 'production',
+      vercelEnv: 'production',
       phoneE164: '+919876543211',
     })).toBe(false);
     expect(isFixedLoginCodeAllowed({
       ...base,
       nodeEnv: 'production',
-      vercelEnv: 'preview',
+      vercelEnv: 'production',
       previewTestEnabled: false,
     })).toBe(false);
   });

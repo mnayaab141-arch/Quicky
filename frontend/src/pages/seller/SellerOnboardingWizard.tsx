@@ -796,8 +796,8 @@ export function SellerOnboardingWizard({
             </nav>
 
             {/* Centered Wizard Card */}
-            <section className="qs-card" style={{ overflow: 'hidden' }}>
-              <div style={{ padding: '1.5rem 1.5rem 1.75rem', display: 'grid', gap: '1.25rem' }}>
+            <section className="qs-card qs-wizard-card" style={{ overflow: 'hidden' }}>
+              <div className="qs-wizard-card-body">
                 {errors.submit && (
                   <div className="q-alert q-alert-error" role="alert">
                     <AlertCircle size={17} style={{ flexShrink: 0, marginTop: 1 }} />
@@ -829,8 +829,8 @@ export function SellerOnboardingWizard({
                         )}
                       </div>
 
-                      <div style={{ display: 'flex', gap: '0.55rem' }}>
-                        <div style={{ flex: 1, display: 'flex', alignItems: 'stretch' }}>
+                      <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap' }}>
+                        <div style={{ flex: '1 1 200px', minWidth: 0, display: 'flex', alignItems: 'stretch' }}>
                           <span
                             style={{
                               padding: '0 0.85rem',
