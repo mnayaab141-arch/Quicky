@@ -342,7 +342,7 @@ export function SellerBankPassbook({
         </div>
 
         {/* 2 Simple Friendly Status Cards */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1rem' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '1rem' }}>
           {/* GST Card */}
           <div
             style={{

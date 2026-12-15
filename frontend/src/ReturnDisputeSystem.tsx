@@ -174,7 +174,7 @@ export const CustomerReturnAndCancelPanel: React.FC<{
   const [faultImages, setFaultImages] = useState<string[]>([]);
   const [submittingReturn, setSubmittingReturn] = useState(false);
   const [cancellingReturnId, setCancellingReturnId] = useState<string | null>(null);
-  const [showCancelConfirm, setShowCancelConfirm] = useState(false);
+  const [cancelItemId, setCancelItemId] = useState<string | null>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [cancellingOrder, setCancellingOrder] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -186,10 +186,16 @@ export const CustomerReturnAndCancelPanel: React.FC<{
   const anySellerReady = (order.subOrders || []).some(
     (sub) => sub.prepStatus === 'ready_for_pickup' || sub.prepStatus === 'picked_up',
   );
+  const cancellableItems = order.items.filter(
+    (item) => (item.itemStatus || 'pending_confirmation') === 'pending_confirmation' && Boolean(item._id),
+  );
   const canDirectCancel =
-    ['placed', 'order_confirmed', 'accepted', 'preparing'].includes(order.fulfilmentStatus) &&
-    !anySellerReady &&
+    cancellableItems.length > 0 &&
+    ['placed', 'order_confirmed', 'partially_confirmed', 'accepted', 'preparing', 'partially_cancelled'].includes(order.fulfilmentStatus) &&
     !order.deliveryPartner?.userId;
+  const selectedCancelItem = cancelItemId
+    ? order.items.find((item) => item._id === cancelItemId)
+    : undefined;
   const isInTransitBeforeDelivery =
     anySellerReady ||
     [
@@ -512,15 +518,18 @@ export const CustomerReturnAndCancelPanel: React.FC<{
   };
 
   const handleDirectCancel = async () => {
+    if (!cancelItemId) return;
     setFeedback(null);
     setCancellingOrder(true);
     try {
-      const updated = await api.cancelOrderDirect(order._id, cancelReason.trim() || undefined);
-      setShowCancelConfirm(false);
+      const updated = await api.cancelOrderDirect(order._id, cancelItemId, cancelReason.trim() || undefined);
+      setCancelItemId(null);
       setCancelReason('');
       setFeedback({
         type: 'success',
-        text: 'Your order has been cancelled and stock has been restored.',
+        text: updated.fulfilmentStatus === 'cancelled'
+          ? 'Your order has been cancelled and stock has been restored.'
+          : `${selectedCancelItem?.productName || 'The product'} has been cancelled. Other products in your order are unchanged.`,
       });
       onOrderUpdated(updated);
     } catch (err) {
@@ -553,28 +562,54 @@ export const CustomerReturnAndCancelPanel: React.FC<{
       {/* CASE A: PRE-DISPATCH DIRECT ORDER CANCELLATION */}
       {canDirectCancel && (
         <div className="q-card" style={{ padding: '16px', borderRadius: 14 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-            <div>
-              <div style={{ fontSize: 14, fontWeight: 800, color: 'var(--q-text-heading, #1E293B)' }}>
-                Cancel Order Before Dispatch
-              </div>
-              <div style={{ fontSize: 12, color: 'var(--q-text-body, #475569)', marginTop: 3 }}>
-                Allowed before the shop marks this order Ready for Pickup or assigns a delivery partner.
-              </div>
-            </div>
-
-            {!showCancelConfirm && (
-              <button
-                type="button"
-                className="q-btn q-btn-danger q-btn-sm"
-                onClick={() => setShowCancelConfirm(true)}
-              >
-                Cancel Order
-              </button>
-            )}
+          <div style={{ fontSize: 14, fontWeight: 800, color: 'var(--q-text-heading, #1E293B)' }}>
+            Cancel products awaiting seller confirmation
           </div>
-
-          {showCancelConfirm && (
+          <div style={{ fontSize: 12, color: 'var(--q-text-body, #475569)', marginTop: 3 }}>
+            Each product can be cancelled separately until its seller confirms it. Confirmed products stay in the order.
+          </div>
+          {order.items.some((item) => item.itemStatus && !['pending_confirmation', 'rejected', 'confirmation_timeout', 'cancelled'].includes(item.itemStatus)) && (
+            <div style={{ fontSize: 12, color: 'var(--q-text-muted, #64748b)', marginTop: 8 }}>
+              Products already confirmed by their seller can no longer be cancelled.
+            </div>
+          )}
+          <div style={{ display: 'grid', gap: 8, marginTop: 12 }}>
+            {cancellableItems.map((item) => (
+              <div
+                key={item._id}
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  background: 'var(--q-surface-muted, #F8FAFC)',
+                  border: '1px solid var(--q-border, #E2E8F0)',
+                }}
+              >
+                <div>
+                  <strong>{item.productName}</strong>
+                  <div style={{ fontSize: 12, color: 'var(--q-text-muted, #64748b)' }}>
+                    Qty {item.quantity} · {formatRupees(item.lineTotalPaise)}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="q-btn q-btn-danger q-btn-sm"
+                  disabled={cancellingOrder}
+                  onClick={() => {
+                    setCancelItemId(item._id || null);
+                    setCancelReason('');
+                  }}
+                >
+                  Cancel product
+                </button>
+              </div>
+            ))}
+          </div>
+          {selectedCancelItem && (
             <div
               style={{
                 marginTop: 12,
@@ -586,6 +621,7 @@ export const CustomerReturnAndCancelPanel: React.FC<{
                 gap: 10,
               }}
             >
+              <strong>Confirm cancellation of {selectedCancelItem.productName}?</strong>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                 {[
                   'Ordered by mistake',
@@ -605,9 +641,8 @@ export const CustomerReturnAndCancelPanel: React.FC<{
                   </button>
                 ))}
               </div>
-
               <label className="q-field" style={{ fontSize: 12 }}>
-                <span className="q-field-label">Reason for Cancellation (Optional)</span>
+                <span className="q-field-label">Reason (Optional)</span>
                 <input
                   className="q-input"
                   maxLength={300}
@@ -622,11 +657,11 @@ export const CustomerReturnAndCancelPanel: React.FC<{
                   className="q-btn q-btn-secondary q-btn-sm"
                   disabled={cancellingOrder}
                   onClick={() => {
-                    setShowCancelConfirm(false);
+                    setCancelItemId(null);
                     setCancelReason('');
                   }}
                 >
-                  Keep Order
+                  Keep product
                 </button>
                 <button
                   type="button"
@@ -634,7 +669,7 @@ export const CustomerReturnAndCancelPanel: React.FC<{
                   disabled={cancellingOrder}
                   onClick={() => void handleDirectCancel()}
                 >
-                  {cancellingOrder ? 'Cancelling…' : 'Confirm Cancel Order'}
+                  {cancellingOrder ? 'Cancelling…' : 'Confirm cancellation'}
                 </button>
               </div>
             </div>
@@ -652,8 +687,8 @@ export const CustomerReturnAndCancelPanel: React.FC<{
             color: 'var(--q-text-body, #475569)',
           }}
         >
-          <strong style={{ color: 'var(--q-text-heading, #1E293B)' }}>Direct Cancellation Closed:</strong>{' '}
-          This order is already Ready for Pickup or out for delivery, so it can no longer be cancelled directly. Please contact City Support if you need assistance.
+          <strong style={{ color: 'var(--q-text-heading, #1E293B)' }}>Cancellation closed for confirmed products:</strong>{' '}
+          A product cannot be cancelled after its seller confirms it or it enters dispatch.
         </div>
       )}
 

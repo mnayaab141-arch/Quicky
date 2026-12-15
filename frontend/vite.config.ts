@@ -4,8 +4,10 @@ import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', '');
+  const rawProxyTarget = (env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:5000').trim();
+  const proxyTarget = rawProxyTarget.replace(/^(https?:\/\/)localhost(?=:|$)/i, '$1127.0.0.1');
   const backendProxy: ProxyOptions = {
-    target: env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:5000',
+    target: proxyTarget,
     changeOrigin: true,
     configure(proxy) {
       proxy.on('proxyReq', (proxyRequest) => {

@@ -15,6 +15,13 @@ import { SellerApplication } from './sellerApplication.model.js';
 import { AppError } from '../../utils/AppError.js';
 import { encryptBankAccountNumber } from '../../utils/bankCrypto.js';
 import { env } from '../../config/env.js';
+import {
+  INACTIVE_ITEM_STATUSES,
+  recalculateOrderFromItems,
+  resolveEffectiveItemStatus,
+} from '../orders/orderItemProcessing.js';
+import { evaluateParentOrderReadiness } from '../orders/orderReadiness.js';
+import { autoAssignOrderById } from '../orders/autoDispatch.worker.js';
 
 export const OFFICIAL_GST_ENROLMENT_URL = 'https://reg.gst.gov.in/registration/generateuid';
 const MIN_PRODUCT_SUBTOTAL_PAISE = 3000; // ₹30 minimum selling subtotal
@@ -1641,52 +1648,162 @@ export const updateSellerSubOrderWorkflow: RequestHandler = async (req, res, nex
     const { action } = parsed.data;
     if (!sub) throw new AppError(500, 'SUBORDER_INIT_FAILED', 'Could not initialize seller sub-order.');
 
-    if (action === 'confirm') {
-      if (sub.prepStatus !== 'placed') {
-        throw new AppError(409, 'INVALID_TRANSITION', `Sub-order is already ${sub.prepStatus}.`);
+    const effectiveAction = action === 'confirm' ? 'preparing' : action;
+    const isSingleSellerOrder = order.subOrders.length <= 1;
+    const myActiveItems = (order.items ?? []).filter((it: any) => {
+      const belongs = String(it.sellerId) === sellerId || (!it.sellerId && isSingleSellerOrder);
+      return belongs && !INACTIVE_ITEM_STATUSES.has(resolveEffectiveItemStatus(it, order.fulfilmentStatus));
+    });
+
+    if (sub.prepStatus === 'cancelled' || myActiveItems.length === 0) {
+      throw new AppError(409, 'INVALID_TRANSITION', 'No active items remain for your shop in this order.');
+    }
+
+    const postDispatchParentStatuses = new Set([
+      'delivery_partner_assigned',
+      'out_for_pickup',
+      'picked_up',
+      'out_for_delivery',
+      'delivered',
+      'completed',
+      'cancelled',
+      'delivery_failed',
+    ]);
+    if (postDispatchParentStatuses.has(order.fulfilmentStatus)) {
+      throw new AppError(409, 'INVALID_TRANSITION', `Cannot update preparation status while order is ${order.fulfilmentStatus.replaceAll('_', ' ')}.`);
+    }
+
+    let stateChanged = false;
+    let shouldTriggerAutoAssign = false;
+
+    if (effectiveAction === 'preparing') {
+      if (sub.prepStatus === 'preparing') {
+        // Idempotent: repeated confirmation while already preparing does not duplicate history or corrupt state.
+        res.status(200).json({
+          success: true,
+          data: {
+            orderId: order._id,
+            fulfilmentStatus: order.fulfilmentStatus,
+            subOrder: {
+              _id: sub._id,
+              prepStatus: sub.prepStatus,
+              confirmedAt: sub.confirmedAt,
+              preparingAt: sub.preparingAt,
+              readyAt: sub.readyAt,
+            },
+          },
+        });
+        return;
       }
-      sub.prepStatus = 'confirmed';
-      sub.confirmedAt = now;
-      if (!(sub as any).readyDeadlineAt) (sub as any).readyDeadlineAt = new Date(now.getTime() + 20 * 60 * 1000);
-      if (order.fulfilmentStatus === 'placed' || order.fulfilmentStatus === 'order_confirmed') {
-        order.fulfilmentStatus = 'accepted';
+      if (!['placed', 'partially_confirmed', 'confirmed'].includes(sub.prepStatus)) {
+        throw new AppError(409, 'INVALID_TRANSITION', `Cannot confirm order from ${sub.prepStatus}.`);
       }
-    } else if (action === 'preparing') {
-      if (sub.prepStatus !== 'confirmed' && sub.prepStatus !== 'placed') {
-        throw new AppError(409, 'INVALID_TRANSITION', `Cannot start preparing from ${sub.prepStatus}.`);
+
+      for (const it of myActiveItems as any[]) {
+        const currentItemStatus = resolveEffectiveItemStatus(it, order.fulfilmentStatus);
+        if (currentItemStatus !== 'pending_confirmation' && currentItemStatus !== 'confirmed') continue;
+        it.itemStatus = 'preparing';
+        if (!it.confirmedAt) {
+          it.confirmedAt = now;
+          it.confirmedBy = new mongoose.Types.ObjectId(sellerId);
+        }
+        if (!Array.isArray(it.itemStatusHistory)) it.itemStatusHistory = [];
+        it.itemStatusHistory.push({
+          status: 'preparing',
+          changedAt: now,
+          actorType: 'user',
+          actorId: new mongoose.Types.ObjectId(sellerId),
+          note: 'Seller confirmed order; preparation started automatically.',
+        });
       }
+
       sub.prepStatus = 'preparing';
       if (!sub.confirmedAt) sub.confirmedAt = now;
-      sub.preparingAt = now;
-      if (order.fulfilmentStatus === 'accepted' || order.fulfilmentStatus === 'placed' || order.fulfilmentStatus === 'order_confirmed') {
-        order.fulfilmentStatus = 'preparing';
+      if (!sub.preparingAt) sub.preparingAt = now;
+      if (!(sub as any).readyDeadlineAt) (sub as any).readyDeadlineAt = new Date(now.getTime() + 20 * 60 * 1000);
+      recalculateOrderFromItems(order, now);
+      stateChanged = true;
+    } else if (effectiveAction === 'ready_for_pickup') {
+      if (sub.prepStatus === 'ready_for_pickup') {
+        res.status(200).json({
+          success: true,
+          data: {
+            orderId: order._id,
+            fulfilmentStatus: order.fulfilmentStatus,
+            subOrder: {
+              _id: sub._id,
+              prepStatus: sub.prepStatus,
+              confirmedAt: sub.confirmedAt,
+              preparingAt: sub.preparingAt,
+              readyAt: sub.readyAt,
+            },
+          },
+        });
+        return;
       }
-    } else if (action === 'ready_for_pickup') {
       if (!['confirmed', 'preparing'].includes(sub.prepStatus)) {
         throw new AppError(409, 'INVALID_TRANSITION', 'Confirm and prepare the order before marking Ready for Pickup.');
       }
+
+      for (const it of myActiveItems as any[]) {
+        it.itemStatus = 'ready_for_pickup';
+        if (!it.confirmedAt) {
+          it.confirmedAt = now;
+          it.confirmedBy = new mongoose.Types.ObjectId(sellerId);
+        }
+        if (!Array.isArray(it.itemStatusHistory)) it.itemStatusHistory = [];
+        it.itemStatusHistory.push({
+          status: 'ready_for_pickup',
+          changedAt: now,
+          actorType: 'user',
+          actorId: new mongoose.Types.ObjectId(sellerId),
+          note: 'Seller marked item Ready for Pickup.',
+        });
+      }
+
       sub.prepStatus = 'ready_for_pickup';
+      if (!sub.confirmedAt) sub.confirmedAt = now;
+      if (!sub.preparingAt) sub.preparingAt = now;
       sub.readyAt = now;
       if (!sub.handoverSecret) {
         sub.handoverSecret = randomBytes(24).toString('hex');
       }
-      // Only advance parent order to ready_for_pickup when ALL active sub-orders are ready!
-      const activeSubs = order.subOrders.filter((s) => !['cancelled', 'unconfirmed_timeout', 'handover_failed'].includes(s.prepStatus));
-      const allReady = activeSubs.length > 0 && activeSubs.every((s) => ['ready_for_pickup', 'picked_up'].includes(s.prepStatus));
-      if (allReady) {
-        order.fulfilmentStatus = 'ready_for_pickup';
+      recalculateOrderFromItems(order, now);
+      const readiness = evaluateParentOrderReadiness(order as any);
+      shouldTriggerAutoAssign =
+        order.fulfilmentMethod === 'delivery' && readiness.isEligibleForPartnerAssignment;
+      stateChanged = true;
+    }
+
+    if (stateChanged) {
+      order.statusHistory.push({
+        status: order.fulfilmentStatus as any,
+        changedAt: now,
+        actorType: 'user',
+        actorId: new mongoose.Types.ObjectId(sellerId),
+        note:
+          effectiveAction === 'preparing'
+            ? `${sub.sellerName || 'Seller'} confirmed the order — preparation started automatically.`
+            : `${sub.sellerName || 'Seller'} marked sub-order Ready for Pickup.`,
+      });
+
+      await order.save();
+
+      if (effectiveAction === 'preparing') {
+        await notifyUser({
+          userId: order.customerId,
+          category: 'order',
+          title: 'Order Confirmed & Preparing',
+          body: `${sub.sellerName || 'Seller'} confirmed your order #${order.orderReference} and has started preparing your items.`,
+          orderId: order._id,
+          orderReference: order.orderReference,
+        });
       }
     }
 
-    order.statusHistory.push({
-      status: order.fulfilmentStatus,
-      actorId: new mongoose.Types.ObjectId(sellerId),
-      actorRole: 'seller',
-      note: `Seller sub-order marked ${action.replace(/_/g, ' ')}`,
-      timestamp: now,
-    } as never);
-
-    await order.save();
+    if (shouldTriggerAutoAssign) {
+      void autoAssignOrderById(order._id).catch(() => null);
+    }
 
     res.status(200).json({
       success: true,

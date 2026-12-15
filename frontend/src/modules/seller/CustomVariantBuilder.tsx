@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, ReactNode } from 'react';
 import {
   AlertTriangle,
@@ -321,14 +321,20 @@ export function CustomVariantBuilder({
   const [emptyGroups, setEmptyGroups] = useState<Array<{ groupId: string; groupName: string; isStandard: boolean; imageUrls: string[] }>>([]);
   const [newColorDraft, setNewColorDraft] = useState('');
   const [customSizeDrafts, setCustomSizeDrafts] = useState<Record<string, string>>({});
-  const [groupImageUrlDrafts, setGroupImageUrlDrafts] = useState<Record<string, string>>({});
-  const [showUrlInputForGroup, setShowUrlInputForGroup] = useState<Record<string, boolean>>({});
+  const [bulkOptionDrafts, setBulkOptionDrafts] = useState<Record<string, string>>({});
   const [uploadingGroupId, setUploadingGroupId] = useState('');
   const [builderError, setBuilderError] = useState('');
   const [builderNotice, setBuilderNotice] = useState('');
+  const warningRef = useRef<HTMLDivElement | null>(null);
   const [showAddGroupPanel, setShowAddGroupPanel] = useState(stageMode === 'additional');
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [quickFillByGroup, setQuickFillByGroup] = useState<Record<string, { price: string; mrp: string; stock: string }>>({});
+
+  useEffect(() => {
+    if (builderError) {
+      warningRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [builderError]);
 
   // Keep the 1st (primary) variant's photos synced with Step 1 product images when in primary stage
   useEffect(() => {
@@ -646,6 +652,76 @@ export function CustomVariantBuilder({
     setCustomSizeDrafts((prev) => ({ ...prev, [group.groupId]: '' }));
   };
 
+  const addMultipleOptionsToGroup = (group: ColorGroupBucket) => {
+    setBuilderError('');
+    const requestedOptions = (bulkOptionDrafts[group.groupId] ?? '')
+      .split(/[,\n;]/)
+      .map((option) => option.trim())
+      .filter(Boolean);
+    if (requestedOptions.length === 0) {
+      setBuilderError('Enter one or more options separated by commas or new lines.');
+      return;
+    }
+
+    const seen = new Set(
+      group.items.map((item) => getOptionFromVariant(item, effectiveOptionLabel || 'Size').value.toLowerCase()),
+    );
+    const optionsToAdd: string[] = [];
+    let duplicateCount = 0;
+    for (const option of requestedOptions) {
+      const key = option.toLowerCase();
+      if (seen.has(key)) {
+        duplicateCount += 1;
+        continue;
+      }
+      seen.add(key);
+      optionsToAdd.push(option);
+    }
+
+    if (optionsToAdd.length === 0) {
+      setBuilderError('Those options are already added for this variant.');
+      return;
+    }
+    if (variants.length + optionsToAdd.length > MAX_CUSTOM_VARIANTS) {
+      setBuilderError(`A product can contain at most ${MAX_CUSTOM_VARIANTS} variant combinations.`);
+      return;
+    }
+
+    const optionLabel = effectiveOptionLabel || 'Size';
+    const usedSkus = new Set(variants.map((variant) => variant.sku.trim().toLowerCase()).filter(Boolean));
+    const groupDraft = quickFillByGroup[group.groupId];
+    const created = optionsToAdd.map((option, index) => {
+      const attrs: Record<string, string> = {};
+      if (!group.isStandard) attrs.Colour = group.groupName;
+      attrs[optionLabel] = option;
+      const sku = generateAutoVariantSku(masterSku, attrs, usedSkus, variants.length + index);
+      usedSkus.add(sku.toLowerCase());
+      return {
+        id: makeUid(),
+        colorGroupId: group.groupId,
+        colorGroupName: group.isStandard ? undefined : group.groupName,
+        optionLabel,
+        optionValue: option,
+        attributes: attrs,
+        sku,
+        priceRupees: groupDraft?.price ?? '',
+        mrpRupees: groupDraft?.mrp ?? '',
+        stock: groupDraft?.stock ?? '',
+        reservedStock: 0,
+        isAvailable: true,
+        imageUrls: [...group.imageUrls],
+      } satisfies CustomVariantItem;
+    });
+
+    setEmptyGroups((prev) => prev.filter((emptyGroup) => emptyGroup.groupId !== group.groupId));
+    commitVariants([...variants, ...created]);
+    onActivePreviewVariantId?.(created[0]!.id);
+    setBulkOptionDrafts((prev) => ({ ...prev, [group.groupId]: '' }));
+    flashNotice(
+      `Added ${created.length} option${created.length === 1 ? '' : 's'}${duplicateCount ? `; skipped ${duplicateCount} duplicate${duplicateCount === 1 ? '' : 's'}` : ''}.`,
+    );
+  };
+
   // Toggle a quick size/unit pill inside THIS colour group ONLY
   const togglePresetForGroup = (group: ColorGroupBucket, presetVal: string) => {
     const optLabel = effectiveOptionLabel || 'Size';
@@ -724,24 +800,6 @@ export function CustomVariantBuilder({
     }
   };
 
-  const handleAddGroupImageUrl = (group: ColorGroupBucket) => {
-    const raw = (groupImageUrlDrafts[group.groupId] ?? '').trim();
-    if (!raw) return;
-    if (!raw.startsWith('https://') && !raw.startsWith('/uploads/product-images/')) {
-      setBuilderError('Image URL must start with https:// or be an uploaded Quicky image.');
-      return;
-    }
-    if (group.imageUrls.length >= MAX_VARIANT_IMAGES) {
-      setBuilderError(`Up to ${MAX_VARIANT_IMAGES} photos allowed per colour/design.`);
-      return;
-    }
-    if (!group.imageUrls.includes(raw)) {
-      updateGroupImages(group.groupId, [...group.imageUrls, raw]);
-    }
-    setGroupImageUrlDrafts((prev) => ({ ...prev, [group.groupId]: '' }));
-    setBuilderError('');
-  };
-
   const regenerateMissingSkus = () => {
     const used = new Set(variants.map((v) => v.sku.trim().toLowerCase()).filter(Boolean));
     const next = variants.map((v, idx) => {
@@ -765,7 +823,7 @@ export function CustomVariantBuilder({
   return (
     <div style={{ display: 'grid', gap: '1rem', marginTop: '0.75rem' }}>
       {builderError && (
-        <div role="alert" style={{ padding: '0.7rem 0.95rem', borderRadius: 10, background: 'rgba(220,38,38,0.12)', border: '1px solid rgba(248,113,113,0.45)', color: '#f87171', fontSize: '0.82rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div ref={warningRef} role="alert" style={{ padding: '0.7rem 0.95rem', borderRadius: 10, background: 'rgba(220,38,38,0.12)', border: '1px solid rgba(248,113,113,0.45)', color: '#f87171', fontSize: '0.82rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8 }}>
           <AlertTriangle size={16} />
           <span>{builderError}</span>
         </div>
@@ -1157,16 +1215,6 @@ export function CustomVariantBuilder({
                             style={{ display: 'none' }}
                           />
                         </label>
-                        <button
-                          type="button"
-                          className="seller-secondary-action"
-                          onClick={() =>
-                            setShowUrlInputForGroup((prev) => ({ ...prev, [group.groupId]: !prev[group.groupId] }))
-                          }
-                          style={{ fontSize: '0.72rem', padding: '0.26rem 0.6rem' }}
-                        >
-                          {showUrlInputForGroup[group.groupId] ? 'Hide URL' : '+ Paste Photo URL'}
-                        </button>
                       </div>
                     </div>
 
@@ -1191,25 +1239,6 @@ export function CustomVariantBuilder({
                       </div>
                     )}
 
-                    {showUrlInputForGroup[group.groupId] && (
-                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                        <input
-                          type="url"
-                          placeholder={`Paste HTTPS image URL for ${group.groupName}…`}
-                          value={groupImageUrlDrafts[group.groupId] ?? ''}
-                          onChange={(e) => setGroupImageUrlDrafts((prev) => ({ ...prev, [group.groupId]: e.target.value }))}
-                          style={{ flex: '1 1 220px', padding: '0.38rem 0.65rem', borderRadius: 8, border: '1px solid var(--qs-border, rgba(148,163,184,0.35))', background: 'transparent', color: 'inherit', fontSize: '0.78rem' }}
-                        />
-                        <button
-                          type="button"
-                          className="seller-secondary-action"
-                          onClick={() => handleAddGroupImageUrl(group)}
-                          style={{ fontSize: '0.74rem', padding: '0.35rem 0.7rem' }}
-                        >
-                          Add URL
-                        </button>
-                      </div>
-                    )}
                   </div>
                   )}
 
@@ -1278,6 +1307,35 @@ export function CustomVariantBuilder({
                           <Plus size={13} /> Add {activeOptLabel}
                         </button>
                       </div>
+
+                      <div style={{ display: 'grid', gap: 6 }}>
+                        <label htmlFor={`bulk-options-${group.groupId}`} style={{ fontSize: '0.73rem', fontWeight: 700, color: 'var(--qs-text-muted, #cbd5e1)' }}>
+                          Add several {activeOptLabel.toLowerCase()}s at once
+                        </label>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          <textarea
+                            id={`bulk-options-${group.groupId}`}
+                            aria-label={`Add several ${activeOptLabel.toLowerCase()}s for ${group.groupName}`}
+                            rows={2}
+                            value={bulkOptionDrafts[group.groupId] ?? ''}
+                            onChange={(e) => setBulkOptionDrafts((prev) => ({ ...prev, [group.groupId]: e.target.value }))}
+                            placeholder={`For example: ${activeModePreset.presets.slice(0, 3).join(', ') || 'Option 1, Option 2, Option 3'}`}
+                            style={{ flex: '1 1 240px', minWidth: 0, padding: '0.38rem 0.65rem', borderRadius: 8, border: '1px solid var(--qs-border, rgba(148,163,184,0.35))', background: 'transparent', color: 'inherit', fontSize: '0.8rem', resize: 'vertical' }}
+                          />
+                          <button
+                            type="button"
+                            className="seller-secondary-action"
+                            disabled={!(bulkOptionDrafts[group.groupId] ?? '').trim()}
+                            onClick={() => addMultipleOptionsToGroup(group)}
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: 4, alignSelf: 'flex-start', fontSize: '0.76rem', padding: '0.36rem 0.75rem', fontWeight: 700 }}
+                          >
+                            <Plus size={13} /> Add options
+                          </button>
+                        </div>
+                        <small style={{ color: 'var(--qs-text-muted, #94a3b8)', fontSize: '0.7rem' }}>
+                          Separate options with commas, semicolons, or new lines. Duplicates are skipped.
+                        </small>
+                      </div>
                     </div>
                   )}
 
@@ -1290,40 +1348,42 @@ export function CustomVariantBuilder({
                     <div style={{ display: 'grid', gap: 10 }}>
                       {/* Live Auto-Apply Quick-Fill for THIS Colour Only (updates rows immediately as you type; never affects other colours) */}
                       {group.items.length > 1 && (
-                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, padding: '0.55rem 0.7rem', borderRadius: 9, background: 'rgba(139,92,246,0.09)', border: '1px solid rgba(167,139,250,0.25)', fontSize: '0.74rem' }}>
-                          <span style={{ fontWeight: 700, color: '#c4b5fd' }}>Set all {group.groupName} rows:</span>
-                          <input
-                            type="number"
-                            min="1"
-                            placeholder="Price ₹"
-                            value={quickFillByGroup[group.groupId]?.price ?? ''}
-                            onChange={(e) => updateQuickFillField(group.groupId, 'price', e.target.value)}
-                            style={{ width: 88, padding: '0.26rem 0.45rem', borderRadius: 6, border: '1px solid var(--qs-border, rgba(148,163,184,0.35))', background: 'transparent', color: 'inherit', fontSize: '0.76rem' }}
-                          />
-                          <input
-                            type="number"
-                            min="1"
-                            placeholder="MRP ₹"
-                            value={quickFillByGroup[group.groupId]?.mrp ?? ''}
-                            onChange={(e) => updateQuickFillField(group.groupId, 'mrp', e.target.value)}
-                            style={{ width: 82, padding: '0.26rem 0.45rem', borderRadius: 6, border: '1px solid var(--qs-border, rgba(148,163,184,0.35))', background: 'transparent', color: 'inherit', fontSize: '0.76rem' }}
-                          />
-                          <input
-                            type="number"
-                            min="0"
-                            step="1"
-                            placeholder="Stock"
-                            value={quickFillByGroup[group.groupId]?.stock ?? ''}
-                            onChange={(e) => updateQuickFillField(group.groupId, 'stock', e.target.value)}
-                            style={{ width: 78, padding: '0.26rem 0.45rem', borderRadius: 6, border: '1px solid var(--qs-border, rgba(148,163,184,0.35))', background: 'transparent', color: 'inherit', fontSize: '0.76rem' }}
-                          />
+                        <div className="qs-variant-quickfill" style={{ padding: '0.55rem 0.7rem', borderRadius: 9, background: 'rgba(139,92,246,0.09)', border: '1px solid rgba(167,139,250,0.25)', fontSize: '0.74rem' }}>
+                          <span className="qs-variant-quickfill-title" style={{ fontWeight: 700, color: '#c4b5fd' }}>Set all {group.groupName} rows:</span>
+                          <div className="qs-variant-quickfill-inputs">
+                            <input
+                              type="number"
+                              min="1"
+                              placeholder="Price ₹"
+                              value={quickFillByGroup[group.groupId]?.price ?? ''}
+                              onChange={(e) => updateQuickFillField(group.groupId, 'price', e.target.value)}
+                              style={{ padding: '0.26rem 0.45rem', borderRadius: 6, border: '1px solid var(--qs-border, rgba(148,163,184,0.35))', background: 'transparent', color: 'inherit', fontSize: '0.76rem' }}
+                            />
+                            <input
+                              type="number"
+                              min="1"
+                              placeholder="MRP ₹"
+                              value={quickFillByGroup[group.groupId]?.mrp ?? ''}
+                              onChange={(e) => updateQuickFillField(group.groupId, 'mrp', e.target.value)}
+                              style={{ padding: '0.26rem 0.45rem', borderRadius: 6, border: '1px solid var(--qs-border, rgba(148,163,184,0.35))', background: 'transparent', color: 'inherit', fontSize: '0.76rem' }}
+                            />
+                            <input
+                              type="number"
+                              min="0"
+                              step="1"
+                              placeholder="Stock"
+                              value={quickFillByGroup[group.groupId]?.stock ?? ''}
+                              onChange={(e) => updateQuickFillField(group.groupId, 'stock', e.target.value)}
+                              style={{ padding: '0.26rem 0.45rem', borderRadius: 6, border: '1px solid var(--qs-border, rgba(148,163,184,0.35))', background: 'transparent', color: 'inherit', fontSize: '0.76rem' }}
+                            />
+                          </div>
                           <span style={{ fontSize: '0.7rem', color: 'var(--qs-text-muted, #94a3b8)' }}>
                             Auto-applies live (edit any row below individually)
                           </span>
                         </div>
                       )}
-                    <div style={{ overflowX: 'auto' }}>
-                      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem', minWidth: 560 }}>
+                    <div className="qs-variant-table-wrap" style={{ overflowX: 'auto' }}>
+                      <table className="qs-variant-table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
                         <thead>
                           <tr style={{ textAlign: 'left', borderBottom: '1px solid var(--qs-border, rgba(148,163,184,0.28))', color: 'var(--qs-text-muted, #94a3b8)', fontSize: '0.72rem', textTransform: 'uppercase' }}>
                             <th style={{ padding: '0.45rem 0.4rem' }}>{unitMode === 'color_only' ? 'Colour / Design' : activeOptLabel}</th>
@@ -1348,7 +1408,7 @@ export function CustomVariantBuilder({
                                   opacity: item.isAvailable ? 1 : 0.55,
                                 }}
                               >
-                                <td style={{ padding: '0.5rem 0.4rem', fontWeight: 800 }}>
+                                <td data-label={unitMode === 'color_only' ? 'Colour / Design' : activeOptLabel} style={{ padding: '0.5rem 0.4rem', fontWeight: 800 }}>
                                   <span style={{ display: 'inline-block', padding: '0.2rem 0.55rem', borderRadius: 6, background: 'rgba(139,92,246,0.18)', border: '1px solid rgba(167,139,250,0.35)' }}>
                                     {unitMode === 'color_only' ? group.groupName : (opt.value || 'Standard')}
                                   </span>
@@ -1358,7 +1418,7 @@ export function CustomVariantBuilder({
                                     </span>
                                   )}
                                 </td>
-                                <td style={{ padding: '0.5rem 0.4rem' }}>
+                                <td data-label="Price (₹) *" style={{ padding: '0.5rem 0.4rem' }}>
                                   <input
                                     type="number"
                                     min="1"
@@ -1367,6 +1427,7 @@ export function CustomVariantBuilder({
                                     value={item.priceRupees}
                                     onChange={(e) => updateVariant(item.id, { priceRupees: e.target.value })}
                                     placeholder="e.g. 800"
+                                    className="qs-variant-num-input"
                                     style={{
                                       width: 92,
                                       padding: '0.34rem 0.5rem',
@@ -1380,7 +1441,7 @@ export function CustomVariantBuilder({
                                     }}
                                   />
                                 </td>
-                                <td style={{ padding: '0.5rem 0.4rem' }}>
+                                <td data-label="MRP (₹)" style={{ padding: '0.5rem 0.4rem' }}>
                                   <input
                                     type="number"
                                     min="1"
@@ -1389,10 +1450,11 @@ export function CustomVariantBuilder({
                                     value={item.mrpRupees}
                                     onChange={(e) => updateVariant(item.id, { mrpRupees: e.target.value })}
                                     placeholder="Opt."
+                                    className="qs-variant-num-input"
                                     style={{ width: 84, padding: '0.34rem 0.5rem', borderRadius: 7, border: '1px solid var(--qs-border, rgba(148,163,184,0.35))', background: 'transparent', color: 'inherit' }}
                                   />
                                 </td>
-                                <td style={{ padding: '0.5rem 0.4rem' }}>
+                                <td data-label="Stock Qty *" style={{ padding: '0.5rem 0.4rem' }}>
                                   <input
                                     type="number"
                                     min="0"
@@ -1401,6 +1463,7 @@ export function CustomVariantBuilder({
                                     value={item.stock}
                                     onChange={(e) => updateVariant(item.id, { stock: e.target.value })}
                                     placeholder="e.g. 10"
+                                    className="qs-variant-num-input"
                                     style={{
                                       width: 82,
                                       padding: '0.34rem 0.5rem',
@@ -1416,7 +1479,7 @@ export function CustomVariantBuilder({
                                     }}
                                   />
                                 </td>
-                                <td style={{ padding: '0.5rem 0.4rem' }}>
+                                <td data-label="SKU" style={{ padding: '0.5rem 0.4rem' }}>
                                   {(() => {
                                     const isRowSkuLocked = Boolean(lockExistingSkus && item._id && item.sku.trim());
                                     return (
@@ -1455,7 +1518,7 @@ export function CustomVariantBuilder({
                                     );
                                   })()}
                                 </td>
-                                <td style={{ padding: '0.5rem 0.4rem', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                <td data-label="Status / Action" style={{ padding: '0.5rem 0.4rem', textAlign: 'right', whiteSpace: 'nowrap' }}>
                                   <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                                     <button
                                       type="button"

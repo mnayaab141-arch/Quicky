@@ -303,7 +303,7 @@ export function SellerPortal({ initialView = 'overview', theme, onThemeChange }:
 
   const orderViewStatus: Partial<Record<typeof orderStatus, string[]>> = {
     new: ['placed', 'order_confirmed', 'partially_confirmed'],
-    processing: ['accepted', 'preparing', 'partially_confirmed', 'partially_cancelled'],
+    processing: ['accepted', 'preparing', 'partially_cancelled'],
     ready: ['ready_for_pickup', 'delivery_partner_assigned', 'out_for_pickup', 'picked_up', 'out_for_delivery', 'return_requested', 'return_accepted', 'return_partner_assigned', 'return_picked_up', 'return_delivered_to_seller', 'return_seller_refused'],
     completed: ['delivered', 'completed', 'ready_for_refund', 'refund_completed', 'return_rejected'],
     cancelled: ['cancelled', 'delivery_failed'],
@@ -327,8 +327,8 @@ export function SellerPortal({ initialView = 'overview', theme, onThemeChange }:
   const [orderActionError, setOrderActionError] = useState('');
   const [historyProductId, setHistoryProductId] = useState('');
 
-  // 1-Tap Order Status Progression
-  const updateSellerOrderStatus = async (order: SellerOrder, nextStatus: 'preparing' | 'ready_for_pickup' | 'completed') => {
+  // Order Status Progression (Confirm automatically transitions directly to Preparing)
+  const updateSellerOrderStatus = async (order: SellerOrder, nextStatus: 'accepted' | 'ready_for_pickup' | 'completed') => {
     setUpdatingOrderId(order._id);
     setOrderActionError('');
     setOrderActionMessage('');
@@ -338,11 +338,21 @@ export function SellerPortal({ initialView = 'overview', theme, onThemeChange }:
         ? (order.fulfilmentMethod === 'delivery'
           ? `Order #${order.orderReference} is Ready for Pickup! Courier dispatch desk has been notified to send a rider.`
           : `Order #${order.orderReference} is Ready for Pickup! Customer has been notified.`)
-        : nextStatus === 'preparing'
-          ? `Order #${order.orderReference} accepted! You can now start packing the items.`
+        : nextStatus === 'accepted'
+          ? `Order #${order.orderReference} confirmed and moved automatically to Preparing.`
           : `Order #${order.orderReference} marked as Completed.`;
       setOrderActionMessage(confirmation);
-      await Promise.all([orders.reload(false), dashboard.reload(false)]);
+      const nextOrderView = nextStatus === 'accepted'
+        ? 'processing'
+        : nextStatus === 'ready_for_pickup'
+          ? 'ready'
+          : 'completed';
+      const alreadyOnNextView = orderStatus === nextOrderView && orderPage === 1;
+      setOrderView(nextOrderView);
+      await Promise.all([
+        alreadyOnNextView ? orders.reload(false) : Promise.resolve(),
+        dashboard.reload(false),
+      ]);
     } catch (cause) {
       setOrderActionError(displayError(cause));
     } finally {
@@ -363,6 +373,23 @@ export function SellerPortal({ initialView = 'overview', theme, onThemeChange }:
     setOrderPage(1);
   };
 
+  const handleSellerItemConfirmed = async (updatedOrder: SellerOrder) => {
+    if (updatedOrder.fulfilmentStatus === 'preparing') {
+      setOrderActionMessage(`Order #${updatedOrder.orderReference} confirmed and moved automatically to Preparing.`);
+      const alreadyOnProcessingPage = orderStatus === 'processing' && orderPage === 1;
+      setOrderView('processing');
+      await Promise.all([
+        alreadyOnProcessingPage ? orders.reload(false) : Promise.resolve(),
+        dashboard.reload(false),
+      ]);
+      return;
+    }
+    await Promise.all([
+      orders.reload(false),
+      dashboard.reload(false),
+    ]);
+  };
+
   const orderRows = (rows: SellerOrder[]) =>
     rows.length ? (
       <div className="seller-order-list" style={{ display: 'grid', gap: '1rem' }}>
@@ -378,6 +405,7 @@ export function SellerPortal({ initialView = 'overview', theme, onThemeChange }:
             onOrderUpdated={async () => {
               await Promise.all([orders.reload(false), dashboard.reload(false)]);
             }}
+            onItemConfirmed={handleSellerItemConfirmed}
           />
         ))}
       </div>
@@ -394,7 +422,7 @@ export function SellerPortal({ initialView = 'overview', theme, onThemeChange }:
   const orderTabs: Array<{ key: typeof orderStatus; label: string; icon: string }> = [
     { key: 'all', label: 'All Orders', icon: '📋' },
     { key: 'new', label: 'New Orders', icon: '🔔' },
-    { key: 'processing', label: 'Preparing', icon: '📦' },
+    { key: 'processing', label: 'Preparing Orders', icon: '📦' },
     { key: 'ready', label: 'Ready for Pickup', icon: '🚚' },
     { key: 'completed', label: 'Completed', icon: '✅' },
     { key: 'cancelled', label: 'Cancelled', icon: '❌' },
@@ -461,10 +489,14 @@ export function SellerPortal({ initialView = 'overview', theme, onThemeChange }:
               <strong>{view === 'overview' ? 'Dashboard Overview' : view === 'orders' ? 'Orders & Dispatch' : view === 'bulk_upload' ? 'Bulk Product Upload & Inventory' : view === 'products' || view === 'new_product' ? 'Products & Stock' : view === 'passbook' ? 'Bank Passbook' : view === 'policies' ? 'Quicky — Seller Policies' : 'Store Profile'}</strong>
             </div>
             <div className="qs-topbar-actions">
-              <button type="button" className="seller-secondary-action" onClick={() => setView('bulk_upload')}>⬆ Bulk Upload</button>
-              <button type="button" className="seller-primary-action" onClick={openNewSingleProduct}>＋ Add Product</button>
-              <QuickyThemeToggle theme={theme} onChange={onThemeChange} />
-              <button type="button" className="qs-sign-out" onClick={() => void signOut()}>Sign out</button>
+              <div className="qs-topbar-primary-btns">
+                <button type="button" className="seller-secondary-action" onClick={() => setView('bulk_upload')}>⬆ Bulk Upload</button>
+                <button type="button" className="seller-primary-action" onClick={openNewSingleProduct}>＋ Add Product</button>
+              </div>
+              <div className="qs-topbar-util-btns">
+                <QuickyThemeToggle theme={theme} onChange={onThemeChange} />
+                <button type="button" className="qs-sign-out" onClick={() => void signOut()}>Sign out</button>
+              </div>
             </div>
           </div>
         </header>
@@ -652,7 +684,7 @@ export function SellerPortal({ initialView = 'overview', theme, onThemeChange }:
                 <div style={{ fontSize: '2rem', fontWeight: 800, color: '#d97706', marginTop: '0.4rem' }}>
                   {metrics?.newOrders ?? 0}
                 </div>
-                <small style={{ color: 'var(--qs-text-muted)', fontSize: '0.76rem' }}>Click to review & accept</small>
+                <small style={{ color: 'var(--qs-text-muted)', fontSize: '0.76rem' }}>Click to review &amp; confirm</small>
               </button>
 
               <button
@@ -661,13 +693,13 @@ export function SellerPortal({ initialView = 'overview', theme, onThemeChange }:
                 onClick={() => setOrderView('processing')}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ fontSize: '0.84rem', fontWeight: 700, color: 'var(--qs-text-muted)' }}>Orders to Prepare</span>
+                  <span style={{ fontSize: '0.84rem', fontWeight: 700, color: 'var(--qs-text-muted)' }}>Preparing Orders</span>
                   <span style={{ fontSize: '1.3rem' }}>📦</span>
                 </div>
                 <div style={{ fontSize: '2rem', fontWeight: 800, color: '#2563eb', marginTop: '0.4rem' }}>
                   {metrics?.ordersToPrepare ?? 0}
                 </div>
-                <small style={{ color: 'var(--qs-text-muted)', fontSize: '0.76rem' }}>Pack and mark ready</small>
+                <small style={{ color: 'var(--qs-text-muted)', fontSize: '0.76rem' }}>Pack and mark ready for pickup</small>
               </button>
 
               <button
@@ -721,15 +753,15 @@ export function SellerPortal({ initialView = 'overview', theme, onThemeChange }:
             </section>
 
             {/* Overview Detail Grid: Recent Orders (Left) & Analytics + Stock + Compliance Stack (Right) */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 380px), 1fr))', gap: '1.75rem', alignItems: 'start' }}>
+            <div className="qs-overview-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 380px), 1fr))', gap: '1.75rem', alignItems: 'start' }}>
               {/* LEFT COLUMN: Recent Orders Overview */}
               <section className="qs-card" style={{ padding: '1.5rem' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.15rem' }}>
-                  <div>
+                <div className="qs-card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.15rem', gap: '0.75rem' }}>
+                  <div style={{ minWidth: 0 }}>
                     <h3 style={{ margin: 0, fontSize: '1.15rem', color: 'var(--qs-text)' }}>Recent Orders</h3>
                     <div style={{ fontSize: '0.8rem', color: 'var(--qs-text-muted)' }}>Review, confirm, prepare, and hand orders to the delivery partner.</div>
                   </div>
-                  <button type="button" onClick={() => setView('orders')} className="seller-secondary-action" style={{ fontSize: '0.82rem' }}>
+                  <button type="button" onClick={() => setView('orders')} className="seller-secondary-action qs-nowrap-btn" style={{ fontSize: '0.82rem' }}>
                     View All Orders →
                   </button>
                 </div>
@@ -744,12 +776,12 @@ export function SellerPortal({ initialView = 'overview', theme, onThemeChange }:
               <div style={{ display: 'grid', gap: '1.35rem' }}>
                 {/* 1. Sales Trend Chart */}
                 <section className="qs-card" style={{ padding: '1.5rem' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.1rem' }}>
-                    <div>
+                  <div className="qs-card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.1rem', gap: '0.75rem' }}>
+                    <div style={{ minWidth: 0 }}>
                       <h3 style={{ margin: 0, fontSize: '1.15rem', color: 'var(--qs-text)' }}>Sales Trend</h3>
                       <div style={{ fontSize: '0.8rem', color: 'var(--qs-text-muted)' }}>Confirmed paid product sales over the last 6 months</div>
                     </div>
-                    <span style={{ fontWeight: 800, color: 'var(--qs-purple)', fontSize: '0.92rem' }}>
+                    <span style={{ fontWeight: 800, color: 'var(--qs-purple)', fontSize: '0.92rem', whiteSpace: 'nowrap' }}>
                       {metrics ? formatMoney(metrics.grossPaidProductSalesThisMonthPaise) : '₹0'} <small>this month</small>
                     </span>
                   </div>
@@ -758,16 +790,16 @@ export function SellerPortal({ initialView = 'overview', theme, onThemeChange }:
 
                 {/* 2. Top Selling Products & Inventory Alerts Card */}
                 <section className="qs-card" style={{ padding: '1.5rem', display: 'grid', gap: '1rem' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <div>
+                  <div className="qs-card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem' }}>
+                    <div style={{ minWidth: 0 }}>
                       <h3 style={{ margin: 0, fontSize: '1.08rem', color: 'var(--qs-text)' }}>Catalog & Inventory Health</h3>
                       <div style={{ fontSize: '0.78rem', color: 'var(--qs-text-muted)' }}>Top sellers & low-stock alerts in your store</div>
                     </div>
-                    <div style={{ display: 'flex', gap: '0.45rem' }}>
-                      <button type="button" onClick={() => setView('new_product')} className="seller-primary-action" style={{ fontSize: '0.78rem', padding: '0.38rem 0.75rem', background: '#4A0E4E', color: '#fff', borderRadius: '8px', border: 'none', fontWeight: 700, cursor: 'pointer' }}>
+                    <div className="qs-card-header-actions" style={{ display: 'flex', gap: '0.45rem' }}>
+                      <button type="button" onClick={() => setView('new_product')} className="seller-primary-action qs-nowrap-btn" style={{ fontSize: '0.78rem', padding: '0.38rem 0.75rem', background: '#4A0E4E', color: '#fff', borderRadius: '8px', border: 'none', fontWeight: 700, cursor: 'pointer' }}>
                         ＋ Add Catalog
                       </button>
-                      <button type="button" onClick={() => setView('products')} className="seller-secondary-action" style={{ fontSize: '0.78rem', padding: '0.38rem 0.75rem' }}>
+                      <button type="button" onClick={() => setView('products')} className="seller-secondary-action qs-nowrap-btn" style={{ fontSize: '0.78rem', padding: '0.38rem 0.75rem' }}>
                         Manage Stock →
                       </button>
                     </div>
@@ -830,9 +862,9 @@ export function SellerPortal({ initialView = 'overview', theme, onThemeChange }:
                 </section>
 
                 {/* 3. Store Compliance & Bank Passbook Quick Card */}
-                <section style={{ background: 'linear-gradient(135deg, #1e1b4b 0%, #3b0764 100%)', color: '#ffffff', borderRadius: '16px', padding: '1.4rem 1.5rem', boxShadow: '0 4px 16px rgba(15, 23, 42, 0.08)', display: 'grid', gap: '0.85rem' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem' }}>
-                    <div>
+                <section className="qs-tax-card" style={{ background: 'linear-gradient(135deg, #1e1b4b 0%, #3b0764 100%)', color: '#ffffff', borderRadius: '16px', padding: '1.4rem 1.5rem', boxShadow: '0 4px 16px rgba(15, 23, 42, 0.08)', display: 'grid', gap: '0.85rem' }}>
+                  <div className="qs-tax-card-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem' }}>
+                    <div style={{ minWidth: 0 }}>
                       <span style={{ fontSize: '0.7rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.06em', color: '#d8b4fe' }}>
                         Store Tax & Settlement Status
                       </span>
@@ -842,7 +874,7 @@ export function SellerPortal({ initialView = 'overview', theme, onThemeChange }:
                           : `Non-GST Enrolment ID Artisan (${sellerRecord?.taxDetails?.enrolmentId || 'ENR-MP-470661-0012'})`}
                       </h4>
                     </div>
-                    <span style={{ background: 'rgba(163, 230, 53, 0.2)', color: '#bef264', border: '1px solid rgba(163, 230, 53, 0.4)', borderRadius: '999px', padding: '0.2rem 0.65rem', fontSize: '0.72rem', fontWeight: 800 }}>
+                    <span className="qs-tax-badge" style={{ background: 'rgba(163, 230, 53, 0.2)', color: '#bef264', border: '1px solid rgba(163, 230, 53, 0.4)', borderRadius: '999px', padding: '0.22rem 0.68rem', fontSize: '0.72rem', fontWeight: 800 }}>
                       {sellerRecord?.taxDetails?.hasGst ? '✓ Tax Invoice (CGST+SGST)' : '✓ 0% GST Bill of Supply'}
                     </span>
                   </div>
@@ -851,14 +883,15 @@ export function SellerPortal({ initialView = 'overview', theme, onThemeChange }:
                       ? 'Intra-state supplies split 50/50 CGST + SGST. 0.5% Section 52 GST TCS is credited monthly to your GST Cash Ledger via GSTR-8.'
                       : 'Exempt from charging GST under Notification No. 34/2023-CT (0.0% GST on customer bills, ₹0 GST TCS). Flat ₹15 customer delivery fee.'}
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '0.5rem', borderTop: '1px solid rgba(255,255,255,0.14)' }}>
+                  <div className="qs-tax-card-footer" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', paddingTop: '0.5rem', borderTop: '1px solid rgba(255,255,255,0.14)' }}>
                     <span style={{ fontSize: '0.78rem', color: '#fef08a', fontWeight: 700 }}>
                       🏦 T+3 Seller Settlement Cycle
                     </span>
                     <button
                       type="button"
+                      className="qs-nowrap-btn"
                       onClick={() => setView('passbook')}
-                      style={{ background: '#ffffff', color: '#1e1b4b', border: 'none', borderRadius: '8px', padding: '0.38rem 0.85rem', fontSize: '0.78rem', fontWeight: 800, cursor: 'pointer' }}
+                      style={{ background: '#ffffff', color: '#1e1b4b', border: 'none', borderRadius: '8px', padding: '0.42rem 0.85rem', fontSize: '0.78rem', fontWeight: 800, cursor: 'pointer' }}
                     >
                       Open Bank Passbook →
                     </button>
@@ -876,7 +909,7 @@ export function SellerPortal({ initialView = 'overview', theme, onThemeChange }:
               <div>
                 <h2 style={{ margin: 0, fontSize: '1.4rem', color: '#0f172a' }}>Orders & Fulfilment</h2>
                 <p style={{ margin: '0.25rem 0 0', fontSize: '0.86rem', color: '#64748b' }}>
-                  Accept incoming orders, pack them, and tap "Ready for Pickup" to dispatch via courier delivery partner.
+                  Confirm incoming orders to begin preparing automatically, then click &quot;Mark Ready for Pickup&quot; once packed.
                 </p>
               </div>
             </div>

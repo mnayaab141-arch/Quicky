@@ -229,7 +229,7 @@ export function QuickySignInPage({ theme }: QuickySignInPageProps) {
     <section className="q-auth-shell" aria-label="Sign in to Quicky">
       <div className="q-auth-grid">
         {/* Left column: Quicky OTP Sign-In matching Customer Interface PDF p. 10 */}
-        <div style={{ maxWidth: 460, width: '100%', margin: '0 auto' }}>
+        <div className="q-auth-form-col" style={{ maxWidth: 460, width: '100%', minWidth: 0, margin: '0 auto' }}>
           <div style={{ marginBottom: '1.15rem' }}>
             <QuickyLogo theme={theme} height={36} />
           </div>
@@ -378,21 +378,21 @@ export function QuickySignInPage({ theme }: QuickySignInPageProps) {
               {authMethod === 'phone' ? (
                 <button
                   type="button"
-                  className="q-btn q-btn-ghost q-btn-sm"
+                  className="q-btn q-btn-ghost q-btn-sm q-btn-wrap"
                   onClick={() => switchAuthMethod('email')}
                   style={{ color: 'var(--q-purple)', fontWeight: 700 }}
                 >
-                  <Mail size={15} />
+                  <Mail size={15} style={{ flexShrink: 0 }} />
                   <span>Log in with Email (Existing Users)</span>
                 </button>
               ) : (
                 <button
                   type="button"
-                  className="q-btn q-btn-ghost q-btn-sm"
+                  className="q-btn q-btn-ghost q-btn-sm q-btn-wrap"
                   onClick={() => switchAuthMethod('phone')}
                   style={{ color: 'var(--q-purple)', fontWeight: 700 }}
                 >
-                  <Phone size={15} />
+                  <Phone size={15} style={{ flexShrink: 0 }} />
                   <span>Use Mobile Number (Sign In / First-Time Sign Up)</span>
                 </button>
               )}

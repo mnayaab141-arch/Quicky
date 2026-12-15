@@ -384,7 +384,7 @@ export const api = {
   myOrders: (page = 1, limit = 20) => request<PageResult<Order>>(`/api/v1/orders?page=${page}&limit=${limit}`),
   myOrder: (id: string) => request<Order>(`/api/v1/orders/${encodeURIComponent(id)}`),
   requestCancellation: (id: string, note?: string) => request<Order>(`/api/v1/orders/${encodeURIComponent(id)}/cancellation-requests`, { method: 'POST', body: JSON.stringify(note ? { note } : {}) }),
-  cancelOrderDirect: (id: string, reason?: string) => request<Order>(`/api/v1/orders/${encodeURIComponent(id)}/cancel-direct`, { method: 'POST', body: JSON.stringify(reason ? { reason } : {}) }),
+  cancelOrderDirect: (id: string, itemId: string, reason?: string) => request<Order>(`/api/v1/orders/${encodeURIComponent(id)}/cancel-direct`, { method: 'POST', body: JSON.stringify({ itemId, ...(reason ? { reason } : {}) }) }),
   getCustomerBankAccount: () =>
     request<{
       customerName?: string;

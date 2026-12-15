@@ -256,7 +256,6 @@ export function recalculateOrderFromItems(order: any, now = new Date()): Recalcu
     const hasPending = statuses.some((st) => st === 'pending_confirmation');
     const allPickedOrBeyond = statuses.every((st) => LOCKED_POST_PICKUP_ITEM_STATUSES.has(st));
     const allReadyOrBeyond = !hasPending && statuses.every((st) => st === 'ready_for_pickup' || LOCKED_POST_PICKUP_ITEM_STATUSES.has(st));
-    const anyPreparingOrReady = statuses.some((st) => st === 'preparing' || st === 'ready_for_pickup' || LOCKED_POST_PICKUP_ITEM_STATUSES.has(st));
     const anyConfirmedOrBeyond = statuses.some((st) => st !== 'pending_confirmation');
 
     if (allPickedOrBeyond) {
@@ -266,14 +265,13 @@ export function recalculateOrderFromItems(order: any, now = new Date()): Recalcu
     } else if (allReadyOrBeyond) {
       sub.prepStatus = 'ready_for_pickup';
       if (!sub.confirmedAt) sub.confirmedAt = now;
+      if (!sub.preparingAt) sub.preparingAt = now;
       if (!sub.readyAt) sub.readyAt = now;
       readyActiveSellersCount += 1;
-    } else if (!hasPending && anyPreparingOrReady) {
+    } else if (!hasPending && anyConfirmedOrBeyond) {
       sub.prepStatus = 'preparing';
       if (!sub.confirmedAt) sub.confirmedAt = now;
-    } else if (!hasPending && anyConfirmedOrBeyond) {
-      sub.prepStatus = 'confirmed';
-      if (!sub.confirmedAt) sub.confirmedAt = now;
+      if (!sub.preparingAt) sub.preparingAt = now;
     } else if (hasPending && anyConfirmedOrBeyond) {
       sub.prepStatus = 'partially_confirmed';
     } else {
@@ -369,22 +367,31 @@ export function recalculateOrderFromItems(order: any, now = new Date()): Recalcu
       order.cancellationReason = 'All products in this order were unavailable and cancelled.';
     }
   } else if (PRE_DISPATCH_PARENT_STATUSES.has(order.fulfilmentStatus || 'placed')) {
-    const anyPreparingOrReady = activeItems.some((it) => {
-      const st = resolveEffectiveItemStatus(it, order.fulfilmentStatus);
-      return st === 'preparing' || st === 'ready_for_pickup' || LOCKED_POST_PICKUP_ITEM_STATUSES.has(st);
-    });
-    const anyConfirmed = activeItems.some((it) => resolveEffectiveItemStatus(it, order.fulfilmentStatus) !== 'pending_confirmation');
-
     if (allActiveSellersReady) {
       order.fulfilmentStatus = 'ready_for_pickup';
-    } else if (anyPreparingOrReady) {
-      order.fulfilmentStatus = 'preparing';
-    } else if (allConfirmationsResolved) {
-      order.fulfilmentStatus = inactiveItems.length > 0 ? 'partially_cancelled' : 'accepted';
-    } else if (anyConfirmed || inactiveItems.length > 0) {
-      order.fulfilmentStatus = 'partially_confirmed';
+    } else if (subOrders.length > 0) {
+      const anySubPreparingOrReady = subOrders.some(
+        (sub) => sub.prepStatus === 'preparing' || sub.prepStatus === 'ready_for_pickup' || sub.prepStatus === 'picked_up',
+      );
+      const anySubPartiallyConfirmed = subOrders.some((sub) => sub.prepStatus === 'partially_confirmed');
+
+      if (anySubPreparingOrReady) {
+        order.fulfilmentStatus = 'preparing';
+      } else if (anySubPartiallyConfirmed || inactiveItems.length > 0) {
+        order.fulfilmentStatus = 'partially_confirmed';
+      } else {
+        order.fulfilmentStatus = 'placed';
+      }
     } else {
-      order.fulfilmentStatus = 'placed';
+      const anyConfirmed = activeItems.some((it) => resolveEffectiveItemStatus(it, order.fulfilmentStatus) !== 'pending_confirmation');
+
+      if (allConfirmationsResolved && anyConfirmed) {
+        order.fulfilmentStatus = 'preparing';
+      } else if (anyConfirmed || inactiveItems.length > 0) {
+        order.fulfilmentStatus = 'partially_confirmed';
+      } else {
+        order.fulfilmentStatus = 'placed';
+      }
     }
   }
 
@@ -525,16 +532,16 @@ export function applySellerItemConfirmation(
     return { item, alreadyConfirmed: true, previousStatus: prev, summary };
   }
 
-  item.itemStatus = 'confirmed';
+  item.itemStatus = 'preparing';
   item.confirmedAt = now;
   if (params.actorId) item.confirmedBy = params.actorId;
   if (!Array.isArray(item.itemStatusHistory)) item.itemStatusHistory = [];
   item.itemStatusHistory.push({
-    status: 'confirmed',
+    status: 'preparing',
     changedAt: now,
     actorType: 'user',
     ...(params.actorId ? { actorId: params.actorId } : {}),
-    note: 'Seller confirmed product availability.',
+    note: 'Seller confirmed product availability; preparation started automatically.',
   });
 
   const summary = recalculateOrderFromItems(order, now);
@@ -601,6 +608,12 @@ export function applySellerItemRejection(
       deliveryFeeRefundCreated: false,
       summary,
     };
+  }
+
+  if (prev !== 'pending_confirmation') {
+    const err = new Error('A product can only be marked unavailable before the Seller confirms it.');
+    (err as any).code = 'ITEM_ALREADY_CONFIRMED';
+    throw err;
   }
 
   item.itemStatus = 'rejected';
@@ -709,4 +722,64 @@ export function applyConfirmationTimeoutToOrder(
   }
 
   return { timedOutItems, refundsCreated, summary };
+}
+
+export function applyCustomerItemCancellation(
+  order: any,
+  params: {
+    itemId: string;
+    reason?: string;
+    actorId?: unknown;
+    now?: Date;
+  },
+): {
+  item: any;
+  previousStatus: OrderItemStatus;
+  shouldRestoreStock: boolean;
+  refundCreated: boolean;
+  deliveryFeeRefundCreated: boolean;
+  summary: RecalculatedOrderSummary;
+} {
+  const now = params.now ?? new Date();
+  const item = (Array.isArray(order.items) ? order.items : []).find(
+    (candidate: any) => toIdString(candidate._id) === params.itemId,
+  );
+  if (!item) {
+    const err = new Error('Order item not found.');
+    (err as any).code = 'ITEM_NOT_FOUND';
+    throw err;
+  }
+
+  const prev = resolveEffectiveItemStatus(item, order.fulfilmentStatus);
+  if (prev !== 'pending_confirmation') {
+    const err = new Error('This product can no longer be cancelled because the Seller has already confirmed it or it is no longer awaiting confirmation.');
+    (err as any).code = 'ITEM_CANCELLATION_NOT_ALLOWED';
+    throw err;
+  }
+
+  item.itemStatus = 'cancelled';
+  if (!Array.isArray(item.itemStatusHistory)) item.itemStatusHistory = [];
+  item.itemStatusHistory.push({
+    status: 'cancelled',
+    changedAt: now,
+    actorType: 'user',
+    ...(params.actorId ? { actorId: params.actorId } : {}),
+    note: `Customer cancelled before Seller confirmation.${params.reason ? ` Reason: ${params.reason}` : ''}`,
+  });
+
+  const summary = recalculateOrderFromItems(order, now);
+  const refundResult = ensurePrepaidRefundForCancelledItem(order, item, {
+    reason: 'Customer cancelled product before Seller confirmation.',
+    now,
+    parentCancelled: summary.parentCancelled,
+  });
+
+  return {
+    item,
+    previousStatus: prev,
+    shouldRestoreStock: !item.stockRestored,
+    refundCreated: refundResult.refundCreated,
+    deliveryFeeRefundCreated: refundResult.deliveryFeeRefundCreated,
+    summary,
+  };
 }

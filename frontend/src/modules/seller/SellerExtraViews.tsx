@@ -953,21 +953,24 @@ export function SellerHandoverPanel({ orderId, onUpdated }: { orderId: string; o
                 Rotating Handshake PIN: <code style={{ fontSize: '1.05rem', fontWeight: 800, letterSpacing: '0.15em', padding: '0.15rem 0.5rem', background: '#ede9fe', color: '#4A0E4E', borderRadius: '6px' }}>{pinData.handoverPin}</code>{' '}
                 <span style={{ color: '#64748b', fontSize: '0.78rem' }}>(rotates in ~{pinData.expiresInSeconds}s)</span>
               </div>
-              <form onSubmit={verify} style={{ display: 'flex', gap: '0.5rem', marginTop: '0.55rem', flexWrap: 'wrap' }}>
+              <form onSubmit={verify} className="seller-handover-form" style={{ marginTop: '0.55rem' }}>
                 <input
                   required
                   pattern="\d{6}"
                   value={inputPin}
                   onChange={(e) => setInputPin(e.target.value)}
-                  placeholder="Enter 6-digit PIN to confirm handover"
+                  placeholder="Enter 6-digit handover PIN"
+                  className="seller-handover-input"
                   style={{ padding: '0.45rem 0.65rem', borderRadius: '8px', border: '1px solid var(--border, #cbd5e1)', fontSize: '0.84rem' }}
                 />
-                <button type="submit" className="button" style={{ fontSize: '0.82rem', padding: '0.45rem 0.75rem' }}>
-                  Confirm Handover
-                </button>
-                <button type="button" className="button button-outline" style={{ fontSize: '0.82rem', padding: '0.45rem 0.75rem' }} onClick={() => setShowFail((s) => !s)}>
-                  Cannot Fulfil
-                </button>
+                <div className="seller-handover-actions">
+                  <button type="submit" className="button" style={{ fontSize: '0.82rem', padding: '0.45rem 0.75rem' }}>
+                    Confirm Handover
+                  </button>
+                  <button type="button" className="button button-outline" style={{ fontSize: '0.82rem', padding: '0.45rem 0.75rem' }} onClick={() => setShowFail((s) => !s)}>
+                    Cannot Fulfil
+                  </button>
+                </div>
               </form>
               {showFail && (
                 <form onSubmit={reportFail} style={{ marginTop: '0.5rem', display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>

@@ -72,6 +72,7 @@ export const createOrderSchema = z.object({
 export const orderIdParamsSchema = z.object({ id: z.string().regex(/^[a-f\d]{24}$/i) });
 export const cancellationRequestSchema = z.object({ note: z.string().trim().max(500).optional() }).strict();
 export const directCancelOrderSchema = z.object({
+  itemId: z.string().regex(/^[a-f\d]{24}$/i),
   reason: z.string().trim().min(2).max(500).optional(),
 }).strict();
 const UPI_ID_REGEX = /^[a-zA-Z0-9._-]{2,}@[a-zA-Z0-9.-]{2,}$/;

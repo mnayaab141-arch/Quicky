@@ -81,7 +81,7 @@ export function QuickyHeader({ theme, setTheme, cartCount }: QuickyHeaderProps) 
       <div className="q-header-inner">
         <div className="q-header-top">
           {/* Mobile Hamburger Menu Button + Official Quicky Logo (§3) */}
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', flexShrink: 0 }}>
+          <div className="q-header-brand">
             <button
               type="button"
               className="q-icon-btn q-mobile-menu-btn"
@@ -169,7 +169,7 @@ export function QuickyHeader({ theme, setTheme, cartCount }: QuickyHeaderProps) 
           </nav>
 
           {/* Location Scope Pill */}
-          <div ref={localityRef} style={{ position: 'relative' }}>
+          <div ref={localityRef} className="q-scope-group">
             <button
               type="button"
               className={`q-scope-pill ${isEntireCity ? 'entire-city' : ''}`}
@@ -191,31 +191,23 @@ export function QuickyHeader({ theme, setTheme, cartCount }: QuickyHeaderProps) 
                 <>
                   <MapPin size={13} aria-hidden="true" style={{ color: 'var(--q-purple)', flexShrink: 0 }} />
                   <span className="q-scope-label-full">Search in your locality</span>
-                  <span className="q-scope-label-short">My Area</span>
+                  <span className="q-scope-label-short">{selectedLocality.name || 'My Area'}</span>
                 </>
               )}
             </button>
             {!isEntireCity && (
               <button
                 type="button"
+                className="q-scope-chevron-btn"
                 onClick={() => setLocalityOpen((v) => !v)}
                 aria-label="Choose locality"
                 title={`Current locality: ${selectedLocality.name}`}
-                style={{
-                  marginLeft: '0.2rem',
-                  border: 'none',
-                  background: 'transparent',
-                  color: 'var(--q-text-muted)',
-                  cursor: 'pointer',
-                  padding: '0.15rem',
-                  verticalAlign: 'middle',
-                }}
               >
                 <ChevronDown size={14} />
               </button>
             )}
             {localityOpen && (
-              <div className="q-dropdown-menu" style={{ minWidth: 230, maxHeight: 280, overflowY: 'auto' }} role="menu">
+              <div className="q-dropdown-menu q-locality-dropdown" style={{ minWidth: 230, maxHeight: 280, overflowY: 'auto' }} role="menu">
                 <div style={{ padding: '0.4rem 0.65rem', fontSize: '0.72rem', fontWeight: 700, color: 'var(--q-text-muted)', textTransform: 'uppercase' }}>
                   Select Locality
                 </div>
@@ -296,7 +288,7 @@ export function QuickyHeader({ theme, setTheme, cartCount }: QuickyHeaderProps) 
               <Link
                 to="/sign-in"
                 state={{ from: location.pathname + location.search }}
-                className="q-btn q-btn-secondary q-btn-sm"
+                className="q-btn q-btn-secondary q-btn-sm q-header-signin-btn"
                 aria-label="Sign In"
               >
                 <UserIcon size={15} aria-hidden="true" />

@@ -288,21 +288,10 @@ export function QuickyShopPage({ onAddToCart }: QuickyShopPageProps) {
       )}
 
       {/* Filter & Browse Mode Toolbar (Preserves Browse Mode across Sort changes per Spec §5) */}
-      <div
-        className="q-card"
-        style={{
-          padding: '0.95rem 1.1rem',
-          marginBottom: '1.25rem',
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '0.85rem',
-        }}
-      >
+      <div className="q-card q-shop-toolbar">
         {/* Browse Mode Toggle + Locality */}
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.6rem' }}>
-          <div style={{ display: 'inline-flex', background: 'var(--q-surface-muted)', padding: '3px', borderRadius: '999px', border: '1px solid var(--q-border)' }}>
+        <div className="q-shop-toolbar-left">
+          <div className="q-shop-scope-toggle">
             <button
               type="button"
               className={`q-btn q-btn-sm ${!isEntireCity ? 'q-btn-primary' : 'q-btn-ghost'}`}
@@ -324,8 +313,7 @@ export function QuickyShopPage({ onAddToCart }: QuickyShopPageProps) {
           {!isEntireCity && localities.length > 0 && (
             <select
               aria-label="Choose locality"
-              className="q-select"
-              style={{ width: 'auto', padding: '0.45rem 0.75rem', fontSize: '0.82rem' }}
+              className="q-select q-shop-locality-select"
               value={selectedLocality.name}
               onChange={(e) => {
                 const found = localities.find((loc) => loc.name === e.target.value);
@@ -340,14 +328,13 @@ export function QuickyShopPage({ onAddToCart }: QuickyShopPageProps) {
         </div>
 
         {/* Inline search + Sort dropdown */}
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.65rem', flex: '1 1 280px', justifyContent: 'flex-end' }}>
+        <div className="q-shop-toolbar-right">
           <form
             onSubmit={(e) => {
               e.preventDefault();
               updateParam({ q: searchInput.trim() || null });
             }}
-            className="q-search-form"
-            style={{ maxWidth: 280 }}
+            className="q-search-form q-shop-inline-search"
           >
             <Search size={15} style={{ color: 'var(--q-text-muted)', flexShrink: 0 }} />
             <input
@@ -369,31 +356,32 @@ export function QuickyShopPage({ onAddToCart }: QuickyShopPageProps) {
             )}
           </form>
 
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.82rem', fontWeight: 700, color: 'var(--q-text-body)' }}>
-            <SlidersHorizontal size={14} />
-            <select
-              aria-label="Sort products"
-              className="q-select"
-              style={{ width: 'auto', padding: '0.45rem 0.75rem', fontSize: '0.82rem' }}
-              value={activeSort}
-              onChange={(e) => updateParam({ sort: e.target.value })}
-            >
-              <option value="nearby">Nearby First</option>
-              <option value="price_asc">Price: Low to High</option>
-              <option value="price_desc">Price: High to Low</option>
-              <option value="newest">Newest Arrivals</option>
-            </select>
-          </label>
+          <div className="q-shop-sort-filter-row">
+            <label className="q-shop-sort-label">
+              <SlidersHorizontal size={14} style={{ flexShrink: 0 }} />
+              <select
+                aria-label="Sort products"
+                className="q-select q-shop-sort-select"
+                value={activeSort}
+                onChange={(e) => updateParam({ sort: e.target.value })}
+              >
+                <option value="nearby">Nearby First</option>
+                <option value="price_asc">Price: Low to High</option>
+                <option value="price_desc">Price: High to Low</option>
+                <option value="newest">Newest Arrivals</option>
+              </select>
+            </label>
 
-          <button
-            type="button"
-            className={`q-btn q-btn-sm ${activeFilterCount > 0 ? 'q-btn-primary' : 'q-btn-secondary'}`}
-            onClick={() => setFilterDrawerOpen((v) => !v)}
-            aria-expanded={filterDrawerOpen}
-          >
-            <Filter size={14} />
-            <span>Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}</span>
-          </button>
+            <button
+              type="button"
+              className={`q-btn q-btn-sm ${activeFilterCount > 0 ? 'q-btn-primary' : 'q-btn-secondary'}`}
+              onClick={() => setFilterDrawerOpen((v) => !v)}
+              aria-expanded={filterDrawerOpen}
+            >
+              <Filter size={14} />
+              <span>Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}</span>
+            </button>
+          </div>
         </div>
       </div>
 

@@ -15,11 +15,13 @@ import { SellerApplication } from '../seller/sellerApplication.model.js';
 import { Seller } from '../../models/Seller.js';
 import { Order, DELIVERY_EXCEPTION_REASON_CODES, RIDER_REQUESTED_ACTIONS } from './order.model.js';
 import { evaluateParentOrderReadiness } from './orderReadiness.js';
-import { INACTIVE_ITEM_STATUSES } from './orderItemProcessing.js';
+import {
+  applyCustomerItemCancellation,
+  INACTIVE_ITEM_STATUSES,
+} from './orderItemProcessing.js';
 import { PenaltyLedger } from './penaltyLedger.model.js';
 import {
   cancelReturnRequestSchema,
-  cancellationRequestSchema,
   cancellationReviewSchema,
   bulkDeliveryPartnerSchema,
   createOrderSchema,
@@ -55,7 +57,6 @@ import { enqueueOrderStatusNotification } from '../notifications/orderNotificati
 import { CustomerNotification } from '../notifications/customerNotification.model.js';
 import {
   canAssignDeliveryPartner,
-  canCustomerDirectCancel,
   canPartnerTransitionOrder,
   haversineDistanceKm,
   nextFulfilmentStatus,
@@ -68,6 +69,7 @@ import {
   PARTNER_UNASSIGN_REASON_PREFIX,
   resolvePostUnassignPartnerAvailability,
 } from './autoDispatch.worker.js';
+import { restoreOrderItemStockOnce } from './sellerConfirmation.worker.js';
 
 export async function resolveOrderSellerPickup(order: {
   sellerPickup?: {
@@ -691,71 +693,60 @@ export const cancelOrderDirect: RequestHandler = async (req, res) => {
 
   const session = await mongoose.startSession();
   let updatedOrder: InstanceType<typeof Order> | null = null;
+  let shouldTriggerAutoAssign = false;
   try {
     await session.withTransaction(async () => {
       const order = await Order.findOne({ _id: id, customerId }).session(session);
       if (!order) throw new AppError(404, 'NOT_FOUND', 'Order not found.');
 
-      const anySellerReady = (order.subOrders || []).some(
-        (sub) => sub.prepStatus === 'ready_for_pickup' || sub.prepStatus === 'picked_up',
-      );
-      if (!canCustomerDirectCancel(order.fulfilmentStatus) || anySellerReady || Boolean(order.deliveryPartner?.userId)) {
-        throw new AppError(
-          409,
-          'DIRECT_CANCEL_NOT_ALLOWED',
-          anySellerReady
-            ? 'Cancellation window is closed because at least one seller has already marked their items Ready for Pickup.'
-            : 'Direct cancellation is only allowed before any seller marks the order Ready for Pickup and before a partner is assigned.',
-        );
-      }
-
-      for (const item of order.items) {
-        const filter = item.variantId
-          ? { _id: item.productId, 'variants._id': item.variantId }
-          : { _id: item.productId };
-        const update = item.variantId
-          ? { $inc: { 'variants.$.stock': item.quantity } }
-          : { $inc: { stock: item.quantity } };
-        await Product.updateOne(filter, update, { session });
-        if (item.variantId) {
-          await Product.updateOne(
-            { _id: item.productId, variants: { $elemMatch: { _id: item.variantId, reservedStock: { $gte: item.quantity } } } },
-            { $inc: { 'variants.$.reservedStock': -item.quantity } },
-            { session },
-          );
+      let result: ReturnType<typeof applyCustomerItemCancellation>;
+      const now = new Date();
+      try {
+        result = applyCustomerItemCancellation(order, {
+          itemId: input.itemId,
+          ...(input.reason ? { reason: input.reason } : {}),
+          actorId: new mongoose.Types.ObjectId(customerId),
+          now,
+        });
+      } catch (err: any) {
+        if (err?.code === 'ITEM_NOT_FOUND') throw new AppError(404, 'ITEM_NOT_FOUND', err.message);
+        if (err?.code === 'ITEM_CANCELLATION_NOT_ALLOWED') {
+          throw new AppError(409, 'ITEM_CANCELLATION_NOT_ALLOWED', err.message);
         }
-        await InventoryAdjustment.create(
-          [
-            {
-              productId: item.productId,
-              ...(item.variantId ? { variantId: item.variantId } : {}),
-              quantityChange: item.quantity,
-              reason: 'Direct customer pre-dispatch cancellation (ORDER_CANCELLED)',
-              actorId: customerId,
-              orderId: order._id,
-            },
-          ],
-          { session },
-        );
+        throw err;
       }
 
-      const reasonNote = input.reason || 'Customer cancelled order directly prior to Seller Ready-for-Pickup.';
-      order.fulfilmentStatus = 'cancelled';
-      order.cancellationReason = reasonNote;
+      if (result.shouldRestoreStock) {
+        await restoreOrderItemStockOnce(order, result.item, {
+          reason: `Customer cancelled ${result.item.productName} before Seller confirmation`,
+          actorType: 'user',
+          actorId: new mongoose.Types.ObjectId(customerId),
+          session,
+        });
+      }
+
+      const reasonNote = input.reason || 'Customer cancelled before Seller confirmation.';
+      if (result.summary.parentCancelled) order.cancellationReason = reasonNote;
       order.statusHistory.push({
-        status: 'cancelled',
-        changedAt: new Date(),
+        status: order.fulfilmentStatus as any,
+        changedAt: now,
         actorType: 'user',
         actorId: new mongoose.Types.ObjectId(customerId),
-        note: `ORDER_CANCELLED (Pre-dispatch direct cancellation): ${reasonNote}`,
+        note: result.summary.parentCancelled
+          ? `Customer cancelled ${result.item.productName}; no active products remain. ${reasonNote}`
+          : `Customer cancelled ${result.item.productName} before Seller confirmation. Other products remain unchanged. ${reasonNote}`,
       });
       await order.save({ session });
-      await enqueueOrderStatusNotification(order, 'cancelled', session);
+      if (result.summary.parentCancelled) {
+        await enqueueOrderStatusNotification(order, 'cancelled', session);
+      }
       await CustomerNotification.create([{
         userId: order.customerId,
         category: 'cancellation_refund',
-        title: 'Order Cancelled',
-        body: `Your order ${order.orderReference} has been cancelled.${order.paymentStatus === 'confirmed' ? ' Your refund will be processed per policy.' : ''}`,
+        title: (result.summary.parentCancelled ? 'Order Cancelled' : 'Product Cancelled'),
+        body: result.summary.parentCancelled
+          ? `Your order ${order.orderReference} has been cancelled because no active products remain.${result.refundCreated ? ' A prepaid refund has been initiated.' : ''}`
+          : `${result.item.productName} has been cancelled. Other products in your order are unchanged.${result.refundCreated ? ' A prepaid refund has been initiated for this product.' : ''}`,
         orderId: order._id,
         orderReference: order.orderReference,
       }], { session });
@@ -763,21 +754,36 @@ export const cancelOrderDirect: RequestHandler = async (req, res) => {
         [
           {
             actorId: customerId,
-            action: 'order.cancelled_direct_pre_dispatch',
+            action: 'order.item_cancelled_direct',
             resourceType: 'order',
             resourceId: String(order._id),
-            metadata: { orderReference: order.orderReference, reason: reasonNote },
+            metadata: {
+              orderReference: order.orderReference,
+              itemId: String(result.item._id),
+              productName: result.item.productName,
+              reason: reasonNote,
+              parentCancelled: result.summary.parentCancelled,
+              refundCreated: result.refundCreated,
+              deliveryFeeRefundCreated: result.deliveryFeeRefundCreated,
+            },
           },
         ],
         { session },
       );
+      shouldTriggerAutoAssign =
+        !result.summary.parentCancelled &&
+        order.fulfilmentMethod === 'delivery' &&
+        evaluateParentOrderReadiness(order as any).isEligibleForPartnerAssignment;
       updatedOrder = order;
     });
   } finally {
     await session.endSession();
   }
 
-  if (!updatedOrder) throw new AppError(500, 'INTERNAL_ERROR', 'Order could not be cancelled.');
+  if (!updatedOrder) throw new AppError(500, 'INTERNAL_ERROR', 'The product could not be cancelled.');
+  if (shouldTriggerAutoAssign) {
+    void autoAssignOrderById(id).catch(() => null);
+  }
   const sellerPickup = await resolveOrderSellerPickup((updatedOrder as InstanceType<typeof Order>).toObject());
   sendData(res, toCustomerOrder({ ...(updatedOrder as InstanceType<typeof Order>).toObject(), sellerPickup }));
 };
@@ -1115,33 +1121,12 @@ export const cancelCustomerReturnRequest: RequestHandler = async (req, res) => {
 };
 
 export const requestOrderCancellation: RequestHandler = async (req, res) => {
-  const { id } = orderIdParamsSchema.parse(req.params);
-  const input = cancellationRequestSchema.parse(req.body);
-  const order = await Order.findOneAndUpdate(
-    {
-      _id: id,
-      customerId: authenticatedUserId(req),
-      fulfilmentStatus: { $in: ['placed', 'order_confirmed', 'accepted'] },
-      'subOrders.prepStatus': { $nin: ['ready_for_pickup', 'picked_up'] },
-      'cancellationRequest.requestedAt': { $exists: false },
-    },
-    {
-      $set: {
-        'cancellationRequest.requestedAt': new Date(),
-        ...(input.note ? { 'cancellationRequest.customerNote': input.note } : {}),
-      },
-    },
-    { new: true },
+  orderIdParamsSchema.parse(req.params);
+  throw new AppError(
+    409,
+    'CANCELLATION_REQUESTS_DISABLED',
+    'Cancellation requests requiring City Admin review are no longer accepted. Cancel an unconfirmed product directly from its order.',
   );
-  if (!order) throw new AppError(409, 'CANCELLATION_NOT_ALLOWED', 'This order cannot be cancelled or already has a cancellation request.');
-  await AuditLog.create({
-    actorId: authenticatedUserId(req),
-    action: 'order.cancellation_requested',
-    resourceType: 'order',
-    resourceId: String(order.id),
-    metadata: { orderReference: order.orderReference },
-  });
-  sendData(res, toCustomerOrder(order.toObject()));
 };
 
 export const listAdminOrders: RequestHandler = async (req, res) => {

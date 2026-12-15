@@ -224,12 +224,12 @@ export function resolvePostUnassignPartnerAvailability(partner: {
 
 /**
  * Maps a Seller's action status to subOrder.prepStatus.
+ * Seller confirmation (`accepted`) automatically enters `preparing`.
  */
 export function toSubOrderPrepStatus(
   sellerActionStatus: 'accepted' | 'preparing' | 'ready_for_pickup' | 'completed',
 ): SubOrderPrepStatus {
-  if (sellerActionStatus === 'accepted') return 'confirmed';
-  if (sellerActionStatus === 'preparing') return 'preparing';
+  if (sellerActionStatus === 'accepted' || sellerActionStatus === 'preparing') return 'preparing';
   if (sellerActionStatus === 'ready_for_pickup') return 'ready_for_pickup';
   return 'picked_up';
 }

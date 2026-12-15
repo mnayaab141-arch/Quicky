@@ -109,7 +109,7 @@ type SellerFulfilmentStatus =
 
 const sellerOrderStatuses: Record<Exclude<z.infer<typeof sellerOrdersQuerySchema>['status'], 'all'>, SellerFulfilmentStatus[]> = {
   new: ['placed', 'order_confirmed', 'partially_confirmed'],
-  processing: ['accepted', 'preparing', 'partially_confirmed', 'partially_cancelled'],
+  processing: ['accepted', 'preparing', 'partially_cancelled'],
   ready: [
     'ready_for_pickup',
     'delivery_partner_assigned',
@@ -127,6 +127,29 @@ const sellerOrderStatuses: Record<Exclude<z.infer<typeof sellerOrdersQuerySchema
   cancelled: ['cancelled', 'delivery_failed'],
 };
 
+const PRE_DISPATCH_SELLER_PARENT_STATUSES: SellerFulfilmentStatus[] = [
+  'placed',
+  'order_confirmed',
+  'partially_confirmed',
+  'accepted',
+  'preparing',
+  'partially_cancelled',
+  'ready_for_pickup',
+];
+
+const POST_DISPATCH_READY_STATUSES: SellerFulfilmentStatus[] = [
+  'delivery_partner_assigned',
+  'out_for_pickup',
+  'picked_up',
+  'out_for_delivery',
+  'return_requested',
+  'return_accepted',
+  'return_partner_assigned',
+  'return_picked_up',
+  'return_delivered_to_seller',
+  'return_seller_refused',
+];
+
 const terminalStatuses = ['delivered', 'completed', 'cancelled', 'delivery_failed', 'refund_completed'] as const;
 
 const availableStockExpression = {
@@ -141,10 +164,12 @@ function sellerOrdersFilter(sellerId: string, phoneE164?: string | null) {
   const sellerObjectId = mongoose.Types.ObjectId.isValid(sellerId) ? new mongoose.Types.ObjectId(sellerId) : null;
   const matchers: Record<string, unknown>[] = [
     { 'items.sellerId': sellerId },
+    { 'subOrders.sellerId': sellerId },
     { 'sellerPickup.sellerId': sellerId },
   ];
   if (sellerObjectId) {
     matchers.push({ 'items.sellerId': sellerObjectId });
+    matchers.push({ 'subOrders.sellerId': sellerObjectId });
     matchers.push({ 'sellerPickup.sellerId': sellerObjectId });
   }
   if (phoneE164) {
@@ -152,6 +177,149 @@ function sellerOrdersFilter(sellerId: string, phoneE164?: string | null) {
     matchers.push({ 'sellerPickup.phone': phoneE164 });
   }
   return { $or: matchers };
+}
+
+export function buildSellerOrderTabFilter(
+  sellerId: string,
+  phoneE164: string | null | undefined,
+  tab: z.infer<typeof sellerOrdersQuerySchema>['status'],
+): Record<string, unknown> {
+  const baseFilter = sellerOrdersFilter(sellerId, phoneE164);
+  if (tab === 'all') return baseFilter;
+
+  const sellerObjectId = mongoose.Types.ObjectId.isValid(sellerId) ? new mongoose.Types.ObjectId(sellerId) : null;
+  const sellerMatchIds: unknown[] = sellerObjectId ? [sellerId, sellerObjectId] : [sellerId];
+  const noMySubOrder = { subOrders: { $not: { $elemMatch: { sellerId: { $in: sellerMatchIds } } } } };
+
+  if (tab === 'new') {
+    return {
+      $and: [
+        baseFilter,
+        {
+          $or: [
+            {
+              fulfilmentStatus: { $in: PRE_DISPATCH_SELLER_PARENT_STATUSES },
+              subOrders: {
+                $elemMatch: {
+                  sellerId: { $in: sellerMatchIds },
+                  prepStatus: { $in: ['placed', 'partially_confirmed'] },
+                },
+              },
+            },
+            {
+              ...noMySubOrder,
+              fulfilmentStatus: { $in: sellerOrderStatuses.new },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  if (tab === 'processing') {
+    return {
+      $and: [
+        baseFilter,
+        {
+          $or: [
+            {
+              fulfilmentStatus: { $in: PRE_DISPATCH_SELLER_PARENT_STATUSES },
+              subOrders: {
+                $elemMatch: {
+                  sellerId: { $in: sellerMatchIds },
+                  prepStatus: { $in: ['confirmed', 'preparing'] },
+                },
+              },
+            },
+            {
+              ...noMySubOrder,
+              fulfilmentStatus: { $in: sellerOrderStatuses.processing },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  if (tab === 'ready') {
+    return {
+      $and: [
+        baseFilter,
+        {
+          $or: [
+            {
+              fulfilmentStatus: { $in: PRE_DISPATCH_SELLER_PARENT_STATUSES },
+              subOrders: {
+                $elemMatch: {
+                  sellerId: { $in: sellerMatchIds },
+                  prepStatus: { $in: ['ready_for_pickup', 'picked_up'] },
+                },
+              },
+            },
+            {
+              fulfilmentStatus: { $in: POST_DISPATCH_READY_STATUSES },
+              subOrders: {
+                $elemMatch: {
+                  sellerId: { $in: sellerMatchIds },
+                  prepStatus: { $ne: 'cancelled' },
+                },
+              },
+            },
+            {
+              ...noMySubOrder,
+              fulfilmentStatus: { $in: sellerOrderStatuses.ready },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  if (tab === 'completed') {
+    return {
+      $and: [
+        baseFilter,
+        {
+          $or: [
+            {
+              fulfilmentStatus: { $in: sellerOrderStatuses.completed },
+              subOrders: {
+                $elemMatch: {
+                  sellerId: { $in: sellerMatchIds },
+                  prepStatus: { $ne: 'cancelled' },
+                },
+              },
+            },
+            {
+              ...noMySubOrder,
+              fulfilmentStatus: { $in: sellerOrderStatuses.completed },
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  return {
+    $and: [
+      baseFilter,
+      {
+        $or: [
+          {
+            subOrders: {
+              $elemMatch: {
+                sellerId: { $in: sellerMatchIds },
+                prepStatus: 'cancelled',
+              },
+            },
+          },
+          {
+            fulfilmentStatus: { $in: sellerOrderStatuses.cancelled },
+          },
+        ],
+      },
+    ],
+  };
 }
 
 function sellerOrderSummary(order: {
@@ -334,11 +502,13 @@ function sellerOrderSummary(order: {
   const effectiveSellerStatus =
     mySubOrder && (isPreDispatchParent || mySubOrder.prepStatus === 'cancelled')
       ? mySubOrder.prepStatus === 'confirmed'
-        ? 'accepted'
+        ? 'preparing'
         : mySubOrder.prepStatus === 'picked_up'
           ? 'picked_up'
           : mySubOrder.prepStatus
-      : order.fulfilmentStatus;
+      : order.fulfilmentStatus === 'accepted'
+        ? 'preparing'
+        : order.fulfilmentStatus;
 
   const activeSubtotalPaise = activeItems.reduce((sum, item) => sum + item.lineTotalPaise, 0);
   const originalSellerSubtotalPaise = items.reduce((sum, item) => sum + item.lineTotalPaise, 0);
@@ -484,10 +654,10 @@ export const getSellerDashboard: RequestHandler = async (req, res) => {
       { $count: 'count' },
     ]).then(([result]) => result?.count ?? 0),
     Product.countDocuments({ sellerId, isArchived: false }),
-    Order.countDocuments({ ...sellerOrderFilterQuery, fulfilmentStatus: { $in: ['placed', 'order_confirmed', 'partially_confirmed'] } }),
-    Order.countDocuments({ ...sellerOrderFilterQuery, fulfilmentStatus: { $in: ['accepted', 'preparing', 'partially_cancelled'] } }),
-    Order.countDocuments({ ...sellerOrderFilterQuery, fulfilmentStatus: { $in: ['ready_for_pickup', 'delivery_partner_assigned', 'out_for_pickup', 'picked_up', 'out_for_delivery'] } }),
-    Order.countDocuments({ ...sellerOrderFilterQuery, fulfilmentStatus: { $in: ['delivered', 'completed'] } }),
+    Order.countDocuments(buildSellerOrderTabFilter(sellerId, sellerPhone, 'new')),
+    Order.countDocuments(buildSellerOrderTabFilter(sellerId, sellerPhone, 'processing')),
+    Order.countDocuments(buildSellerOrderTabFilter(sellerId, sellerPhone, 'ready')),
+    Order.countDocuments(buildSellerOrderTabFilter(sellerId, sellerPhone, 'completed')),
     Order.aggregate([
       { $match: { ...sellerOrderFilterQuery, paymentStatus: 'confirmed', fulfilmentStatus: { $ne: 'cancelled' }, createdAt: { $gte: monthStart } } },
       { $unwind: '$items' },
@@ -2220,10 +2390,7 @@ export const listSellerOrders: RequestHandler = async (req, res) => {
   const sellerId = authenticatedUserId(req);
   const user = await User.findById(sellerId).select('phoneE164').lean();
   const { page, limit, status } = sellerOrdersQuerySchema.parse(req.query);
-  const filter = {
-    ...sellerOrdersFilter(sellerId, user?.phoneE164),
-    ...(status === 'all' ? {} : { fulfilmentStatus: { $in: sellerOrderStatuses[status] } }),
-  };
+  const filter = buildSellerOrderTabFilter(sellerId, user?.phoneE164, status);
   const [rawOrders, total, sellerProfile] = await Promise.all([
     Order.find(filter)
       .sort({ createdAt: -1 })
@@ -2713,9 +2880,13 @@ export const getSellerSettlements: RequestHandler = async (req, res) => {
 
 export const updateSellerOrderStatus: RequestHandler = async (req, res) => {
   const sellerId = authenticatedUserId(req);
-  const user = await User.findById(sellerId).select('phoneE164').lean();
+  const user = await User.findById(sellerId).select('phoneE164 name').lean();
   const { orderId } = sellerOrderParamsSchema.parse(req.params);
   const { status, note, inspectionImageUrls, inspectionNote } = sellerOrderStatusUpdateSchema.parse(req.body);
+
+  // Seller confirmation (`accepted`) automatically transitions the seller's order directly into `preparing`.
+  const effectiveStatus: 'preparing' | 'ready_for_pickup' | 'completed' =
+    status === 'accepted' ? 'preparing' : status;
 
   let shouldTriggerAutoAssign = false;
   const session = await mongoose.startSession();
@@ -2741,28 +2912,34 @@ export const updateSellerOrderStatus: RequestHandler = async (req, res) => {
         return 'placed';
       };
 
-      const priorStatus = mySubOrder ? mapPrepToSellerStatus(mySubOrder.prepStatus) : order.fulfilmentStatus;
+      const isPreDispatchParent = PRE_DISPATCH_SELLER_PARENT_STATUSES.includes(
+        order.fulfilmentStatus as SellerFulfilmentStatus,
+      );
+      const priorStatus =
+        mySubOrder && (isPreDispatchParent || mySubOrder.prepStatus === 'cancelled')
+          ? mapPrepToSellerStatus(mySubOrder.prepStatus)
+          : order.fulfilmentStatus;
       if (priorStatus === 'cancelled') {
         throw new AppError(409, 'SUBORDER_CANCELLED', 'All of your products in this order were rejected or cancelled.');
       }
-      if (priorStatus === status) {
+      if (priorStatus === effectiveStatus) {
         const [hydrated] = await hydrateSellerOrderItemImages([order.toObject()]);
         updatedSummary = sellerOrderSummary({ ...(hydrated ?? order.toObject()), sellerId });
         return;
       }
 
       const allowedTargetsByPrior: Partial<Record<string, string[]>> = {
-        placed: ['accepted', 'preparing', 'ready_for_pickup'],
-        order_confirmed: ['accepted', 'preparing', 'ready_for_pickup'],
-        partially_confirmed: ['accepted', 'preparing', 'ready_for_pickup'],
-        partially_cancelled: ['accepted', 'preparing', 'ready_for_pickup'],
+        placed: ['preparing'],
+        order_confirmed: ['preparing'],
+        partially_confirmed: ['preparing'],
+        partially_cancelled: ['preparing'],
         accepted: ['preparing', 'ready_for_pickup'],
         preparing: ['ready_for_pickup'],
         ready_for_pickup: order.fulfilmentMethod === 'pickup' ? ['completed'] : [],
       };
       const allowed = allowedTargetsByPrior[priorStatus] ?? [];
-      if (!allowed.includes(status)) {
-        throw new AppError(409, 'INVALID_STATUS_TRANSITION', `Cannot change order status from ${priorStatus.replaceAll('_', ' ')} to ${status.replaceAll('_', ' ')}.`);
+      if (!allowed.includes(effectiveStatus)) {
+        throw new AppError(409, 'INVALID_STATUS_TRANSITION', `Cannot change order status from ${priorStatus.replaceAll('_', ' ')} to ${effectiveStatus.replaceAll('_', ' ')}.`);
       }
 
       if (!order.sellerPickup?.sellerName) {
@@ -2786,7 +2963,7 @@ export const updateSellerOrderStatus: RequestHandler = async (req, res) => {
         };
       }
 
-      if (status === 'ready_for_pickup') {
+      if (effectiveStatus === 'ready_for_pickup') {
         const chosenImages =
           inspectionImageUrls && inspectionImageUrls.length === 5
             ? inspectionImageUrls
@@ -2807,13 +2984,11 @@ export const updateSellerOrderStatus: RequestHandler = async (req, res) => {
       // Update ONLY this Seller's active (non-rejected/non-cancelled) items & sub-order
       const now = new Date();
       const targetItemStatus =
-        status === 'accepted'
-          ? 'confirmed'
-          : status === 'preparing'
-            ? 'preparing'
-            : status === 'ready_for_pickup'
-              ? 'ready_for_pickup'
-              : 'delivered';
+        effectiveStatus === 'preparing'
+          ? 'preparing'
+          : effectiveStatus === 'ready_for_pickup'
+            ? 'ready_for_pickup'
+            : 'delivered';
       const isSingleSellerOrder = subOrders.length <= 1;
       const myActiveItems = (order.items ?? []).filter((it: any) => {
         const belongs = it.sellerId?.toString() === sellerId || (!it.sellerId && isSingleSellerOrder);
@@ -2823,6 +2998,14 @@ export const updateSellerOrderStatus: RequestHandler = async (req, res) => {
         throw new AppError(409, 'NO_ACTIVE_ITEMS', 'There are no active confirmed products left for you in this order.');
       }
       for (const it of myActiveItems as any[]) {
+        const currentItemStatus = resolveEffectiveItemStatus(it, order.fulfilmentStatus);
+        if (
+          effectiveStatus === 'preparing' &&
+          currentItemStatus !== 'pending_confirmation' &&
+          currentItemStatus !== 'confirmed'
+        ) {
+          continue;
+        }
         it.itemStatus = targetItemStatus;
         if (!it.confirmedAt) {
           it.confirmedAt = now;
@@ -2834,22 +3017,30 @@ export const updateSellerOrderStatus: RequestHandler = async (req, res) => {
           changedAt: now,
           actorType: 'user',
           actorId: new mongoose.Types.ObjectId(sellerId),
-          note: note || `Seller updated item status to ${targetItemStatus.replaceAll('_', ' ')}.`,
+          note:
+            note ||
+            (effectiveStatus === 'preparing'
+              ? 'Seller confirmed order; preparation started automatically.'
+              : `Seller updated item status to ${targetItemStatus.replaceAll('_', ' ')}.`),
         });
       }
 
       if (mySubOrder) {
-        const nextPrep = toSubOrderPrepStatus(status as 'accepted' | 'preparing' | 'ready_for_pickup' | 'completed');
+        const nextPrep = toSubOrderPrepStatus(effectiveStatus);
         mySubOrder.prepStatus = nextPrep;
-        if (nextPrep === 'confirmed' && !mySubOrder.confirmedAt) mySubOrder.confirmedAt = now;
+        if (nextPrep === 'preparing') {
+          if (!mySubOrder.confirmedAt) mySubOrder.confirmedAt = now;
+          if (!mySubOrder.preparingAt) mySubOrder.preparingAt = now;
+        }
         if (nextPrep === 'ready_for_pickup') {
           if (!mySubOrder.confirmedAt) mySubOrder.confirmedAt = now;
+          if (!mySubOrder.preparingAt) mySubOrder.preparingAt = now;
           mySubOrder.readyAt = now;
         }
         if (nextPrep === 'picked_up') mySubOrder.pickedUpAt = now;
       }
 
-      if (status !== 'completed') {
+      if (effectiveStatus !== 'completed') {
         recalculateOrderFromItems(order, now);
       } else {
         order.fulfilmentStatus = 'completed';
@@ -2859,7 +3050,7 @@ export const updateSellerOrderStatus: RequestHandler = async (req, res) => {
       const nextParentStatus: string = order.fulfilmentStatus;
 
       const sellerLabel = mySubOrder?.sellerName || user?.name || 'Seller';
-      const defaultNote = status === 'ready_for_pickup'
+      const defaultNote = effectiveStatus === 'ready_for_pickup'
         ? (isMultiSeller && !readiness.allSellersReady
           ? `${sellerLabel} marked their items Ready for Pickup (${readiness.readySellers}/${readiness.activeSellers} active sellers ready). Waiting for remaining ${readiness.pendingSellers} seller(s) before assigning a Delivery Partner.`
           : order.fulfilmentMethod === 'delivery'
@@ -2867,11 +3058,9 @@ export const updateSellerOrderStatus: RequestHandler = async (req, res) => {
               ? `All ${readiness.activeSellers} active seller(s) are Ready for Pickup. Initiating single Delivery Partner assignment for the consolidated Parent Order.`
               : 'Seller attached 5 pre-dispatch inspection photos, packed the order, and marked it Ready for Pickup. Initiating Delivery Partner assignment.')
             : 'Seller marked order Ready for Pickup.')
-        : status === 'accepted'
-          ? `${sellerLabel} confirmed availability for their items.`
-          : status === 'preparing'
-            ? `${sellerLabel} started preparing their confirmed items.`
-            : 'Seller marked customer pickup completed.';
+        : effectiveStatus === 'preparing'
+          ? `${sellerLabel} confirmed the order — preparation started automatically.`
+          : 'Seller marked customer pickup completed.';
 
       order.statusHistory.push({
         status: nextParentStatus as any,
@@ -2881,6 +3070,16 @@ export const updateSellerOrderStatus: RequestHandler = async (req, res) => {
         note: note || defaultNote,
       });
       await order.save({ session });
+      if (effectiveStatus === 'preparing') {
+        await CustomerNotification.create([{
+          userId: order.customerId,
+          category: 'order',
+          title: 'Order Confirmed & Preparing',
+          body: `${sellerLabel} confirmed your order #${order.orderReference} and has started preparing your items.`.slice(0, 595),
+          orderId: order._id,
+          orderReference: order.orderReference,
+        }], { session });
+      }
       await enqueueOrderStatusNotification(order, nextParentStatus as any, session);
       await AuditLog.create([{
         actorId: sellerId,
@@ -2890,7 +3089,8 @@ export const updateSellerOrderStatus: RequestHandler = async (req, res) => {
         metadata: {
           orderReference: order.orderReference,
           priorStatus,
-          sellerStatus: status,
+          requestedStatus: status,
+          sellerStatus: effectiveStatus,
           parentStatus: nextParentStatus,
           readySellers: readiness.readySellers,
           activeSellers: readiness.activeSellers,
@@ -2900,7 +3100,7 @@ export const updateSellerOrderStatus: RequestHandler = async (req, res) => {
         },
       }], { session });
       shouldTriggerAutoAssign =
-        status === 'ready_for_pickup' &&
+        effectiveStatus === 'ready_for_pickup' &&
         order.fulfilmentMethod === 'delivery' &&
         readiness.isEligibleForPartnerAssignment;
       const [hydrated] = await hydrateSellerOrderItemImages([order.toObject()]);
@@ -2932,6 +3132,7 @@ export const confirmSellerOrderItem: RequestHandler = async (req, res) => {
       if (!order) throw new AppError(404, 'NOT_FOUND', 'Order not found for your seller account.');
 
       const now = new Date();
+      const priorParentStatus = order.fulfilmentStatus;
       let result: ReturnType<typeof applySellerItemConfirmation>;
       try {
         result = applySellerItemConfirmation(order, {
@@ -2947,23 +3148,36 @@ export const confirmSellerOrderItem: RequestHandler = async (req, res) => {
       }
 
       if (!result.alreadyConfirmed) {
+        const mySub = (order.subOrders ?? []).find((s: any) => String(s.sellerId) === sellerId);
+        const sellerMovedToPreparing = mySub
+          ? mySub.prepStatus === 'preparing'
+          : order.fulfilmentStatus === 'preparing';
+
         order.statusHistory.push({
           status: order.fulfilmentStatus as any,
           changedAt: now,
           actorType: 'user',
           actorId: new mongoose.Types.ObjectId(sellerId),
-          note: `Seller confirmed availability for "${result.item.productName}" (×${result.item.quantity}).`,
+          note: sellerMovedToPreparing
+            ? `Seller confirmed "${result.item.productName}" (×${result.item.quantity}) — order automatically moved to Preparing.`
+            : `Seller confirmed availability for "${result.item.productName}" (×${result.item.quantity}).`,
         });
         await order.save({ session });
 
         await CustomerNotification.create([{
           userId: order.customerId,
           category: 'order',
-          title: 'Product Confirmed by Seller',
-          body: `"${result.item.productName}" (×${result.item.quantity}) in order #${order.orderReference} is confirmed available by the Seller.`.slice(0, 595),
+          title: sellerMovedToPreparing ? 'Order Confirmed & Preparing' : 'Product Confirmed by Seller',
+          body: (sellerMovedToPreparing
+            ? `"${result.item.productName}" (×${result.item.quantity}) in order #${order.orderReference} has been confirmed by the Seller and is now being prepared.`
+            : `"${result.item.productName}" (×${result.item.quantity}) in order #${order.orderReference} is confirmed available by the Seller.`).slice(0, 595),
           orderId: order._id,
           orderReference: order.orderReference,
         }], { session });
+
+        if (order.fulfilmentStatus === 'preparing' && priorParentStatus !== 'preparing') {
+          await enqueueOrderStatusNotification(order, 'preparing', session);
+        }
 
         await AuditLog.create([{
           actorId: sellerId,
@@ -2977,7 +3191,8 @@ export const confirmSellerOrderItem: RequestHandler = async (req, res) => {
             variantId: result.item.variantId ? String(result.item.variantId) : null,
             sellerId,
             previousStatus: result.previousStatus,
-            newStatus: 'confirmed',
+            newStatus: result.item.itemStatus,
+            subOrderPrepStatus: mySub?.prepStatus ?? null,
             parentStatus: order.fulfilmentStatus,
           },
         }], { session });
@@ -3021,6 +3236,7 @@ export const rejectSellerOrderItem: RequestHandler = async (req, res) => {
       } catch (err: any) {
         if (err?.code === 'ITEM_NOT_FOUND') throw new AppError(404, 'ITEM_NOT_FOUND', err.message);
         if (err?.code === 'ITEM_ALREADY_DISPATCHED') throw new AppError(409, 'ITEM_ALREADY_DISPATCHED', err.message);
+        if (err?.code === 'ITEM_ALREADY_CONFIRMED') throw new AppError(409, 'ITEM_ALREADY_CONFIRMED', err.message);
         if (err?.code === 'INVALID_REJECTION_REASON' || err?.code === 'EXPLANATION_REQUIRED') {
           throw new AppError(400, err.code, err.message);
         }
@@ -3131,14 +3347,25 @@ export const rejectAllSellerOrderItems: RequestHandler = async (req, res) => {
 
       const now = new Date();
       const isSingleSeller = !Array.isArray(order.subOrders) || order.subOrders.length <= 1;
-      const targetItems = (order.items ?? [])
+      const sellerItems = (order.items ?? [])
         .map((it: any, idx: number) => ({ it, id: it._id ? String(it._id) : `idx-${idx}` }))
-        .filter(({ it }) => {
-          const belongs = it.sellerId?.toString() === sellerId || (!it.sellerId && isSingleSeller);
-          if (!belongs) return false;
-          const st = resolveEffectiveItemStatus(it, order.fulfilmentStatus);
-          return !INACTIVE_ITEM_STATUSES.has(st);
-        });
+        .filter(({ it }: { it: any }) =>
+          it.sellerId?.toString() === sellerId || (!it.sellerId && isSingleSeller),
+        );
+      const activeSellerItems = sellerItems.filter(({ it }: { it: any }) =>
+        !INACTIVE_ITEM_STATUSES.has(resolveEffectiveItemStatus(it, order.fulfilmentStatus)),
+      );
+      if (activeSellerItems.some(({ it }: { it: any }) =>
+        resolveEffectiveItemStatus(it, order.fulfilmentStatus) !== 'pending_confirmation',
+      )) {
+        throw new AppError(
+          409,
+          'ITEM_ALREADY_CONFIRMED',
+          'You cannot reject or cancel all products after confirming any product. Reject pending products individually before confirming them.',
+        );
+      }
+
+      const targetItems = activeSellerItems;
 
       if (targetItems.length === 0) {
         const [hydrated] = await hydrateSellerOrderItemImages([order.toObject()]);

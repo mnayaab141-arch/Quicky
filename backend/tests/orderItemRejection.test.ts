@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyConfirmationTimeoutToOrder,
+  applyCustomerItemCancellation,
   applySellerItemConfirmation,
   applySellerItemRejection,
   buildCustomerItemUnavailableNotice,
@@ -43,7 +44,20 @@ function makeOrder(opts: {
   );
   const subtotalPaise = items.reduce((sum, it) => sum + it.lineTotalPaise, 0);
   const deliveryFeePaise = opts.deliveryFeePaise ?? 2000;
-  const subOrders = opts.sellers.map((s) => ({
+  const subOrders: Array<{
+    _id: string;
+    sellerId: string;
+    sellerName: string;
+    ownerName: string;
+    shopAddress: string;
+    subtotalPaise: number;
+    itemCount: number;
+    prepStatus: string;
+    confirmationDeadlineAt: Date;
+    confirmedAt?: Date;
+    preparingAt?: Date;
+    readyAt?: Date;
+  }> = opts.sellers.map((s) => ({
     _id: `sub-${s.sellerId}`,
     sellerId: s.sellerId,
     sellerName: s.sellerName,
@@ -90,7 +104,7 @@ function makeOrder(opts: {
   };
 }
 
-describe('Quicky Product-Level Seller Rejection, Availability & Multi-Seller Order Processing (18 Scenarios)', () => {
+describe('Quicky Product-Level Seller Rejection, Availability & Multi-Seller Order Processing (20 Scenarios)', () => {
   it('enforces all 9 mandatory rejection reasons and requires non-empty explanation', () => {
     expect(SELLER_ITEM_REJECTION_REASONS).toHaveLength(9);
     expect(sellerRejectOrderItemSchema.safeParse({ reasonCode: 'out_of_stock', explanation: '' }).success).toBe(false);
@@ -103,16 +117,92 @@ describe('Quicky Product-Level Seller Rejection, Availability & Multi-Seller Ord
     ).toBe(true);
   });
 
-  it('Scenario 1: Single-Seller order — Seller confirms product and Parent Order continues', () => {
+  it('Scenario 1: Single-Seller order — Seller confirms product and Parent Order automatically moves to preparing', () => {
     const order = makeOrder({
       sellers: [{ sellerId: 'seller-a', sellerName: 'Shop A', items: [{ id: 'i1', productName: 'Cotton Kurti', unitPricePaise: 45000, quantity: 1 }] }],
     });
 
     const res = applySellerItemConfirmation(order, { sellerId: 'seller-a', itemId: 'i1' });
-    expect(res.item.itemStatus).toBe('confirmed');
-    expect(order.fulfilmentStatus).toBe('accepted');
-    expect(order.subOrders[0]?.prepStatus).toBe('confirmed');
+    expect(res.item.itemStatus).toBe('preparing');
+    expect(order.fulfilmentStatus).toBe('preparing');
+    expect(order.subOrders[0]?.prepStatus).toBe('preparing');
+    expect(order.subOrders[0]?.confirmedAt).toBeInstanceOf(Date);
+    expect(order.subOrders[0]?.preparingAt).toBeInstanceOf(Date);
     expect(order.orderReference).toBe('QKY-20261208-PARENT01');
+  });
+
+  it('does not allow a Seller to mark a confirmed item unavailable', () => {
+    const order = makeOrder({
+      sellers: [{ sellerId: 'seller-a', sellerName: 'Shop A', items: [{ id: 'i1', productName: 'Cotton Kurti', unitPricePaise: 45000, quantity: 1 }] }],
+    });
+
+    applySellerItemConfirmation(order, { sellerId: 'seller-a', itemId: 'i1' });
+    expect(() => applySellerItemRejection(order, {
+      sellerId: 'seller-a',
+      itemId: 'i1',
+      reasonCode: 'out_of_stock',
+      explanation: 'The last piece was sold in the shop.',
+    })).toThrow('A product can only be marked unavailable before the Seller confirms it.');
+    expect(order.items[0]?.itemStatus).toBe('preparing');
+  });
+
+  it('lets customers cancel only their still-unconfirmed product and leaves confirmed items active', () => {
+    const order = makeOrder({
+      paymentMethod: 'razorpay',
+      paymentStatus: 'confirmed',
+      sellers: [{
+        sellerId: 'seller-a',
+        sellerName: 'Shop A',
+        items: [
+          { id: 'pending-item', productName: 'Pending Kurti', unitPricePaise: 45000, quantity: 1 },
+          { id: 'confirmed-item', productName: 'Confirmed Dupatta', unitPricePaise: 10000, quantity: 1 },
+        ],
+      }],
+    });
+    applySellerItemConfirmation(order, { sellerId: 'seller-a', itemId: 'confirmed-item' });
+
+    const result = applyCustomerItemCancellation(order, {
+      itemId: 'pending-item',
+      reason: 'Changed my mind',
+      actorId: 'customer-a',
+    });
+
+    expect(result.item.itemStatus).toBe('cancelled');
+    expect(result.summary.parentCancelled).toBe(false);
+    expect(result.refundCreated).toBe(true);
+    expect(result.deliveryFeeRefundCreated).toBe(false);
+    expect(order.itemRefunds).toHaveLength(1);
+    expect(order.items.find((item) => item._id === 'confirmed-item')?.itemStatus).toBe('preparing');
+    expect(order.subOrders[0]?.prepStatus).toBe('preparing');
+    expect(order.fulfilmentStatus).toBe('preparing');
+  });
+
+  it('does not let customers cancel a product after seller confirmation', () => {
+    const order = makeOrder({
+      sellers: [{ sellerId: 'seller-a', sellerName: 'Shop A', items: [{ id: 'i1', productName: 'Cotton Kurti', unitPricePaise: 45000, quantity: 1 }] }],
+    });
+    applySellerItemConfirmation(order, { sellerId: 'seller-a', itemId: 'i1' });
+
+    expect(() => applyCustomerItemCancellation(order, { itemId: 'i1' })).toThrow(
+      'This product can no longer be cancelled because the Seller has already confirmed it or it is no longer awaiting confirmation.',
+    );
+    expect(order.items[0]?.itemStatus).toBe('preparing');
+  });
+
+  it('cancels the parent order and includes the delivery fee refund when its final item is cancelled', () => {
+    const order = makeOrder({
+      paymentMethod: 'razorpay',
+      paymentStatus: 'confirmed',
+      deliveryFeePaise: 2000,
+      sellers: [{ sellerId: 'seller-a', sellerName: 'Shop A', items: [{ id: 'i1', productName: 'Cotton Kurti', unitPricePaise: 45000, quantity: 1 }] }],
+    });
+
+    const result = applyCustomerItemCancellation(order, { itemId: 'i1' });
+
+    expect(result.summary.parentCancelled).toBe(true);
+    expect(result.deliveryFeeRefundCreated).toBe(true);
+    expect(order.fulfilmentStatus).toBe('cancelled');
+    expect(order.itemRefunds).toHaveLength(2);
   });
 
   it('Scenario 2: Single-Seller order with 1 product — Seller rejects with reason & explanation -> Parent Order cancelled, no rider assigned', () => {
@@ -163,10 +253,10 @@ describe('Quicky Product-Level Seller Rejection, Availability & Multi-Seller Ord
     applySellerItemConfirmation(order, { sellerId: 'seller-a', itemId: 'p3' });
 
     expect(order.items.find((i) => i._id === 'p2')?.itemStatus).toBe('rejected');
-    expect(order.items.find((i) => i._id === 'p1')?.itemStatus).toBe('confirmed');
-    expect(order.items.find((i) => i._id === 'p3')?.itemStatus).toBe('confirmed');
-    expect(order.fulfilmentStatus).toBe('partially_cancelled');
-    expect(order.subOrders[0]?.prepStatus).toBe('confirmed');
+    expect(order.items.find((i) => i._id === 'p1')?.itemStatus).toBe('preparing');
+    expect(order.items.find((i) => i._id === 'p3')?.itemStatus).toBe('preparing');
+    expect(order.fulfilmentStatus).toBe('preparing');
+    expect(order.subOrders[0]?.prepStatus).toBe('preparing');
     expect(order.subtotalPaise).toBe(30000);
     expect(order.rejectedItemsSubtotalPaise).toBe(15000);
     expect(order.totalPaise).toBe(32000);
@@ -245,8 +335,8 @@ describe('Quicky Product-Level Seller Rejection, Availability & Multi-Seller Ord
     applySellerItemConfirmation(order, { sellerId: 'seller-b', itemId: 'b2' });
     applySellerItemConfirmation(order, { sellerId: 'seller-c', itemId: 'c1' });
 
-    expect(order.fulfilmentStatus).toBe('partially_cancelled');
-    expect(order.subOrders.map((s) => s.prepStatus)).toEqual(['confirmed', 'confirmed', 'confirmed']);
+    expect(order.fulfilmentStatus).toBe('preparing');
+    expect(order.subOrders.map((s) => s.prepStatus)).toEqual(['preparing', 'preparing', 'preparing']);
     expect(order.pickupStops).toHaveLength(3);
     expect(order.pickupStops[0]?.items.map((i) => i.productName)).toEqual(['A-Prod1', 'A-Prod3']);
     expect(order.subtotalPaise).toBe(45000);
@@ -270,10 +360,10 @@ describe('Quicky Product-Level Seller Rejection, Availability & Multi-Seller Ord
     applySellerItemConfirmation(order, { sellerId: 'seller-a', itemId: 'a1' });
     applySellerItemConfirmation(order, { sellerId: 'seller-c', itemId: 'c1' });
 
-    expect(order.fulfilmentStatus).toBe('partially_cancelled');
+    expect(order.fulfilmentStatus).toBe('preparing');
     expect(order.subOrders.find((s) => s.sellerId === 'seller-b')?.prepStatus).toBe('cancelled');
-    expect(order.subOrders.find((s) => s.sellerId === 'seller-a')?.prepStatus).toBe('confirmed');
-    expect(order.subOrders.find((s) => s.sellerId === 'seller-c')?.prepStatus).toBe('confirmed');
+    expect(order.subOrders.find((s) => s.sellerId === 'seller-a')?.prepStatus).toBe('preparing');
+    expect(order.subOrders.find((s) => s.sellerId === 'seller-c')?.prepStatus).toBe('preparing');
     // Delivery Partner must NOT be routed to Seller B
     expect(order.pickupStops.map((s) => s.sellerId)).toEqual(['seller-a', 'seller-c']);
     expect(order.subtotalPaise).toBe(60000);
@@ -312,12 +402,12 @@ describe('Quicky Product-Level Seller Rejection, Availability & Multi-Seller Ord
     const early = applyConfirmationTimeoutToOrder(order, new Date('2026-12-08T10:09:59.000Z'));
     expect(early.timedOutItems).toHaveLength(0);
 
-    // At 10 minutes: ONLY Seller B's pending item times out; Seller A stays confirmed!
+    // At 10 minutes: ONLY Seller B's pending item times out; Seller A stays preparing!
     const afterDeadline = applyConfirmationTimeoutToOrder(order, new Date('2026-12-08T10:10:01.000Z'));
     expect(afterDeadline.timedOutItems.map((i) => i._id)).toEqual(['b1']);
-    expect(order.items.find((i) => i._id === 'a1')?.itemStatus).toBe('confirmed');
+    expect(order.items.find((i) => i._id === 'a1')?.itemStatus).toBe('preparing');
     expect(order.items.find((i) => i._id === 'b1')?.itemStatus).toBe('confirmation_timeout');
-    expect(order.fulfilmentStatus).toBe('partially_cancelled');
+    expect(order.fulfilmentStatus).toBe('preparing');
     expect(order.pickupStops.map((s) => s.sellerId)).toEqual(['seller-a']);
   });
 

@@ -69,14 +69,21 @@ const INSPECTION_ANGLE_LABELS = [
   '4. Inner Wrap',
   '5. Outer Box',
 ];
+const INSPECTION_ANGLE_HINTS = [
+  'Show the full product clearly.',
+  'Show the reverse side, material, or weave.',
+  'Take a close-up of the product finish.',
+  'Show the product protected inside its wrap.',
+  'Show the packed parcel ready for handover.',
+];
 
 const SELLER_STAGE_BADGE: Record<string, { code: string; label: string; bg: string; color: string; border: string }> = {
-  placed: { code: 'ORDER_CONFIRMED', label: 'Awaiting Confirmation', bg: '#fef3c7', color: '#92400e', border: '#f59e0b' },
-  order_confirmed: { code: 'ORDER_CONFIRMED', label: 'Awaiting Confirmation', bg: '#fef3c7', color: '#92400e', border: '#f59e0b' },
+  placed: { code: 'ORDER_PLACED', label: 'Awaiting Confirmation', bg: '#fef3c7', color: '#92400e', border: '#f59e0b' },
+  order_confirmed: { code: 'ORDER_PLACED', label: 'Awaiting Confirmation', bg: '#fef3c7', color: '#92400e', border: '#f59e0b' },
   partially_confirmed: { code: 'PARTIALLY_CONFIRMED', label: 'Partially Confirmed', bg: '#fef3c7', color: '#92400e', border: '#f59e0b' },
-  accepted: { code: 'CONFIRMED', label: 'Items Confirmed', bg: '#dcfce7', color: '#166534', border: '#22c55e' },
+  accepted: { code: 'PREPARING', label: 'Preparing', bg: '#ffedd5', color: '#9a3412', border: '#f97316' },
   partially_cancelled: { code: 'PARTIALLY_CANCELLED', label: 'Partially Cancelled', bg: '#ffedd5', color: '#9a3412', border: '#f97316' },
-  preparing: { code: 'PREPARING', label: 'Preparing Package', bg: '#ffedd5', color: '#9a3412', border: '#f97316' },
+  preparing: { code: 'PREPARING', label: 'Preparing', bg: '#ffedd5', color: '#9a3412', border: '#f97316' },
   ready_for_pickup: { code: 'READY_FOR_PICKUP', label: 'Ready for Pickup', bg: '#dbeafe', color: '#1e40af', border: '#3b82f6' },
   delivery_partner_assigned: { code: 'PARTNER_ASSIGNED', label: 'Partner Assigned', bg: '#e0e7ff', color: '#3730a3', border: '#6366f1' },
   out_for_pickup: { code: 'OUT_FOR_PICKUP', label: 'Partner En Route for Pickup', bg: '#cffafe', color: '#155e75', border: '#06b6d4' },
@@ -111,8 +118,8 @@ const SELLER_REJECTION_REASONS: ReadonlyArray<{ code: string; label: string }> =
 
 const ITEM_STATUS_STYLE: Record<string, { label: string; bg: string; color: string; border: string }> = {
   pending_confirmation: { label: 'Awaiting Confirmation', bg: '#fef3c7', color: '#92400e', border: '#f59e0b' },
-  confirmed: { label: '✓ Confirmed Available', bg: '#dcfce7', color: '#166534', border: '#22c55e' },
-  preparing: { label: '📦 Packing / Preparing', bg: '#ffedd5', color: '#9a3412', border: '#f97316' },
+  confirmed: { label: '📦 Preparing', bg: '#ffedd5', color: '#9a3412', border: '#f97316' },
+  preparing: { label: '📦 Preparing', bg: '#ffedd5', color: '#9a3412', border: '#f97316' },
   ready_for_pickup: { label: '🚚 Ready for Pickup', bg: '#dbeafe', color: '#1e40af', border: '#3b82f6' },
   picked_up: { label: 'Picked Up', bg: '#f3e8ff', color: '#6b21a8', border: '#a855f7' },
   out_for_delivery: { label: 'Out for Delivery', bg: '#fce7f3', color: '#9d174d', border: '#ec4899' },
@@ -126,8 +133,8 @@ const INACTIVE_ITEM_STATUSES = new Set(['rejected', 'confirmation_timeout', 'can
 const INTERNAL_VARIANT_KEYS = new Set(['sellingprice', 'mrp', 'baseprice']);
 
 const SELLER_TIMELINE_STEPS: Array<{ key: string; label: string; statuses: string[] }> = [
-  { key: 'confirmed', label: '1. Order Confirmed', statuses: ['placed', 'order_confirmed', 'partially_confirmed', 'accepted', 'partially_cancelled'] },
-  { key: 'preparing', label: '2. Preparing', statuses: ['preparing'] },
+  { key: 'placed', label: '1. Order Placed', statuses: ['placed', 'order_confirmed', 'partially_confirmed'] },
+  { key: 'preparing', label: '2. Preparing', statuses: ['accepted', 'preparing', 'partially_cancelled'] },
   { key: 'ready', label: '3. Ready for Pickup', statuses: ['ready_for_pickup'] },
   { key: 'pickup', label: '4. Partner Pickup', statuses: ['delivery_partner_assigned', 'out_for_pickup', 'picked_up', 'out_for_delivery'] },
   {
@@ -182,20 +189,23 @@ export function SellerOrderCard({
   onTransitionStatus,
   onReturnReceipt,
   onOrderUpdated,
+  onItemConfirmed,
 }: {
   order: SellerOrder;
   isUpdating: boolean;
-  onTransitionStatus: (order: SellerOrder, nextStatus: 'preparing' | 'ready_for_pickup' | 'completed') => Promise<void>;
+  onTransitionStatus: (order: SellerOrder, nextStatus: 'accepted' | 'ready_for_pickup' | 'completed') => Promise<void>;
   onReturnReceipt: () => void | Promise<void>;
   onOrderUpdated?: () => void | Promise<void>;
+  onItemConfirmed?: (updatedOrder: SellerOrder) => void | Promise<void>;
 }): ReactNode {
   const [expanded, setExpanded] = useState(false);
   const [showFullParentOrder, setShowFullParentOrder] = useState(false);
   const [showSlip, setShowSlip] = useState(false);
-  const [showInspectionGrid, setShowInspectionGrid] = useState(order.fulfilmentStatus === 'preparing');
+  const [showInspectionGrid, setShowInspectionGrid] = useState(
+    order.fulfilmentStatus === 'preparing' || order.fulfilmentStatus === 'accepted',
+  );
   const [inspectionImages, setInspectionImages] = useState<string[]>(() => getInspectionPhotos(order.preDispatchInspection?.imageUrls));
   const [savingPhotos, setSavingPhotos] = useState(false);
-  const [photoSavedMsg, setPhotoSavedMsg] = useState<string | null>(null);
   const [photoSaveError, setPhotoSaveError] = useState('');
   const [returnReceiptSaving, setReturnReceiptSaving] = useState(false);
   const [returnReceiptMessage, setReturnReceiptMessage] = useState('');
@@ -216,7 +226,6 @@ export function SellerOrderCard({
   const [rejectReasonCode, setRejectReasonCode] = useState('');
   const [rejectExplanation, setRejectExplanation] = useState('');
   const [rejectValidationError, setRejectValidationError] = useState('');
-  const [rejectConfirmStep, setRejectConfirmStep] = useState(false);
   const [rejectSubmitting, setRejectSubmitting] = useState(false);
   const [zoomedImageUrl, setZoomedImageUrl] = useState<string | null>(null);
 
@@ -231,12 +240,19 @@ export function SellerOrderCard({
   const activeItems = order.items.filter((item) => !INACTIVE_ITEM_STATUSES.has(item.itemStatus || ''));
   const rejectedItems = order.items.filter((item) => INACTIVE_ITEM_STATUSES.has(item.itemStatus || ''));
   const pendingConfirmItems = activeItems.filter((item) => (item.itemStatus || 'pending_confirmation') === 'pending_confirmation');
+  const canRejectAllActiveItems = pendingConfirmItems.length > 0 && pendingConfirmItems.length === activeItems.length;
   const totalUnitsActive = activeItems.reduce((sum, item) => sum + (item.quantity || 1), 0);
 
   const itemsPreview = order.items.map((item) => `${item.productName} × ${item.quantity}`).join(', ');
   const currentStepIdx = SELLER_TIMELINE_STEPS.findIndex((step) => step.statuses.includes(order.fulfilmentStatus));
-  const isConfirmedStage = ['placed', 'order_confirmed', 'partially_confirmed', 'accepted', 'partially_cancelled'].includes(order.fulfilmentStatus);
-  const isPreparingStage = order.fulfilmentStatus === 'preparing';
+  const isAwaitingConfirmationStage =
+    ['placed', 'order_confirmed', 'partially_confirmed'].includes(order.fulfilmentStatus) && pendingConfirmItems.length > 0;
+  const isPreparingStage =
+    order.fulfilmentStatus === 'preparing' ||
+    order.fulfilmentStatus === 'accepted' ||
+    (['placed', 'order_confirmed', 'partially_confirmed', 'partially_cancelled'].includes(order.fulfilmentStatus) &&
+      activeItems.length > 0 &&
+      pendingConfirmItems.length === 0);
   const isReadyStage = order.fulfilmentStatus === 'ready_for_pickup';
   const isCancelledStage = order.fulfilmentStatus === 'cancelled';
   const isPartnerStage = ['delivery_partner_assigned', 'out_for_pickup', 'picked_up', 'out_for_delivery'].includes(order.fulfilmentStatus);
@@ -320,9 +336,17 @@ export function SellerOrderCard({
     setItemActionError('');
     setItemActionNotice('');
     try {
-      await api.confirmSellerOrderItem(order._id, itemId);
-      setItemActionNotice(`✓ Confirmed availability for "${productName}".`);
-      await (onOrderUpdated ? onOrderUpdated() : onReturnReceipt());
+      const updated = await api.confirmSellerOrderItem(order._id, itemId);
+      setItemActionNotice(
+        updated.fulfilmentStatus === 'preparing'
+          ? `✓ Confirmed "${productName}" — order moved automatically to Preparing.`
+          : `✓ Confirmed availability for "${productName}".`,
+      );
+      await (onItemConfirmed
+        ? onItemConfirmed(updated)
+        : onOrderUpdated
+          ? onOrderUpdated()
+          : onReturnReceipt());
     } catch (cause) {
       setItemActionError(cause instanceof Error ? cause.message : 'Unable to confirm this product.');
     } finally {
@@ -343,7 +367,6 @@ export function SellerOrderCard({
     setRejectReasonCode('');
     setRejectExplanation('');
     setRejectValidationError('');
-    setRejectConfirmStep(false);
   };
 
   const openRejectAllModal = () => {
@@ -355,27 +378,12 @@ export function SellerOrderCard({
     setRejectReasonCode('');
     setRejectExplanation('');
     setRejectValidationError('');
-    setRejectConfirmStep(false);
-  };
-
-  const handleProceedRejectionConfirm = () => {
-    if (!rejectReasonCode) {
-      setRejectValidationError('Please select a rejection reason before continuing.');
-      return;
-    }
-    if (!rejectExplanation.trim()) {
-      setRejectValidationError('Please explain why you cannot fulfil this product.');
-      return;
-    }
-    setRejectValidationError('');
-    setRejectConfirmStep(true);
   };
 
   const handleSubmitRejection = async () => {
     if (!rejectModal) return;
     if (!rejectReasonCode || !rejectExplanation.trim()) {
       setRejectValidationError('Both a rejection reason and an explanation are required.');
-      setRejectConfirmStep(false);
       return;
     }
     setRejectSubmitting(true);
@@ -397,7 +405,6 @@ export function SellerOrderCard({
         setItemActionNotice('All remaining items from your shop in this order have been marked unavailable and cancelled.');
       }
       setRejectModal(null);
-      setRejectConfirmStep(false);
       await (onOrderUpdated ? onOrderUpdated() : onReturnReceipt());
     } catch (cause) {
       setRejectValidationError(cause instanceof Error ? cause.message : 'Unable to submit rejection.');
@@ -425,44 +432,19 @@ export function SellerOrderCard({
     }
     return '';
   };
+  const inspectionPhotoCount = inspectionImages.filter(Boolean).length;
 
   const handleReplaceAngleImage = async (index: number, file: File) => {
     setPhotoSaveError('');
-    setPhotoSavedMsg(null);
     try {
       const dataUrl = await compressInspectionPhoto(file);
       setInspectionImages((prev) => prev.map((img, i) => (i === index ? dataUrl : img)));
-      setPhotoSavedMsg(null);
     } catch (cause) {
       setPhotoSaveError(cause instanceof Error ? cause.message : 'Could not process this photo.');
     }
   };
 
-  const handleSaveInspectionPhotos = async () => {
-    const validationError = inspectionPhotoError();
-    if (validationError) {
-      setPhotoSaveError(validationError);
-      setShowInspectionGrid(true);
-      return;
-    }
-
-    setSavingPhotos(true);
-    setPhotoSavedMsg(null);
-    setPhotoSaveError('');
-    try {
-      await api.uploadSellerOrderInspectionImages(order._id, {
-        imageUrls: inspectionImages,
-        inspectionNote: '5 mandatory pre-dispatch inspection photos verified by Seller before handover.',
-      });
-      setPhotoSavedMsg('✓ 5 Pre-Dispatch Inspection Photos saved as dispute ground truth!');
-    } catch (cause) {
-      setPhotoSaveError(cause instanceof Error ? cause.message : 'Could not save inspection photos.');
-    } finally {
-      setSavingPhotos(false);
-    }
-  };
-
-  const handleActionClick = async (nextStatus: 'preparing' | 'ready_for_pickup' | 'completed') => {
+  const handleActionClick = async (nextStatus: 'accepted' | 'ready_for_pickup' | 'completed') => {
     if (nextStatus === 'ready_for_pickup') {
       const validationError = inspectionPhotoError();
       if (validationError) {
@@ -472,7 +454,6 @@ export function SellerOrderCard({
       }
 
       setSavingPhotos(true);
-      setPhotoSavedMsg(null);
       setPhotoSaveError('');
       try {
         await api.uploadSellerOrderInspectionImages(order._id, {
@@ -487,7 +468,6 @@ export function SellerOrderCard({
       }
     }
     await onTransitionStatus(order, nextStatus);
-    if (nextStatus === 'preparing') setShowSlip(true);
   };
 
   const handleReturnReceipt = async (action: 'received' | 'refused', returnId?: string, label?: string) => {
@@ -529,7 +509,7 @@ export function SellerOrderCard({
       className="seller-order-card-modern"
       style={{
         borderRadius: '16px',
-        border: `1.5px solid ${isConfirmedStage ? '#f59e0b66' : isPreparingStage ? '#f9731666' : 'rgba(107, 33, 92, 0.16)'}`,
+        border: `1.5px solid ${isAwaitingConfirmationStage ? '#f59e0b66' : isPreparingStage ? '#f9731666' : 'rgba(107, 33, 92, 0.16)'}`,
         background: 'var(--surface, #ffffff)',
         padding: '1.25rem',
         boxShadow: '0 6px 20px rgba(42, 18, 35, 0.05)',
@@ -539,8 +519,8 @@ export function SellerOrderCard({
       }}
     >
       {/* Card Header */}
-      <header style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.85rem' }}>
-        <div style={{ display: 'grid', gap: '0.25rem' }}>
+      <header className="seller-order-card-header" style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.85rem' }}>
+        <div style={{ display: 'grid', gap: '0.25rem', minWidth: 0, flex: '1 1 220px' }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.55rem' }}>
             <span
               style={{
@@ -626,8 +606,8 @@ export function SellerOrderCard({
           )}
         </div>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.75rem' }}>
-          <div style={{ textAlign: 'right' }}>
+        <div className="seller-order-card-price-block" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.75rem' }}>
+          <div className="seller-order-card-price" style={{ textAlign: 'right' }}>
             <strong style={{ display: 'block', fontSize: '1.12rem', color: 'var(--text, #23141d)' }}>
               {formatMoneyInr(order.subtotalPaise)}
             </strong>
@@ -664,10 +644,8 @@ export function SellerOrderCard({
       {/* Customer Fulfillment Timeline Progress Bar (hidden by default on focused single-product return view) */}
       {!isCancelledStage && showFullOrderSections && (
         <div
+          className="seller-order-timeline"
           style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))',
-            gap: '0.45rem',
             padding: '0.65rem',
             borderRadius: '12px',
             background: 'var(--surface-subtle, rgba(107, 33, 92, 0.05))',
@@ -694,6 +672,28 @@ export function SellerOrderCard({
             );
           })}
         </div>
+      )}
+
+      {showFullOrderSections && isAwaitingConfirmationStage && activeItems.length > 0 && (
+        <section className="seller-order-next-step" aria-label="Confirm new order">
+          <div>
+            <small>NEW ORDER · CONFIRMATION</small>
+            <h3>Review &amp; Confirm Order</h3>
+            <p>
+              {pendingConfirmItems.length === activeItems.length
+                ? 'Review the ordered products and quantities below. Confirming moves this order directly to Preparing.'
+                : `${pendingConfirmItems.length} item(s) still awaiting confirmation. Confirming moves this order directly to Preparing.`}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="seller-primary-action"
+            disabled={isUpdating}
+            onClick={() => void handleActionClick('accepted')}
+          >
+            {isUpdating ? 'Confirming order…' : 'Confirm Order'}
+          </button>
+        </section>
       )}
 
       {/* FOCUSED RETURNED PRODUCT(S) SECTION — Shown FIRST on return-stage orders (only the specific returned product, NOT complete parent order) */}
@@ -885,6 +885,7 @@ export function SellerOrderCard({
       {/* Always-Visible Ordered Product Details & Item-Level Confirm / Reject Controls (hidden by default on return-scoped cards) */}
       {showFullOrderSections && (
       <section
+        className="seller-order-items-box"
         aria-label="Ordered products for your shop"
         style={{
           display: 'grid',
@@ -902,6 +903,11 @@ export function SellerOrderCard({
           {order.items.length > 1 && canModifyItems && (
             <small style={{ fontSize: '0.76rem', color: 'var(--muted, #6a5864)' }}>
               Confirm or reject each product individually — rejecting one item keeps other confirmed items active.
+            </small>
+          )}
+          {canModifyItems && (
+            <small style={{ fontSize: '0.76rem', color: 'var(--muted, #6a5864)' }}>
+              Mark a product unavailable before confirming it. Confirmed products cannot be cancelled or rejected.
             </small>
           )}
         </div>
@@ -928,11 +934,8 @@ export function SellerOrderCard({
             return (
               <div
                 key={itemId}
+                className="seller-order-item-row"
                 style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'auto 1fr auto',
-                  gap: '0.85rem',
-                  alignItems: 'center',
                   padding: '0.75rem',
                   borderRadius: '12px',
                   background: isRejectedItem ? 'rgba(239, 68, 68, 0.06)' : 'var(--surface, #ffffff)',
@@ -943,11 +946,10 @@ export function SellerOrderCard({
                 {/* Product Photo Thumbnail */}
                 <button
                   type="button"
+                  className="seller-order-item-thumb"
                   onClick={() => resolvedImg && setZoomedImageUrl(resolvedImg)}
                   title={resolvedImg ? 'Click to enlarge product photo' : 'No product photo'}
                   style={{
-                    width: '74px',
-                    height: '74px',
                     borderRadius: '10px',
                     overflow: 'hidden',
                     border: '1px solid rgba(107, 33, 92, 0.18)',
@@ -971,7 +973,7 @@ export function SellerOrderCard({
                 </button>
 
                 {/* Complete Product Identity, Variant, SKU, Quantity & Unit Price */}
-                <div style={{ display: 'grid', gap: '0.32rem', minWidth: 0 }}>
+                <div className="seller-order-item-body" style={{ display: 'grid', gap: '0.32rem', minWidth: 0 }}>
                   <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.45rem' }}>
                     <strong
                       style={{
@@ -1091,28 +1093,26 @@ export function SellerOrderCard({
                 </div>
 
                 {/* Per-Product Confirm / Reject Actions (strictly pre-pickup only; hidden once delivered/picked up/in return) */}
-                {canModifyItems && !isRejectedItem && !['picked_up', 'out_for_delivery', 'delivered'].includes(statusKey) && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', alignItems: 'flex-end' }}>
-                    {isPendingItem && (
-                      <button
-                        type="button"
-                        disabled={itemBusyId === itemId || isUpdating}
-                        onClick={() => void handleConfirmSingleItem(itemId, item.productName)}
-                        style={{
-                          background: '#16a34a',
-                          color: '#ffffff',
-                          border: 'none',
-                          borderRadius: '8px',
-                          padding: '0.42rem 0.78rem',
-                          fontSize: '0.8rem',
-                          fontWeight: 700,
-                          cursor: itemBusyId === itemId ? 'wait' : 'pointer',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {itemBusyId === itemId ? 'Confirming…' : '✓ Confirm Available'}
-                      </button>
-                    )}
+                {canModifyItems && isPendingItem && !isRejectedItem && !['picked_up', 'out_for_delivery', 'delivered'].includes(statusKey) && (
+                  <div className="seller-order-item-actions">
+                    <button
+                      type="button"
+                      disabled={itemBusyId === itemId || isUpdating}
+                      onClick={() => void handleConfirmSingleItem(itemId, item.productName)}
+                      style={{
+                        background: '#16a34a',
+                        color: '#ffffff',
+                        border: 'none',
+                        borderRadius: '8px',
+                        padding: '0.42rem 0.78rem',
+                        fontSize: '0.8rem',
+                        fontWeight: 700,
+                        cursor: itemBusyId === itemId ? 'wait' : 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {itemBusyId === itemId ? 'Confirming…' : '✓ Confirm Available'}
+                    </button>
                     <button
                       type="button"
                       disabled={itemBusyId === itemId || isUpdating}
@@ -1146,22 +1146,22 @@ export function SellerOrderCard({
           <div className="seller-inspection-header">
             <div>
               <div className="seller-inspection-title">
-                <strong>📸 Pre-dispatch inspection</strong>
-                <span>{inspectionImages.filter(Boolean).length}/5 photos</span>
+                <strong>📦 Preparing — Packing &amp; Verification Photos</strong>
+                <span>{inspectionPhotoCount}/5 photos ready</span>
               </div>
-              <p>Upload real photos of the item and packaging. All five are required before dispatch.</p>
+              <p>Status: Preparing. Pack the products and add all 5 verification photos below, then click Mark Ready for Pickup when ready for handover.</p>
+              <div
+                className="seller-inspection-progress"
+                role="progressbar"
+                aria-label="Pre-dispatch photo checklist progress"
+                aria-valuemin={0}
+                aria-valuemax={5}
+                aria-valuenow={inspectionPhotoCount}
+              >
+                <span style={{ width: `${(inspectionPhotoCount / 5) * 100}%` }} />
+              </div>
             </div>
             <div className="seller-inspection-actions">
-              {isPreparingStage && (
-                <button
-                  type="button"
-                  className="seller-primary-action"
-                  disabled={savingPhotos}
-                  onClick={() => void handleSaveInspectionPhotos()}
-                >
-                  {savingPhotos ? 'Saving photos…' : 'Save 5 photos'}
-                </button>
-              )}
               {!isPreparingStage && (
                 <button
                   type="button"
@@ -1174,11 +1174,11 @@ export function SellerOrderCard({
             </div>
           </div>
           {photoSaveError && <Notice tone="error">{photoSaveError}</Notice>}
-          {photoSavedMsg && <Notice tone="success">{photoSavedMsg}</Notice>}
           {(showInspectionGrid || isPreparingStage) && (
             <div className="seller-inspection-grid">
               {inspectionImages.map((imgUrl, idx) => (
                 <div key={idx} className={`seller-inspection-photo${imgUrl ? ' has-photo' : ''}`}>
+                  <small className="seller-inspection-step">STEP {idx + 1} OF 5</small>
                   <div className="seller-inspection-photo-preview">
                     {imgUrl ? (
                       <img
@@ -1186,7 +1186,6 @@ export function SellerOrderCard({
                         alt={INSPECTION_ANGLE_LABELS[idx]}
                         onError={() => {
                           setInspectionImages((prev) => prev.map((url, index) => (index === idx ? '' : url)));
-                          setPhotoSavedMsg(null);
                           setPhotoSaveError('A saved inspection photo could not be loaded. Add that photo again before dispatch.');
                         }}
                       />
@@ -1198,6 +1197,7 @@ export function SellerOrderCard({
                     )}
                   </div>
                   <strong>{INSPECTION_ANGLE_LABELS[idx]}</strong>
+                  <small className="seller-inspection-hint">{INSPECTION_ANGLE_HINTS[idx]}</small>
                   {isPreparingStage && (
                     <label className="seller-inspection-upload">
                       {imgUrl ? 'Replace photo' : 'Add photo'}
@@ -1216,6 +1216,32 @@ export function SellerOrderCard({
                   )}
                 </div>
               ))}
+            </div>
+          )}
+          {isPreparingStage && (
+            <div className="seller-inspection-next-step">
+              <div>
+                <strong>Ready after packing</strong>
+                <small>
+                  {inspectionPhotoCount === 5
+                    ? 'All five photos are ready. Click Mark Ready for Pickup once the parcel is packed.'
+                    : `Add ${5 - inspectionPhotoCount} more photo${5 - inspectionPhotoCount === 1 ? '' : 's'} to enable Mark Ready for Pickup.`}
+                </small>
+              </div>
+              <button
+                type="button"
+                className="seller-primary-action"
+                disabled={isUpdating || savingPhotos || inspectionPhotoCount !== 5}
+                onClick={() => void handleActionClick('ready_for_pickup')}
+              >
+                {savingPhotos
+                  ? 'Saving photos…'
+                  : isUpdating
+                    ? 'Updating order…'
+                    : order.fulfilmentMethod === 'pickup'
+                      ? 'Mark Ready for Customer Pickup'
+                      : 'Mark Ready for Pickup'}
+              </button>
             </div>
           )}
         </section>
@@ -1367,6 +1393,7 @@ export function SellerOrderCard({
 
       {/* Streamlined Progressive-Disclosure Action Bar */}
       <footer
+        className="seller-order-footer"
         style={{
           display: 'flex',
           flexWrap: 'wrap',
@@ -1411,7 +1438,7 @@ export function SellerOrderCard({
 
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.65rem' }}>
           {/* Reject Complete Order (all remaining items for this seller) */}
-          {canModifyItems && activeItems.length > 0 && (
+          {canModifyItems && canRejectAllActiveItems && (
             <button
               type="button"
               disabled={isUpdating || rejectSubmitting}
@@ -1428,32 +1455,6 @@ export function SellerOrderCard({
               }}
             >
               ✕ Reject Complete Order
-            </button>
-          )}
-
-          {/* Stage 1: ORDER_CONFIRMED / PARTIALLY_CONFIRMED -> Primary CTA: Mark as Preparing */}
-          {isConfirmedStage && activeItems.length > 0 && (
-            <button
-              type="button"
-              className="seller-primary-action"
-              disabled={isUpdating}
-              onClick={() => void handleActionClick('preparing')}
-              style={{
-                background: '#d97706',
-                color: '#ffffff',
-                fontWeight: 700,
-                padding: '0.6rem 1.25rem',
-                borderRadius: '10px',
-                border: 'none',
-                cursor: isUpdating ? 'wait' : 'pointer',
-                boxShadow: '0 4px 12px rgba(217, 119, 6, 0.28)',
-              }}
-            >
-              {isUpdating
-                ? '⟳ Updating…'
-                : pendingConfirmItems.length > 0
-                  ? `✓ Confirm All (${activeItems.length}) & Start Packing`
-                  : `📦 Start Packing Confirmed (${activeItems.length})`}
             </button>
           )}
 
@@ -1475,28 +1476,6 @@ export function SellerOrderCard({
             >
               ✕ All your items in this order were rejected / cancelled
             </div>
-          )}
-
-          {/* Stage 2: PREPARING -> Primary CTA: Mark as Ready for Pickup */}
-          {isPreparingStage && (
-            <button
-              type="button"
-              className="seller-primary-action"
-              disabled={isUpdating || savingPhotos}
-              onClick={() => void handleActionClick('ready_for_pickup')}
-              style={{
-                background: '#1d6b43',
-                color: '#ffffff',
-                fontWeight: 700,
-                padding: '0.6rem 1.25rem',
-                borderRadius: '10px',
-                border: 'none',
-                cursor: isUpdating ? 'wait' : 'pointer',
-                boxShadow: '0 4px 12px rgba(29, 107, 67, 0.28)',
-              }}
-            >
-              {savingPhotos ? 'Saving inspection photos…' : isUpdating ? '⟳ Notifying Fleet…' : '📦 Ready for Delivery Partner'}
-            </button>
           )}
 
           {/* Stage 3: READY_FOR_PICKUP */}
@@ -1654,11 +1633,10 @@ export function SellerOrderCard({
 
             {rejectValidationError && <Notice tone="error">{rejectValidationError}</Notice>}
 
-            {!rejectConfirmStep ? (
-              <>
+            <>
                 <fieldset style={{ border: 'none', padding: 0, margin: 0, display: 'grid', gap: '0.45rem' }}>
                   <legend style={{ fontWeight: 700, fontSize: '0.88rem', marginBottom: '0.35rem' }}>
-                    1. Select a mandatory rejection reason <span style={{ color: '#dc2626' }}>*</span>
+                    Select a reason <span style={{ color: '#dc2626' }}>*</span>
                   </legend>
                   {SELLER_REJECTION_REASONS.map((reason) => (
                     <label
@@ -1692,7 +1670,7 @@ export function SellerOrderCard({
 
                 <label style={{ display: 'grid', gap: '0.35rem' }}>
                   <strong style={{ fontSize: '0.88rem' }}>
-                    2. Please explain why you cannot fulfil this product. <span style={{ color: '#dc2626' }}>*</span>
+                    Explain why you cannot fulfil this product <span style={{ color: '#dc2626' }}>*</span>
                   </strong>
                   <textarea
                     rows={3}
@@ -1718,57 +1696,21 @@ export function SellerOrderCard({
                   </small>
                 </label>
 
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.6rem' }}>
-                  <button
-                    type="button"
-                    className="seller-secondary-action"
-                    onClick={() => setRejectModal(null)}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleProceedRejectionConfirm}
-                    style={{
-                      background: '#dc2626',
-                      color: '#ffffff',
-                      border: 'none',
-                      borderRadius: '10px',
-                      padding: '0.55rem 1.1rem',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Continue to Confirm Rejection →
-                  </button>
-                </div>
-              </>
-            ) : (
-              <div style={{ display: 'grid', gap: '0.85rem' }}>
                 <div
                   style={{
-                    padding: '0.85rem 1rem',
-                    borderRadius: '12px',
+                    padding: '0.75rem 0.9rem',
+                    borderRadius: '10px',
                     background: 'rgba(220, 38, 38, 0.08)',
-                    border: '1.5px solid rgba(220, 38, 38, 0.35)',
-                    display: 'grid',
-                    gap: '0.4rem',
-                    fontSize: '0.86rem',
+                    border: '1px solid rgba(220, 38, 38, 0.3)',
+                    color: 'var(--text, #23141d)',
+                    fontSize: '0.82rem',
+                    lineHeight: 1.5,
                   }}
                 >
-                  <strong style={{ color: '#dc2626' }}>⚠️ Please confirm before submitting</strong>
-                  <p style={{ margin: 0 }}>
-                    {rejectModal.mode === 'all'
-                      ? 'All remaining items from your shop in this order will be cancelled. Once submitted, rejected items cannot return to the active order.'
-                      : `Only "${rejectModal.productName}" will be cancelled. All other confirmed products in Order #${order.orderReference} will continue normally. Once submitted, this product cannot return to the active order.`}
-                  </p>
-                  <div>
-                    <strong>Reason:</strong>{' '}
-                    {SELLER_REJECTION_REASONS.find((r) => r.code === rejectReasonCode)?.label}
-                  </div>
-                  <div>
-                    <strong>Your explanation:</strong> {rejectExplanation.trim()}
-                  </div>
+                  {rejectModal.mode === 'all'
+                    ? 'Confirming will cancel all your remaining items in this order.'
+                    : `Confirming will mark "${rejectModal.productName}" unavailable. Other items will continue. Products can only be marked unavailable before confirmation.`}
+                  {' '}This action cannot be undone.
                 </div>
 
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.6rem' }}>
@@ -1776,9 +1718,9 @@ export function SellerOrderCard({
                     type="button"
                     className="seller-secondary-action"
                     disabled={rejectSubmitting}
-                    onClick={() => setRejectConfirmStep(false)}
+                    onClick={() => setRejectModal(null)}
                   >
-                    ← Back to Edit
+                    Cancel
                   </button>
                   <button
                     type="button"
@@ -1794,11 +1736,14 @@ export function SellerOrderCard({
                       cursor: rejectSubmitting ? 'wait' : 'pointer',
                     }}
                   >
-                    {rejectSubmitting ? 'Submitting…' : 'Confirm & Reject Product'}
+                    {rejectSubmitting
+                      ? 'Submitting…'
+                      : rejectModal.mode === 'all'
+                        ? 'Confirm & Reject All Items'
+                        : 'Confirm & Mark Unavailable'}
                   </button>
                 </div>
-              </div>
-            )}
+            </>
           </div>
         </div>
       )}

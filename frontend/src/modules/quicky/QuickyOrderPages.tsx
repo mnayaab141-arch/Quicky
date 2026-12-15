@@ -66,8 +66,8 @@ const CUSTOMER_INTERNAL_VARIANT_KEYS = new Set(['sellingprice', 'mrp', 'basepric
 
 const CUSTOMER_ITEM_STATUS_META: Record<string, { labelEn: string; labelHi: string; variant: QuickyBadgeVariant }> = {
   pending_confirmation: { labelEn: 'Awaiting Seller Confirmation', labelHi: 'विक्रेता पुष्टि की प्रतीक्षा', variant: 'pending' },
-  confirmed: { labelEn: 'Confirmed Available', labelHi: 'उपलब्धता पुष्टि हुई', variant: 'success' },
-  preparing: { labelEn: 'Being Packed', labelHi: 'पैकिंग जारी', variant: 'brand' },
+  confirmed: { labelEn: 'Preparing', labelHi: 'तैयार किया जा रहा है', variant: 'brand' },
+  preparing: { labelEn: 'Preparing', labelHi: 'तैयार किया जा रहा है', variant: 'brand' },
   ready_for_pickup: { labelEn: 'Ready for Pickup', labelHi: 'पिकअप के लिए तैयार', variant: 'brand' },
   picked_up: { labelEn: 'Picked Up by Rider', labelHi: 'राइडर ने पिक किया', variant: 'brand' },
   out_for_delivery: { labelEn: 'Out for Delivery', labelHi: 'डिलीवरी के लिए निकला', variant: 'brand' },
@@ -552,7 +552,7 @@ export function QuickyOrderDetailPage() {
         )}
 
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '1.15rem', flexWrap: 'wrap', position: 'relative', zIndex: 1 }}>
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '1rem', flex: 1, minWidth: 240 }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '1rem', flex: 1, minWidth: 0 }}>
             {isCelebratory && (
               <div className="q-order-celebration-badge" aria-hidden="true">
                 {isDelivered ? <Sparkles size={26} /> : <PartyPopper size={26} />}
@@ -561,21 +561,39 @@ export function QuickyOrderDetailPage() {
             <div>
               <span className="q-eyebrow" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
                 {isCelebratory && <Sparkles size={12} />}
-                <span>{isDelivered ? 'Delivered with Care' : isCancelled ? 'Order Update' : 'Hooray! Order Confirmed'}</span>
+                <span>
+                  {isDelivered
+                    ? 'Delivered with Care'
+                    : isCancelled
+                      ? 'Order Update'
+                      : order.fulfilmentStatus === 'preparing'
+                        ? 'Preparing'
+                        : order.fulfilmentStatus === 'ready_for_pickup'
+                          ? 'Ready for Pickup'
+                          : 'Hooray! Order Confirmed'}
+                </span>
               </span>
               <h1 className="q-display-title" style={{ margin: '0 0 0.35rem', fontSize: 'clamp(1.65rem, 3.2vw, 2.3rem)' }}>
                 {isCancelled
                   ? 'Order Cancelled'
                   : isDelivered
                     ? 'Yay! Your Order Has Arrived!'
-                    : 'Woohoo! Order Placed & Confirmed!'}
+                    : order.fulfilmentStatus === 'preparing'
+                      ? 'Order Confirmed — Preparing Your Order'
+                      : order.fulfilmentStatus === 'ready_for_pickup'
+                        ? 'Your Order Is Ready for Pickup'
+                        : 'Woohoo! Order Placed & Confirmed!'}
               </h1>
               <p style={{ margin: '0 0 0.65rem', fontSize: '0.92rem', color: 'var(--q-text-body)', maxWidth: 560 }}>
                 {isCancelled
                   ? 'This order was cancelled. Any eligible prepaid refund is processed back to your selected refund method.'
                   : isDelivered
                     ? 'Thank you for shopping local with Quicky! We hope you love your neighborhood finds.'
-                    : 'Your neighborhood shop has received your order and is getting it packed for fast doorstep delivery.'}
+                    : order.fulfilmentStatus === 'preparing'
+                      ? 'The seller has confirmed your order and is preparing your items for pickup.'
+                      : order.fulfilmentStatus === 'ready_for_pickup'
+                        ? 'Your order is packed and ready for pickup by our delivery partner.'
+                        : 'Your neighborhood shop has received your order and will confirm it shortly.'}
               </p>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
                 <span className="q-celebration-pill">
@@ -760,7 +778,7 @@ export function QuickyOrderDetailPage() {
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '0.85rem' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))', gap: '0.85rem' }}>
           {sellerGroups.map((shop) => {
             const mapsUrl = buildShopMapsUrl(shop);
             const fullAddress = [shop.address, shop.locality && !shop.address.includes(shop.locality) ? shop.locality : '', shop.city && !shop.address.includes(shop.city) ? shop.city : '', shop.pincode && !shop.address.includes(shop.pincode) ? `PIN ${shop.pincode}` : '']
@@ -837,7 +855,7 @@ export function QuickyOrderDetailPage() {
           Transit Route &amp; Dispatch Details
         </h2>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1rem' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(240px, 100%), 1fr))', gap: '1rem' }}>
           <div style={{ padding: '0.9rem 1rem', borderRadius: 12, background: 'var(--q-surface-muted)', border: '1px solid var(--q-border)' }}>
             <div style={{ fontSize: '0.74rem', fontWeight: 800, textTransform: 'uppercase', color: 'var(--q-purple)', marginBottom: '0.35rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
               <Store size={13} /> Active Pickup Origin
@@ -906,7 +924,7 @@ export function QuickyOrderDetailPage() {
       </section>
 
       {/* Order Items (Grouped by Seller with Product-Level Status & Rejection Reason) & Payment Summary */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: '1.25rem', marginBottom: '1.25rem' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(290px, 100%), 1fr))', gap: '1.25rem', marginBottom: '1.25rem' }}>
         <section className="q-card" style={{ padding: '1.25rem 1.4rem' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginBottom: '0.9rem', flexWrap: 'wrap' }}>
             <h2 style={{ margin: 0, fontSize: '1rem', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>

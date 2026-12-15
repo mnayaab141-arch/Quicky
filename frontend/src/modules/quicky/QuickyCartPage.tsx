@@ -354,7 +354,7 @@ export function QuickyCartPage({
                         key={key}
                         style={{
                           display: 'grid',
-                          gridTemplateColumns: '76px 1fr',
+                          gridTemplateColumns: '76px minmax(0, 1fr)',
                           gap: '0.95rem',
                           paddingBottom: '0.95rem',
                           borderBottom: '1px solid var(--q-border)',

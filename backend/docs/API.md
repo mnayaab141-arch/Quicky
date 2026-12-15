@@ -245,7 +245,8 @@ This table lists every HTTP endpoint registered by the current backend. The deta
 | `POST` | `/api/v1/orders` | Authenticated customer | `201` new order; `200` idempotent replay |
 | `GET` | `/api/v1/orders` | Authenticated customer; own orders only | `200` |
 | `GET` | `/api/v1/orders/:id` | Authenticated customer; own order only | `200` |
-| `POST` | `/api/v1/orders/:id/cancellation-requests` | Authenticated customer; own order only | `200` |
+| `POST` | `/api/v1/orders/:id/cancellation-requests` | Authenticated customer; deprecated; City Admin review requests are disabled | `409` |
+| `POST` | `/api/v1/orders/:id/cancel-direct` | Authenticated customer; own order only; cancels one unconfirmed product immediately | `200` |
 | `POST` | `/api/v1/notifications/push-token` | Authenticated customer | `201` |
 | `DELETE` | `/api/v1/notifications/push-token` | Authenticated customer; own token only | `200` |
 | `GET` | `/api/v1/admin/dashboard` | Admin | `200` |
@@ -490,7 +491,8 @@ The Super Admin role is a separate role, not an alias for the existing `admin` r
 | `POST /api/v1/orders` | Customer | `201` new order; `200` idempotent replay | `400`, `401`, `403`, `409`, `503` |
 | `GET /api/v1/orders` | Customer | `200` | `400 VALIDATION_ERROR`, `401` |
 | `GET /api/v1/orders/:id` | Customer | `200` | `400 VALIDATION_ERROR`, `401`, `404 NOT_FOUND` |
-| `POST /api/v1/orders/:id/cancellation-requests` | Customer | `200` | `400 VALIDATION_ERROR`, `401`, `409 CANCELLATION_NOT_ALLOWED` |
+| `POST /api/v1/orders/:id/cancellation-requests` | Customer | — | `400 VALIDATION_ERROR`, `401`, `409 CANCELLATION_REQUESTS_DISABLED` |
+| `POST /api/v1/orders/:id/cancel-direct` | Customer | `200` updated order | `400 VALIDATION_ERROR`, `401`, `404 NOT_FOUND` or `ITEM_NOT_FOUND`, `409 ITEM_CANCELLATION_NOT_ALLOWED` |
 | `POST /api/v1/notifications/push-token` | Customer | `201` | `400 VALIDATION_ERROR`, `401`, `403`, `429 RATE_LIMIT_EXCEEDED` |
 | `DELETE /api/v1/notifications/push-token` | Customer | `200` | `400 VALIDATION_ERROR`, `401`, `403`, `429 RATE_LIMIT_EXCEEDED` |
 
@@ -542,7 +544,9 @@ On successful checkout, payment starts at `pending_verification`; sending paymen
 
 The order detail includes status history and, for delivery orders, the assigned delivery partner's name and phone. Internal partner notes and staff identity are not returned. Pickup orders may include the configured pickup instructions.
 
-Cancellation is a request for review, not an immediate cancellation. Customers can request cancellation only while an order is `placed` or `accepted`, and only once. A denied request returns `409 CANCELLATION_NOT_ALLOWED`.
+`POST /api/v1/orders/:id/cancel-direct` requires `{ "itemId": "<24-character-order-item-id>", "reason": "optional reason" }`. It immediately cancels only that product, and only while its status is `pending_confirmation`; a seller-confirmed product cannot be cancelled. Stock is restored for that item, and prepaid item refunds are initiated according to the existing refund policy. The delivery fee is refunded if cancelling the item also cancels the entire order. Other products in the order are unaffected, and this direct cancellation does not require City Admin review.
+
+City Admin-reviewed cancellation requests are disabled for new cancellations. The legacy `POST /api/v1/orders/:id/cancellation-requests` endpoint returns `409 CANCELLATION_REQUESTS_DISABLED`; customers should use direct item cancellation instead.
 
 ### Admin dashboard and customer management
 
@@ -592,6 +596,11 @@ City Admin list and review operations always filter by the authenticated account
 | `POST /api/v1/seller/products/:productId/inventory-adjustments` | Seller | `200` | `400 VALIDATION_ERROR`, `401`, `403`, `409 INVENTORY_UPDATE_FAILED` |
 | `GET /api/v1/seller/products/:productId/inventory-adjustments` | Seller; own product only | `200` | `400 VALIDATION_ERROR`, `401`, `403`, `404 NOT_FOUND` |
 | `GET /api/v1/seller/orders` | Seller | `200` | `400 VALIDATION_ERROR`, `401`, `403` |
+| `PATCH /api/v1/seller/orders/:orderId/status` | Seller; own order only | `200` | `400 VALIDATION_ERROR`, `401`, `403`, `404 NOT_FOUND`, `409 INVALID_STATUS_TRANSITION` or `SUBORDER_CANCELLED` |
+| `PATCH /api/v1/seller/orders/:orderId/workflow` | Seller; own order only | `200` | `400 INVALID_ACTION`, `401`, `403 DELIVERY_FORBIDDEN` or `FORBIDDEN_ORDER_ACCESS`, `404 ORDER_NOT_FOUND`, `409 INVALID_TRANSITION` |
+| `POST /api/v1/seller/orders/:orderId/items/:itemId/confirm` | Seller; own order only | `200` | `401`, `403`, `404 NOT_FOUND` or `ITEM_NOT_FOUND`, `409 ITEM_ALREADY_CANCELLED` |
+| `POST /api/v1/seller/orders/:orderId/items/:itemId/reject` | Seller; own order only | `200` | `400 VALIDATION_ERROR`, `401`, `403`, `404 NOT_FOUND` or `ITEM_NOT_FOUND`, `409 ITEM_ALREADY_CONFIRMED` |
+| `POST /api/v1/seller/orders/:orderId/reject-all` | Seller; own order only | `200` | `400 VALIDATION_ERROR`, `401`, `403`, `404 NOT_FOUND`, `409 ITEM_ALREADY_CONFIRMED` |
 | `POST /api/v1/seller/orders/:orderId/return-receipt` | Seller; own order only | `200` | `400 VALIDATION_ERROR`, `401`, `403`, `404 NOT_FOUND`, `409 INVALID_RETURN_STATE` |
 
 The dashboard returns the approved seller profile, seller-owned product/order metrics, confirmed paid product-sales trend, top-selling products, and low-stock products. Sales are gross product-item sales and are not a settlement or payout amount. Seller settlement data is available from the passbook endpoint; exact T+3 payout trigger remains pending confirmation in the seller policy.
@@ -601,6 +610,8 @@ Seller profile updates accept `shgName`, `representative`, `registeredAddress`, 
 Seller product listing accepts `page`, `limit`, optional `q` (literal product-name search), optional `approvalStatus`, and optional `stockStatus` (`all`, `low_stock`, `out_of_stock`, `in_stock`). It returns only the caller's non-archived products. The product image upload accepts one JPEG, PNG, or WebP image up to 5 MiB using multipart field `image`. Seller inventory adjustment accepts `quantityChange` (non-zero integer from -100,000 to 100,000), `reason` (3–300 characters), and optional `variantId`; a negative adjustment cannot reduce stock below zero. The product, inventory adjustment record, and audit log are updated transactionally, and products owned by another seller are not accessible through this endpoint. Inventory history is seller- and product-scoped.
 
 Seller product creation accepts `name`, `slug`, `description`, `categoryId`, `subcategoryId`, `productType`, `pricePaise`, optional `imageUrls`, `stock`, `lowStockThreshold`, and optional `hsnCode`. GST-registered sellers must provide an HSN code; a matching master-catalog product supplies it automatically, otherwise the submitted HSN must contain 4, 6, or 8 digits. Non-GST sellers' HSN values are discarded. The server derives hierarchy display names and the food flag from the shared category master. A commission rate must be explicitly configured for the selected subcategory; the server does not fall back to a parent category rate, and returns `400 COMMISSION_RATE_NOT_CONFIGURED` when no rate is configured. New listings are always unpublished and pending City Admin approval. Food listings are rejected with `409 FSSAI_VERIFICATION_REQUIRED` unless the Seller has a 14-digit FSSAI number verified on the approved seller application; the server does not fabricate verification details. Seller submissions whose product type is not in the mapped product master remain marked `needs_review` until the City Admin classifies them. Seller order results accept `page`, `limit`, and `status` (`all`, `new`, `processing`, `ready`, `completed`, or `cancelled`). Order item records snapshot commission category, percentage, amount in paise, effective version, and effective date at order placement. Existing orders without a commission snapshot retain the legacy 10% settlement fallback; the system does not backfill or reinterpret those historic orders. `POST /api/v1/seller/orders/:orderId/return-receipt` accepts `{ "action": "received" }` only after the Seller physically receives the parcel, or `{ "action": "refused", "note": "..." }` with a reason of 5–500 characters. Receipt confirmations and refusals are audited; refusal alerts City Admin and keeps the refund on hold.
+
+Sellers may reject an item only while it is `pending_confirmation`; once confirmed, the item cannot be marked unavailable or rejected. Confirming an order (`PATCH /api/v1/seller/orders/:orderId/status` with `status: "accepted"`, `PATCH /api/v1/seller/orders/:orderId/workflow` with `action: "confirm"`, or confirming the seller's remaining pending items via `POST /api/v1/seller/orders/:orderId/items/:itemId/confirm`) automatically transitions that seller's items and sub-order directly to `preparing` (no separate manual "Start Preparing" step) and updates the parent order status to `preparing` without automatically marking it `ready_for_pickup` or assigning a delivery partner. Repeated confirmation requests are idempotent and do not duplicate history entries or corrupt status. For multi-seller orders, `GET /api/v1/seller/orders` and `GET /api/v1/seller/dashboard` scope tab filtering (`new`, `processing`, `ready`, `completed`, `cancelled`) to each seller's own sub-order `prepStatus`, allowing each seller to confirm and prepare independently. The `reject-all` action is also limited to orders where every active item from that seller is still awaiting confirmation. A request to reject after confirmation returns `409 ITEM_ALREADY_CONFIRMED`.
 
 ### City Admin dashboard and order directory
 

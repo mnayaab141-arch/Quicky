@@ -1,5 +1,11 @@
-import 'dotenv/config';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
 import { z } from 'zod';
+
+const backendEnvPath = resolve(dirname(fileURLToPath(import.meta.url)), '../../.env');
+dotenv.config({ path: backendEnvPath });
+dotenv.config();
 
 function cleanEnvString(val: unknown): string | undefined {
   if (typeof val !== 'string') return undefined;

@@ -33,14 +33,20 @@ export async function processOrderNotificationQueue(): Promise<void> {
     }
 
     try {
-      const title = event.status === 'out_for_delivery'
-        ? 'Your Quicky order is out for delivery!'
-        : event.status === 'delivered' || event.status === 'completed'
-          ? 'Your Quicky order is complete'
-          : 'Your Quicky order has an update';
-      const body = event.status === 'out_for_delivery'
-        ? `Order ${event.orderReference} is on its way. Tap to view your order.`
-        : `Order ${event.orderReference} is now ${event.status.replaceAll('_', ' ')}.`;
+      const title = event.status === 'preparing'
+        ? 'Your Quicky order is being prepared'
+        : event.status === 'ready_for_pickup'
+          ? 'Your Quicky order is ready for pickup'
+          : event.status === 'out_for_delivery'
+            ? 'Your Quicky order is out for delivery!'
+            : event.status === 'delivered' || event.status === 'completed'
+              ? 'Your Quicky order is complete'
+              : 'Your Quicky order has an update';
+      const body = event.status === 'preparing'
+        ? `Order ${event.orderReference} has been confirmed by the seller and is now preparing.`
+        : event.status === 'out_for_delivery'
+          ? `Order ${event.orderReference} is on its way. Tap to view your order.`
+          : `Order ${event.orderReference} is now ${event.status.replaceAll('_', ' ')}.`;
 
       await firebaseMessaging().send({
         token: token.token,
