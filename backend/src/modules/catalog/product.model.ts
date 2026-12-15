@@ -258,6 +258,7 @@ const productSchema = new Schema(
 );
 
 productSchema.index({ name: 'text', brand: 'text', description: 'text' });
+productSchema.index({ isActive: 1, isArchived: 1, approvalStatus: 1, classificationStatus: 1, createdAt: -1, _id: -1 });
 productSchema.index({ categoryId: 1, subcategoryId: 1, isActive: 1, isArchived: 1, approvalStatus: 1, createdAt: -1 });
 productSchema.index({ masterSku: 1, isActive: 1, isArchived: 1 });
 productSchema.index({ sellerId: 1, productGroupId: 1 }, { sparse: true });
