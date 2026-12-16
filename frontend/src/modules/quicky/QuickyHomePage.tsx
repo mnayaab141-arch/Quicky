@@ -163,9 +163,6 @@ export function QuickyHomePage({ onAddToCart }: QuickyHomePageProps) {
 
               <div className="q-hero-meta">
                 <span>— Bringing your local market directly to your mobile</span>
-                <span>
-                  Local Shopkeeper? <Link to="/seller/apply">Sell on Quicky</Link>
-                </span>
               </div>
             </div>
 

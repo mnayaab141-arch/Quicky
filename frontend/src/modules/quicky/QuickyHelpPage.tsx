@@ -8,7 +8,6 @@ import {
   Phone,
   RotateCcw,
   ShieldCheck,
-  Store,
 } from 'lucide-react';
 import { api } from '../../api';
 import type { ServiceArea } from '../../types';
@@ -33,7 +32,7 @@ const FAQS = [
   },
   {
     q: 'How do returns and refunds work?',
-    a: 'Eligible delivered items can be requested for return within 2 days of delivery (separate per seller, full quantity per product line). Returns go through two-stage authentication: (1) City Admin compares your uploaded photos & details against the seller’s original pre-packing photos, and (2) the Delivery Partner physically verifies the product at your doorstep before collection. Each product allows up to 5 online return attempts; after 5 unsuccessful attempts, returns must be made manually at the original shop. Once the seller confirms Received and City Admin completes final verification, Super Admin processes your refund (target: T+2 days). Seller-fault returns get a 100% full refund; customer-fault returns deduct the pickup fee (₹10 up to 3 km + ₹5/started km) and ₹5 Quicky commission.',
+    a: 'Eligible delivered items can be requested for return within 2 days of delivery (separate per seller, full quantity per product line). Returns go through two-stage authentication: (1) City Admin compares your uploaded photos & details against the seller’s original pre-packing photos, and (2) the Delivery Partner physically verifies the product at your doorstep before collection. Each product allows up to 5 online return attempts; after 5 unsuccessful attempts, returns must be made manually at the original shop. Once the seller confirms Received and City Admin completes final verification, Super Admin processes your refund (target: T+2 days). Seller-fault app returns get a 100% full refund; customer-fault app returns deduct the pickup fee (₹10 up to 3 km + ₹5/started km) and ₹5 Quicky commission. Note: If you physically visit the store to return a product outside the app, you will only receive the amount after deducting Quicky commission — Quicky commission is reversed only when returned via the Quicky app.',
   },
   {
     q: 'How does delivery OTP work on prepaid orders?',
@@ -130,10 +129,6 @@ export function QuickyHelpPage() {
         <Link to="/account" className="q-btn q-btn-secondary q-btn-sm">
           <RotateCcw size={15} />
           <span>Update Refund Bank / UPI</span>
-        </Link>
-        <Link to="/seller/apply" className="q-btn q-btn-secondary q-btn-sm">
-          <Store size={15} />
-          <span>Register Your Local Shop</span>
         </Link>
       </div>
 

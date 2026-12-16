@@ -347,7 +347,7 @@ export const CityAdminDeliveryPartnerForm: React.FC<CityAdminDeliveryPartnerForm
                 <option value="MOTORCYCLE">Motorcycle</option>
                 <option value="SCOOTER">Scooter</option>
                 <option value="BICYCLE">Bicycle (No DL required)</option>
-                <option value="E_RICKSHAW">E-Rickshaw / EV</option>
+                <option value="E_RICKSHAW">E-Rickshaw (3-Wheeler EV)</option>
                 <option value="OTHER">Other</option>
               </select>
             </label>

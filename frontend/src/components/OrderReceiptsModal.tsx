@@ -171,6 +171,8 @@ export const OrderReceiptsModal: React.FC<OrderReceiptsModalProps> = ({
                   item.amountBeforeCommissionPaise ?? Math.max(0, item.lineTotalPaise - commPaise);
                 const sellerNetPaise =
                   item.sellerNetPayablePaise ?? Math.max(0, item.lineTotalPaise - commPaise);
+                const physicalStoreRefundPaise =
+                  item.physicalStoreReturnRefundPaise ?? beforeCommPaise;
                 const commRate = item.commissionRatePercent;
                 return (
                   <tr key={i} style={{ borderTop: '1px solid #e2e8f0' }}>
@@ -181,9 +183,13 @@ export const OrderReceiptsModal: React.FC<OrderReceiptsModalProps> = ({
                           .filter(Boolean)
                           .join(' · ')}
                       </div>
-                      {isSellerBill && (
+                      {isSellerBill ? (
                         <div style={{ fontSize: 10.5, fontWeight: 700, color: '#5b3fd9', marginTop: 2 }}>
-                          Customer Paid (Direct Return Refund): {fmtInr(item.lineTotalPaise)}
+                          Customer Paid: {fmtInr(item.lineTotalPaise)} · Physical Store Return Refund (After Comm.): {fmtInr(physicalStoreRefundPaise)}
+                        </div>
+                      ) : (
+                        <div style={{ fontSize: 10.5, fontWeight: 700, color: '#92400e', marginTop: 2 }}>
+                          Physical Store Return Refund (After Quicky Comm.): {fmtInr(physicalStoreRefundPaise)}
                         </div>
                       )}
                     </td>
@@ -580,11 +586,11 @@ export const OrderReceiptsModal: React.FC<OrderReceiptsModalProps> = ({
                 {snap.seller && snap.summary.totalSellerNetPayablePaise != null ? (
                   <>
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 15, fontWeight: 900, color: '#15803d' }}>
-                      <span>Net Amount Payable to Seller</span>
+                      <span>Net Payable to Seller (Store Return Refund)</span>
                       <span>{fmtInr(snap.summary.totalSellerNetPayablePaise)}</span>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0 0', fontSize: 12 }}>
-                      <span style={{ color: '#475569' }}>Customer Paid (Full Direct Return Refund)</span>
+                      <span style={{ color: '#475569' }}>Total Paid by Customer (incl. Quicky Commission)</span>
                       <strong style={{ color: '#5b3fd9' }}>{fmtInr(snap.summary.subtotalPaise)}</strong>
                     </div>
                   </>
@@ -600,6 +606,17 @@ export const OrderReceiptsModal: React.FC<OrderReceiptsModalProps> = ({
                         {fmtInr(snap.summary.amountPaidPaise)}
                       </strong>
                     </div>
+                    {snap.summary.totalBeforeCommissionPaise != null && (
+                      <div style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0 0', fontSize: 12, color: '#92400e', fontWeight: 700 }}>
+                        <span>Physical Store Return Refund (After Quicky Comm.)</span>
+                        <span>
+                          {fmtInr(
+                            snap.summary.totalPhysicalStoreReturnRefundPaise ??
+                              snap.summary.totalBeforeCommissionPaise,
+                          )}
+                        </span>
+                      </div>
+                    )}
                     {snap.summary.outstandingPaise > 0 && (
                       <div style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 0 0', fontSize: 12, color: '#b45309', fontWeight: 700 }}>
                         <span>Outstanding Balance</span>
@@ -618,17 +635,17 @@ export const OrderReceiptsModal: React.FC<OrderReceiptsModalProps> = ({
                   marginTop: 14,
                   padding: '11px 14px',
                   borderRadius: 10,
-                  background: snap.seller ? '#fffbeb' : '#f5f3ff',
-                  border: `1px solid ${snap.seller ? '#fde68a' : '#ddd6fe'}`,
+                  background: '#fffbeb',
+                  border: '1px solid #fde68a',
                   fontSize: 11.5,
                   color: '#334155',
                   lineHeight: 1.55,
                 }}
               >
-                <div style={{ fontWeight: 800, color: snap.seller ? '#92400e' : '#4c1d95', marginBottom: 4 }}>
+                <div style={{ fontWeight: 800, color: '#92400e', marginBottom: 4 }}>
                   {snap.seller
-                    ? 'Seller Commission Disclosure & Direct Physical Shop Return Rule'
-                    : 'Commission Transparency & Direct Physical Shop Return Notice'}
+                    ? 'Seller Commission Disclosure & Direct Physical Store Return Rule'
+                    : 'Commission Transparency & Direct Physical Store Return Notice'}
                 </div>
                 {snap.seller ? (
                   <>
@@ -636,7 +653,16 @@ export const OrderReceiptsModal: React.FC<OrderReceiptsModalProps> = ({
                       • Quicky commission is calculated product-wise on the discounted selling price using the applicable category rate and deducted from Seller settlement.
                     </div>
                     <div>
-                      • <strong>Direct Physical Shop Return:</strong> If the Customer returns a product directly at your physical shop and you accept it, you must refund the <strong>full actual amount paid by the Customer for that product through Quicky (including Quicky commission)</strong> — not only your net settlement amount. Quicky does not participate in, record, or reimburse commission for Direct Physical Shop Returns.
+                      • <strong>Direct Physical Store Return:</strong> If the Customer physically visits your store to return a product and you accept it, refund <strong>only the amount after deducting Quicky commission</strong> (Net Payable to Seller:{' '}
+                      <strong>
+                        {fmtInr(
+                          snap.summary.totalPhysicalStoreReturnRefundPaise ??
+                            snap.summary.totalSellerNetPayablePaise ??
+                            snap.summary.totalBeforeCommissionPaise ??
+                            0,
+                        )}
+                      </strong>
+                      ). <strong>Quicky commission is reversed ONLY when the product is returned via the Quicky app</strong> — never for physical/offline store returns.
                     </div>
                   </>
                 ) : (
@@ -645,7 +671,15 @@ export const OrderReceiptsModal: React.FC<OrderReceiptsModalProps> = ({
                       • <strong>Commission Disclosure:</strong> Quicky commission is shown separately per product for transparency. It is <strong>already included</strong> in the Final Amount Paid by you and is <strong>not charged a second time</strong>.
                     </div>
                     <div>
-                      • <strong>Direct Physical Shop Return:</strong> If you physically visit the Seller&apos;s shop to return a product and the Seller accepts it, the Seller must refund the <strong>full actual amount you paid for that product through Quicky (including Quicky commission)</strong>. Direct Physical Shop Returns are handled entirely between Customer and Seller outside Quicky.
+                      • <strong>Direct Physical Store Return:</strong> If you physically visit the Seller&apos;s store to return a product and the Seller accepts it, you will <strong>only receive the amount after deducting Quicky commission</strong> (
+                      <strong>
+                        {fmtInr(
+                          snap.summary.totalPhysicalStoreReturnRefundPaise ??
+                            snap.summary.totalBeforeCommissionPaise ??
+                            0,
+                        )}
+                      </strong>
+                      ). <strong>Quicky commission is reversed ONLY when you return the product via the Quicky app.</strong>
                     </div>
                   </>
                 )}

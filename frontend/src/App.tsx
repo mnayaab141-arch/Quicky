@@ -35,7 +35,7 @@ import {
   QuickySellerPoliciesPage,
   QuickyTermsPage,
 } from './modules/quicky/QuickyInfoPages';
-import { DeliveryPartnerCityAdminOnlyPage } from './modules/quicky/RoleGuards';
+import { DeliveryPartnerCityAdminOnlyPage, SellerCityAdminOnlyPage } from './modules/quicky/RoleGuards';
 import { hasActiveDeliveryPortalAccess } from './modules/quicky/quickyFormat';
 
 // Route-level code splitting for heavy portals, maps, and admin desks
@@ -522,8 +522,8 @@ function App(): ReactNode {
               <Route path="/delivery" element={<Navigate to="/delivery-partner" replace />} />
               <Route path="/delivery-partner" element={<DeliveryPartnerGate><DeliveryPartnerCockpitPage /></DeliveryPartnerGate>} />
               <Route path="/seller" element={<SellerGate><SellerPortal theme={theme} onThemeChange={setTheme} /></SellerGate>} />
-              <Route path="/seller/apply" element={<SellerOnboardingWizard />} />
-              <Route path="/seller/onboarding" element={<SellerOnboardingWizard />} />
+              <Route path="/seller/apply" element={<SellerCityAdminOnlyPage />} />
+              <Route path="/seller/onboarding" element={<SellerCityAdminOnlyPage />} />
               <Route path="/seller/orders" element={<SellerGate><SellerPortal initialView="orders" theme={theme} onThemeChange={setTheme} /></SellerGate>} />
               <Route path="/seller/products" element={<SellerGate><SellerPortal initialView="products" theme={theme} onThemeChange={setTheme} /></SellerGate>} />
               <Route path="/seller/products/new" element={<SellerGate><SellerPortal initialView="new_product" theme={theme} onThemeChange={setTheme} /></SellerGate>} />
@@ -1935,44 +1935,10 @@ function SuperAdminCityAdminDetailPage(): ReactNode {
 
 function SuperAdminSellersPage(): ReactNode {
   const [page, setPage] = useState(1);
-  const [showAddSeller, setShowAddSeller] = useState(false);
-  const [addSellerForm, setAddSellerForm] = useState({ name: '', phone: '', city: 'Damoh', shgName: '', category: '', address: '' });
-  const [savingSeller, setSavingSeller] = useState(false);
-  const [sellerError, setSellerError] = useState('');
-  const [sellerMessage, setSellerMessage] = useState('');
 
   const result = useLoad(() => api.superAdminSellers(page, 20), [page]);
   const sellers = result.data?.data ?? [];
   const above5LCount = sellers.filter((s) => Boolean(s.statutoryTax?.exceeds5LakhThreshold || (s.statutoryTax?.fyGrossSalesPaise ?? 0) > 50_000_000)).length;
-
-  const handleAddSuperAdminSeller = async (e: FormEvent) => {
-    e.preventDefault();
-    setSellerError('');
-    setSellerMessage('');
-    if (!addSellerForm.name.trim() || !addSellerForm.phone.trim()) {
-      setSellerError('Name and phone number are required.');
-      return;
-    }
-    setSavingSeller(true);
-    try {
-      await api.createSuperAdminSeller({
-        name: addSellerForm.name.trim(),
-        phone: addSellerForm.phone.trim(),
-        city: addSellerForm.city.trim() || 'Damoh',
-        shgName: addSellerForm.shgName.trim() || undefined,
-        category: addSellerForm.category.trim() || undefined,
-        address: addSellerForm.address.trim() || undefined,
-      });
-      setSellerMessage(`Seller "${addSellerForm.name}" registered successfully.`);
-      setAddSellerForm({ name: '', phone: '', city: 'Damoh', shgName: '', category: '', address: '' });
-      setShowAddSeller(false);
-      await result.reload();
-    } catch (err) {
-      setSellerError(displayError(err));
-    } finally {
-      setSavingSeller(false);
-    }
-  };
 
   return (
     <div className="super-admin-page">
@@ -1980,44 +1946,14 @@ function SuperAdminSellersPage(): ReactNode {
         <div>
           <p className="super-admin-eyebrow">Operations & Tax Governance</p>
           <h1>Sellers, SHGs & Statutory Tax (TCS / TDS / Enrolment IDs)</h1>
-          <p>View all seller records, Enrolment IDs / GSTINs, FY ₹5,00,000 threshold status (Sec 194-O TDS), and GSTR-8 TCS deductions.</p>
+          <p>View all seller records, Enrolment IDs / GSTINs, FY ₹5,00,000 threshold status (Sec 194-O TDS), and GSTR-8 TCS deductions. New sellers are onboarded exclusively by their local City Admin.</p>
         </div>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-          <button
-            className="super-admin-primary-button"
-            style={{ border: 'none', cursor: 'pointer' }}
-            onClick={() => { setShowAddSeller(!showAddSeller); setSellerError(''); setSellerMessage(''); }}
-          >
-            {showAddSeller ? '✕ Close Form' : '＋ Add Seller / SHG'}
-          </button>
           <Link className="super-admin-primary-button" to="/super-admin/settlements" style={{ textDecoration: 'none' }}>
             ⚖️ Open Govt. Tax & Payout Register →
           </Link>
         </div>
       </div>
-      {sellerError && <Notice tone="error">{sellerError}</Notice>}
-      {sellerMessage && <Notice tone="success">{sellerMessage}</Notice>}
-      {showAddSeller && (
-        <form className="stack-form" onSubmit={(e) => void handleAddSuperAdminSeller(e)} style={{ background: '#f8fafc', padding: '16px', borderRadius: '8px', border: '1px solid #e2e8f0', margin: '16px 0' }}>
-          <h3 style={{ margin: '0 0 12px 0', fontSize: '16px' }}>Add Seller or Artisan SHG</h3>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px' }}>
-            <label className="field"><span>Full Name *</span><input required value={addSellerForm.name} onChange={(e) => setAddSellerForm({ ...addSellerForm, name: e.target.value })} placeholder="e.g. Ramesh Patel" /></label>
-            <label className="field"><span>Phone Number (10 digits) *</span><input required value={addSellerForm.phone} onChange={(e) => setAddSellerForm({ ...addSellerForm, phone: e.target.value })} placeholder="e.g. 9425123001" /></label>
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px' }}>
-            <label className="field"><span>Assigned City *</span><input required value={addSellerForm.city} onChange={(e) => setAddSellerForm({ ...addSellerForm, city: e.target.value })} placeholder="e.g. Damoh" /></label>
-            <label className="field"><span>SHG / Business Name</span><input value={addSellerForm.shgName} onChange={(e) => setAddSellerForm({ ...addSellerForm, shgName: e.target.value })} placeholder="e.g. Damoh Fresh Dairy" /></label>
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px' }}>
-            <label className="field"><span>Category</span><input value={addSellerForm.category} onChange={(e) => setAddSellerForm({ ...addSellerForm, category: e.target.value })} placeholder="e.g. Dairy / Handicrafts" /></label>
-            <label className="field"><span>Pickup / Store Address</span><input value={addSellerForm.address} onChange={(e) => setAddSellerForm({ ...addSellerForm, address: e.target.value })} placeholder="e.g. Main Market Hub" /></label>
-          </div>
-          <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
-            <button className="button button-primary" type="submit" disabled={savingSeller}>{savingSeller ? 'Adding…' : 'Save & Onboard Seller'}</button>
-            <button className="button button-outline" type="button" onClick={() => setShowAddSeller(false)}>Cancel</button>
-          </div>
-        </form>
-      )}
       <div className="super-admin-metrics">
         <SuperAdminMetric label="Sellers" value={result.data?.pagination.total ?? 0} icon="sellers" detail="Registered seller users" />
         <SuperAdminMetric label="Active" value={sellers.filter((seller) => seller.status !== 'disabled').length} icon="overview" detail="Approved and active sellers" />
@@ -5281,7 +5217,7 @@ function CityAdminSellersPage(): ReactNode {
         <div>
           <p className="city-admin-eyebrow">Local operations</p>
           <h1>Sellers &amp; Shops</h1>
-          <p>Approve self-registered sellers, onboard shops directly, and monitor live seller activity in your assigned District.</p>
+          <p>Onboard verified local shops directly, review seller accounts, and monitor live seller activity in your assigned District.</p>
         </div>
       </div>
       <div className="city-admin-tabs" role="tablist" style={{ marginBottom: 14 }}>
@@ -6452,9 +6388,7 @@ function SellerGate({ children }: { children: ReactNode }): ReactNode {
           </Notice>
           <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
             <button type="button" className="q-btn q-btn-primary" onClick={() => void reloadUser()}>Check Approval Status</button>
-            {appState.status === 'needs_info' && (
-              <Link to="/seller/onboarding" className="q-btn q-btn-secondary">Update Application</Link>
-            )}
+            <Link to="/help" className="q-btn q-btn-secondary">Contact City Admin Hub</Link>
             <Link to="/" className="q-btn q-btn-secondary">Continue Shopping</Link>
           </div>
         </div>
@@ -6471,7 +6405,7 @@ function SellerGate({ children }: { children: ReactNode }): ReactNode {
             </div>
           </Notice>
           <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
-            <Link to="/seller/onboarding" className="q-btn q-btn-primary">Update &amp; Re-apply</Link>
+            <Link to="/help" className="q-btn q-btn-primary">Contact City Admin Hub</Link>
             <Link to="/" className="q-btn q-btn-secondary">Back to Store</Link>
           </div>
         </div>
@@ -6479,9 +6413,9 @@ function SellerGate({ children }: { children: ReactNode }): ReactNode {
     }
     return (
       <div className="page-container narrow" style={{ paddingTop: '2rem', display: 'grid', gap: '1rem' }}>
-        <Notice tone="error">This portal is available only to City Admin–approved sellers.</Notice>
+        <Notice tone="error">This portal is available only to sellers onboarded and approved by City Admin.</Notice>
         <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
-          <Link to="/seller/onboarding" className="q-btn q-btn-primary">Register as a Seller</Link>
+          <Link to="/help" className="q-btn q-btn-primary">Contact City Admin Hub</Link>
           <Link to="/" className="q-btn q-btn-secondary">Continue Shopping</Link>
         </div>
       </div>
@@ -6558,18 +6492,7 @@ function AdminCustomerPage(): ReactNode {
       setError(displayError(cause));
     }
   };
-  const promoteToSeller = async () => {
-    if (!window.confirm('Confirm that this seller application has completed the required review and approval before granting seller access. Continue?')) return;
-    setError('');
-    setMessage('');
-    try {
-      await api.updateRole(id, 'seller');
-      navigate('/admin/customers', { replace: true });
-    } catch (cause) {
-      setError(displayError(cause));
-    }
-  };
-  return <div className="admin-page"><div className="breadcrumbs"><Link to="/admin/customers">Customers</Link><span>/</span>Customer profile</div><PageIntro eyebrow="Customer profile" title={record.name || 'Customer'} description={`${record.phone ?? record.phoneE164} · ${record.orderCount} orders`} /><div className="panel user-actions"><div><span>Account status</span><StatusBadge value={record.status ?? 'active'} /></div><div className="button-row"><button className="button button-outline" onClick={() => void change(() => api.updateUserStatus(id, record.status === 'disabled' ? 'active' : 'disabled'), `${record.status === 'disabled' ? 'Enable' : 'Disable'} account`)}>{record.status === 'disabled' ? 'Enable account' : 'Disable account'}</button><button className="button button-outline" onClick={() => void change(() => api.updateRole(id, 'staff'), 'Grant staff access')}>Grant staff access</button><button className="button button-outline" onClick={() => void promoteToSeller()}>Approve and grant seller access</button><button className="button button-outline" onClick={() => void promoteToPartner()}>Grant delivery partner access</button><button className="button button-outline" onClick={() => void change(() => api.updateRole(id, 'customer'), 'Set role to customer')}>Set as customer</button></div></div>{error && <Notice tone="error">{error}</Notice>}{message && <Notice tone="success">{message}</Notice>}<section className="admin-panel"><div className="panel-heading"><div><span className="eyebrow">Customer history</span><h2>Orders</h2></div></div>{orders.error && <Notice tone="error">{orders.error}</Notice>}{orders.loading ? <Loading /> : orders.data?.data.length ? <><div className="order-list">{orders.data.data.map((order) => <OrderCard key={order._id} order={order} to={`/admin/orders/${order._id}`} />)}</div>{orders.data.pagination.totalPages > 1 && <Pagination page={page} pages={orders.data.pagination.totalPages} onChange={setPage} />}</> : <EmptyState title="No orders recorded for this customer" />}</section></div>;
+  return <div className="admin-page"><div className="breadcrumbs"><Link to="/admin/customers">Customers</Link><span>/</span>Customer profile</div><PageIntro eyebrow="Customer profile" title={record.name || 'Customer'} description={`${record.phone ?? record.phoneE164} · ${record.orderCount} orders`} /><div className="panel user-actions"><div><span>Account status</span><StatusBadge value={record.status ?? 'active'} /></div><div className="button-row"><button className="button button-outline" onClick={() => void change(() => api.updateUserStatus(id, record.status === 'disabled' ? 'active' : 'disabled'), `${record.status === 'disabled' ? 'Enable' : 'Disable'} account`)}>{record.status === 'disabled' ? 'Enable account' : 'Disable account'}</button><button className="button button-outline" onClick={() => void change(() => api.updateRole(id, 'staff'), 'Grant staff access')}>Grant staff access</button><button className="button button-outline" onClick={() => void promoteToPartner()}>Grant delivery partner access</button><button className="button button-outline" onClick={() => void change(() => api.updateRole(id, 'customer'), 'Set role to customer')}>Set as customer</button></div></div>{error && <Notice tone="error">{error}</Notice>}{message && <Notice tone="success">{message}</Notice>}<section className="admin-panel"><div className="panel-heading"><div><span className="eyebrow">Customer history</span><h2>Orders</h2></div></div>{orders.error && <Notice tone="error">{orders.error}</Notice>}{orders.loading ? <Loading /> : orders.data?.data.length ? <><div className="order-list">{orders.data.data.map((order) => <OrderCard key={order._id} order={order} to={`/admin/orders/${order._id}`} />)}</div>{orders.data.pagination.totalPages > 1 && <Pagination page={page} pages={orders.data.pagination.totalPages} onChange={setPage} />}</> : <EmptyState title="No orders recorded for this customer" />}</section></div>;
 }
 
 const blankDeliveryPricing: DeliveryPricingConfig = {
@@ -6977,7 +6900,7 @@ function CityAdminDeliveryPartnersPage(): ReactNode {
       </section>
     ) : tab === 'directory' ? <section className="city-admin-panel city-admin-order-directory">
       {partners.error && <div className="city-admin-error" role="alert">{partners.error}<button onClick={() => void partners.reload()}>Retry</button></div>}
-      {partners.loading ? <Loading label="Loading city delivery partners…" /> : partners.error ? null : partners.data?.data.length ? <div className="city-admin-table-wrap"><table className="city-admin-table"><thead><tr><th>Partner</th><th>Phone</th><th>Approved localities</th><th>Active deliveries</th><th>Completed</th><th>Failed</th><th>Live Availability</th><th>GPS Location / Distance</th><th>Account</th><th>Actions</th></tr></thead><tbody>{partners.data.data.map((partner) => <tr key={partner._id} onClick={() => setViewingPartnerId(partner._id || partner.id || null)} style={{ cursor: 'pointer' }} title="Tap to view or edit full rider details"><td><strong>{partner.name || 'Delivery Partner'}</strong><small style={{ color: 'var(--ca-plum)' }}>Tap for full profile →</small></td><td onClick={(e) => e.stopPropagation()}><a href={`tel:${partner.phoneE164}`}>{partner.phoneE164}</a></td><td>{partner.serviceableLocalities.join(', ')}</td><td>{partner.activeDeliveries}</td><td>{partner.completedDeliveries}</td><td>{partner.failedDeliveries}</td><td><span className={`status-badge status-${partner.availabilityStatus === 'available' && partner.isOnline ? 'delivered' : partner.availabilityStatus === 'busy' ? 'preparing' : 'cancelled'}`}>{partnerAvailabilityBadge(partner)}</span></td><td>{partner.currentLocation ? <small>{partner.currentLocation.latitude.toFixed(4)}, {partner.currentLocation.longitude.toFixed(4)}{partner.distanceKm !== null && partner.distanceKm !== undefined ? ` (${partner.distanceKm} km)` : ''}</small> : '—'}</td><td><StatusBadge value={partner.status ?? 'active'} /></td><td onClick={(e) => e.stopPropagation()}><div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>{partner.status !== 'active' ? <button type="button" className="button button-outline" style={{ fontSize: '11px', padding: '2px 6px' }} onClick={() => void updatePartnerStatus(partner._id || partner.id || '', 'active')}>Reactivate (Hub)</button> : partner.availabilityStatus === 'offline' ? <><button type="button" className="button button-outline" style={{ fontSize: '11px', padding: '2px 6px' }} onClick={() => void updatePartnerStatus(partner._id || partner.id || '', 'active')}>Reactivate (Hub)</button><button type="button" className="button button-light" style={{ fontSize: '11px', padding: '2px 6px', color: '#dc2626' }} onClick={() => void updatePartnerStatus(partner._id || partner.id || '', 'suspended')}>Suspend</button></> : <><button type="button" className="button button-outline" style={{ fontSize: '11px', padding: '2px 6px', color: '#b45309' }} onClick={() => void updatePartnerStatus(partner._id || partner.id || '', 'unavailable')}>Unavailable</button><button type="button" className="button button-light" style={{ fontSize: '11px', padding: '2px 6px', color: '#dc2626' }} onClick={() => void updatePartnerStatus(partner._id || partner.id || '', 'suspended')}>Suspend</button></>}</div></td></tr>)}</tbody></table></div> : <div className="city-admin-empty">No approved delivery partners are assigned to {user?.assignedCity ?? 'this city'}.</div>}
+      {partners.loading ? <Loading label="Loading city delivery partners…" /> : partners.error ? null : partners.data?.data.length ? <div className="city-admin-table-wrap"><table className="city-admin-table"><thead><tr><th>Partner</th><th>Vehicle</th><th>Phone</th><th>Approved localities</th><th>Active deliveries</th><th>Completed</th><th>Failed</th><th>Live Availability</th><th>GPS Location / Distance</th><th>Account</th><th>Actions</th></tr></thead><tbody>{partners.data.data.map((partner) => <tr key={partner._id} onClick={() => setViewingPartnerId(partner._id || partner.id || null)} style={{ cursor: 'pointer' }} title="Tap to view or edit full rider details"><td><strong>{partner.name || 'Delivery Partner'}</strong><small style={{ color: 'var(--ca-plum)' }}>Tap for full profile →</small></td><td><span className="status-badge" style={{ background: partner.vehicleType === 'E_RICKSHAW' ? '#ccfbf1' : undefined, color: partner.vehicleType === 'E_RICKSHAW' ? '#0f766e' : undefined }}>{partner.vehicleType === 'E_RICKSHAW' ? '🛺 E-Rickshaw' : (partner.vehicleType || 'Cycle').replaceAll('_', ' ')}</span></td><td onClick={(e) => e.stopPropagation()}><a href={`tel:${partner.phoneE164}`}>{partner.phoneE164}</a></td><td>{partner.serviceableLocalities.join(', ')}</td><td>{partner.activeDeliveries}</td><td>{partner.completedDeliveries}</td><td>{partner.failedDeliveries}</td><td><span className={`status-badge status-${partner.availabilityStatus === 'available' && partner.isOnline ? 'delivered' : partner.availabilityStatus === 'busy' ? 'preparing' : 'cancelled'}`}>{partnerAvailabilityBadge(partner)}</span></td><td>{partner.currentLocation ? <small>{partner.currentLocation.latitude.toFixed(4)}, {partner.currentLocation.longitude.toFixed(4)}{partner.distanceKm !== null && partner.distanceKm !== undefined ? ` (${partner.distanceKm} km)` : ''}</small> : '—'}</td><td><StatusBadge value={partner.status ?? 'active'} /></td><td onClick={(e) => e.stopPropagation()}><div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>{partner.status !== 'active' ? <button type="button" className="button button-outline" style={{ fontSize: '11px', padding: '2px 6px' }} onClick={() => void updatePartnerStatus(partner._id || partner.id || '', 'active')}>Reactivate (Hub)</button> : partner.availabilityStatus === 'offline' ? <><button type="button" className="button button-outline" style={{ fontSize: '11px', padding: '2px 6px' }} onClick={() => void updatePartnerStatus(partner._id || partner.id || '', 'active')}>Reactivate (Hub)</button><button type="button" className="button button-light" style={{ fontSize: '11px', padding: '2px 6px', color: '#dc2626' }} onClick={() => void updatePartnerStatus(partner._id || partner.id || '', 'suspended')}>Suspend</button></> : <><button type="button" className="button button-outline" style={{ fontSize: '11px', padding: '2px 6px', color: '#b45309' }} onClick={() => void updatePartnerStatus(partner._id || partner.id || '', 'unavailable')}>Unavailable</button><button type="button" className="button button-light" style={{ fontSize: '11px', padding: '2px 6px', color: '#dc2626' }} onClick={() => void updatePartnerStatus(partner._id || partner.id || '', 'suspended')}>Suspend</button></>}</div></td></tr>)}</tbody></table></div> : <div className="city-admin-empty">No approved delivery partners are assigned to {user?.assignedCity ?? 'this city'}.</div>}
       {viewingPartnerId && (
         <CityAdminPartnerDetailModal
           partnerId={viewingPartnerId}

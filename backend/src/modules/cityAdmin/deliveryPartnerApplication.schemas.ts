@@ -58,6 +58,17 @@ const motorcycleRiderSchema = z.object({
 export const createDeliveryPartnerApplicationSchema = z.discriminatedUnion('vehicleType', [
   bicycleRiderSchema,
   motorcycleRiderSchema,
+  z.object({
+    ...baseRiderApplicationFields,
+    vehicleType: z.literal('E_RICKSHAW'),
+    dlNumber: z.string().trim().min(8, 'DL Number is mandatory for E-Rickshaw delivery partners'),
+    dlExpiryDate: z.string().min(1, 'DL Expiry Date is mandatory'),
+    vehicleRcNumber: z.string().trim().min(6, 'Vehicle RC is mandatory for E-Rickshaw delivery partners'),
+    dlFrontUrl: z.string().trim().min(1, 'DL Front image is mandatory'),
+    dlBackUrl: z.string().trim().min(1, 'DL Back image is mandatory'),
+    govIdUrl: z.string().trim().optional(),
+    serviceRadiusKm: z.coerce.number().positive().max(50).optional(),
+  }),
 ]).superRefine((input, context) => {
   if (new Set(input.requestedLocalities.map((locality) => locality.toLocaleLowerCase())).size !== input.requestedLocalities.length) {
     context.addIssue({ code: 'custom', path: ['requestedLocalities'], message: 'A locality can only be selected once.' });
@@ -89,7 +100,7 @@ export const damohDeliveryPartnerOnboardingSchema = z.object({
   phone: z.string().trim().regex(/^[6-9]\d{9}$/, 'Enter a valid 10-digit Indian mobile number starting with 6-9.'),
   emergencyPhone: z.string().trim().regex(/^[6-9]\d{9}$/, 'Enter a valid 10-digit emergency phone number starting with 6-9.'),
   dob: z.string().trim().min(1, 'Enter date of birth.'),
-  vehicleType: z.enum(['BIKE', 'EV', 'CYCLE']),
+  vehicleType: z.enum(['BIKE', 'EV', 'CYCLE', 'E_RICKSHAW']),
   dlNumber: z.string().trim().toUpperCase().optional(),
   rcNumber: z.string().trim().toUpperCase().optional(),
   panNumber: z.string().trim().toUpperCase().regex(/^[A-Z]{5}[0-9]{4}[A-Z]{1}$/, 'Enter a valid 10-character PAN (e.g. ABCDE1234F).'),
@@ -111,7 +122,7 @@ export const damohDeliveryPartnerOnboardingSchema = z.object({
     });
   }
 
-  if (input.vehicleType === 'BIKE' || input.vehicleType === 'EV') {
+  if (input.vehicleType === 'BIKE' || input.vehicleType === 'EV' || input.vehicleType === 'E_RICKSHAW') {
     const dl = input.dlNumber || '';
     if (!/^[A-Z]{2}[0-9]{2}[0-9]{11}$/.test(dl)) {
       ctx.addIssue({

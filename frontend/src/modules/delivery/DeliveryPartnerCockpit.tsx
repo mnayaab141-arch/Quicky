@@ -2424,7 +2424,7 @@ export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
             <div style={{ background: 'var(--dp-card-subtle)', border: '1px solid var(--dp-border)', borderRadius: 12, padding: '0.85rem', display: 'grid', gap: '0.55rem', fontSize: '0.8rem' }}>
               <strong style={{ fontSize: '0.74rem', textTransform: 'uppercase', color: 'var(--dp-accent)' }}>Identity &amp; Vehicle</strong>
               <div><span style={{ color: 'var(--dp-text-muted)' }}>Identity Doc:</span> <strong>{profile?.onboardingDetails?.identityDocType ? `${profile.onboardingDetails.identityDocType} (${profile.onboardingDetails.identityDocNumberMasked || 'Verified'})` : '—'}</strong></div>
-              <div><span style={{ color: 'var(--dp-text-muted)' }}>Vehicle Type:</span> <strong>{profile?.onboardingDetails?.vehicleType || '—'}</strong></div>
+              <div><span style={{ color: 'var(--dp-text-muted)' }}>Vehicle Type:</span> <strong>{profile?.onboardingDetails?.vehicleType === 'E_RICKSHAW' ? 'E-Rickshaw' : (profile?.onboardingDetails?.vehicleType || '—')}</strong></div>
               <div><span style={{ color: 'var(--dp-text-muted)' }}>RC Number:</span> <strong>{profile?.onboardingDetails?.vehicleRcNumber || '—'}</strong></div>
               <div><span style={{ color: 'var(--dp-text-muted)' }}>Driving Licence:</span> <strong>{profile?.onboardingDetails?.dlNumber || '—'}{profile?.onboardingDetails?.dlExpiryDate ? ` (Valid till ${profile.onboardingDetails.dlExpiryDate})` : ''}</strong></div>
             </div>

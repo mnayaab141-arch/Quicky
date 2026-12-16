@@ -511,7 +511,6 @@ export const api = {
     };
   }) => request<User>(`/api/v1/super-admin/city-admins/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   superAdminSellers: (page = 1, limit = 20) => request<PageResult<User>>(`/api/v1/super-admin/sellers?page=${page}&limit=${limit}`),
-  createSuperAdminSeller: (payload: { name: string; phone: string; city?: string; shgName?: string; category?: string; address?: string }) => request<{ message: string; seller: User }>('/api/v1/super-admin/sellers', { method: 'POST', body: JSON.stringify(payload) }),
   superAdminSeller: (id: string) => request<User>(`/api/v1/super-admin/sellers/${encodeURIComponent(id)}`),
   superAdminAuditLogs: (page = 1, limit = 20) => request<PageResult<AuditLogEntry>>(`/api/v1/super-admin/audit-logs?page=${page}&limit=${limit}`),
   superAdminSupportTickets: (status?: string, category?: string, city?: string) => {
@@ -803,7 +802,7 @@ export const api = {
     emergencyContactPhone?: string;
     residentialAddress?: string;
     pincode?: string;
-    vehicleType: 'BICYCLE' | 'MOTORCYCLE';
+    vehicleType: 'BICYCLE' | 'MOTORCYCLE' | 'E_RICKSHAW';
     govIdUrl?: string;
     dlNumber?: string;
     dlExpiryDate?: string;
@@ -1692,6 +1691,7 @@ export interface OrderDocumentItemSnapshot {
   commissionRatePercent?: number;
   commissionPaise?: number;
   sellerNetPayablePaise?: number;
+  physicalStoreReturnRefundPaise?: number;
 }
 
 export interface OrderDocumentSellerSnapshot {
@@ -1712,6 +1712,7 @@ export interface OrderDocumentSellerSnapshot {
   totalBeforeCommissionPaise?: number;
   totalCommissionPaise?: number;
   totalSellerNetPayablePaise?: number;
+  totalPhysicalStoreReturnRefundPaise?: number;
   items: OrderDocumentItemSnapshot[];
 }
 
@@ -1745,6 +1746,7 @@ export interface OrderDocumentSnapshot {
     totalBeforeCommissionPaise?: number;
     totalCommissionPaise?: number;
     totalSellerNetPayablePaise?: number;
+    totalPhysicalStoreReturnRefundPaise?: number;
     totalDiscountPaise: number;
     totalTaxPaise: number;
     cgstPaise: number;

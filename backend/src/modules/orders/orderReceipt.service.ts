@@ -9,6 +9,7 @@ import { SellerApplication } from '../seller/sellerApplication.model.js';
 import { Product } from '../catalog/product.model.js';
 import { resolveCategoryCommissionRate } from '../catalog/commissionRates.js';
 import { Order } from './order.model.js';
+import { computeDirectPhysicalShopReturnRefund } from './returnPolicy.js';
 import { OrderDocument, type OrderDocumentType } from './orderReceipt.model.js';
 import {
   ensureStoredReceiptPdf,
@@ -304,8 +305,9 @@ async function resolveSellerGroups(order: any): Promise<{
         it.commissionPaise != null
           ? Number(it.commissionPaise)
           : Math.round(((it.lineTotalPaise || 0) * resolvedRate) / 100);
-      const commissionPaise = Math.max(0, Math.min(it.lineTotalPaise || 0, rawCommissionPaise));
-      const amountBeforeCommissionPaise = Math.max(0, (it.lineTotalPaise || 0) - commissionPaise);
+      const physicalReturnCalc = computeDirectPhysicalShopReturnRefund(it.lineTotalPaise || 0, rawCommissionPaise);
+      const commissionPaise = physicalReturnCalc.quickyCommissionRetainedPaise;
+      const amountBeforeCommissionPaise = physicalReturnCalc.refundableAmountPaise;
       return {
         productName: it.productName,
         variantLabel: mapVariantLabel(it.variantAttributes),
@@ -323,6 +325,7 @@ async function resolveSellerGroups(order: any): Promise<{
         commissionRatePercent: resolvedRate,
         commissionPaise,
         sellerNetPayablePaise: amountBeforeCommissionPaise,
+        physicalStoreReturnRefundPaise: physicalReturnCalc.refundableAmountPaise,
       };
     });
 
@@ -331,6 +334,10 @@ async function resolveSellerGroups(order: any): Promise<{
     const totalCommissionPaise = mappedItems.reduce((sum, it) => sum + (it.commissionPaise || 0), 0);
     const totalBeforeCommissionPaise = mappedItems.reduce((sum, it) => sum + (it.amountBeforeCommissionPaise || 0), 0);
     const totalSellerNetPayablePaise = mappedItems.reduce((sum, it) => sum + (it.sellerNetPayablePaise || 0), 0);
+    const totalPhysicalStoreReturnRefundPaise = mappedItems.reduce(
+      (sum, it) => sum + (it.physicalStoreReturnRefundPaise ?? it.amountBeforeCommissionPaise ?? 0),
+      0,
+    );
 
     let taxStatusLabel = 'Non-GST Small Supplier (Bill of Supply)';
     if (hasGst) {
@@ -360,6 +367,7 @@ async function resolveSellerGroups(order: any): Promise<{
       totalBeforeCommissionPaise,
       totalCommissionPaise,
       totalSellerNetPayablePaise,
+      totalPhysicalStoreReturnRefundPaise,
       items: mappedItems,
     });
   }
@@ -411,6 +419,10 @@ export async function ensureOrderDocuments(orderId: string) {
   const totalOrderBeforeCommissionPaise = groups.reduce((s, g) => s + (g.totalBeforeCommissionPaise ?? 0), 0);
   const totalOrderCommissionPaise = groups.reduce((s, g) => s + (g.totalCommissionPaise ?? 0), 0);
   const totalOrderSellerNetPayablePaise = groups.reduce((s, g) => s + (g.totalSellerNetPayablePaise ?? 0), 0);
+  const totalOrderPhysicalStoreReturnRefundPaise = groups.reduce(
+    (s, g) => s + (g.totalPhysicalStoreReturnRefundPaise ?? g.totalBeforeCommissionPaise ?? 0),
+    0,
+  );
 
   const createdDocs: any[] = [];
 
@@ -427,9 +439,12 @@ export async function ensureOrderDocuments(orderId: string) {
       group.documentNumber = existing.documentNumber;
       group.documentType = existing.documentType;
       const snap = existing.snapshot as ReceiptSnapshot | undefined;
+      const hasLegacyPhysicalReturnPolicy = Boolean(snap?.disclaimer?.includes('(including Quicky commission)'));
       const missingComm =
         !snap?.summary ||
         snap.summary.totalCommissionPaise == null ||
+        snap.summary.totalPhysicalStoreReturnRefundPaise == null ||
+        hasLegacyPhysicalReturnPolicy ||
         Boolean(snap.seller?.items?.some((it) => it.commissionPaise == null || it.amountBeforeCommissionPaise == null));
       if (missingComm && snap) {
         const upgraded: ReceiptSnapshot = {
@@ -440,10 +455,11 @@ export async function ensureOrderDocuments(orderId: string) {
             totalBeforeCommissionPaise: group.totalBeforeCommissionPaise,
             totalCommissionPaise: group.totalCommissionPaise,
             totalSellerNetPayablePaise: group.totalSellerNetPayablePaise,
+            totalPhysicalStoreReturnRefundPaise: group.totalPhysicalStoreReturnRefundPaise,
           },
           disclaimer: group.hasGst
-            ? 'Seller-issued Tax Invoice for goods supplied by this Seller only. Quicky commission is disclosed product-wise and deducted from Seller settlement. For Direct Physical Shop Returns accepted by the Seller outside Quicky, the Seller must refund the full actual amount paid by the Customer (including Quicky commission).'
-            : 'Seller-issued Bill of Supply for non-GST goods supplied by this Seller only. Quicky commission is disclosed product-wise and deducted from Seller settlement. For Direct Physical Shop Returns accepted by the Seller outside Quicky, the Seller must refund the full actual amount paid by the Customer (including Quicky commission).',
+            ? 'Seller-issued Tax Invoice for goods supplied by this Seller only. Quicky commission is disclosed product-wise and deducted from Seller settlement. Direct Physical Store Return: If the Customer physically visits your store to return a product and you accept it, refund only the amount after deducting Quicky commission. Quicky commission is reversed only when the product is returned via the Quicky app.'
+            : 'Seller-issued Bill of Supply for non-GST goods supplied by this Seller only. Quicky commission is disclosed product-wise and deducted from Seller settlement. Direct Physical Store Return: If the Customer physically visits your store to return a product and you accept it, refund only the amount after deducting Quicky commission. Quicky commission is reversed only when the product is returned via the Quicky app.',
         };
         const { relativePath, buffer } = await ensureStoredReceiptPdf(order.orderReference, existing.documentNumber, upgraded, true);
         await OrderDocument.updateOne(
@@ -475,6 +491,7 @@ export async function ensureOrderDocuments(orderId: string) {
         totalBeforeCommissionPaise: group.totalBeforeCommissionPaise,
         totalCommissionPaise: group.totalCommissionPaise,
         totalSellerNetPayablePaise: group.totalSellerNetPayablePaise,
+        totalPhysicalStoreReturnRefundPaise: group.totalPhysicalStoreReturnRefundPaise,
         totalDiscountPaise: 0,
         totalTaxPaise: group.taxPaise,
         cgstPaise: group.items.reduce((a, i) => a + i.cgstPaise, 0),
@@ -495,8 +512,8 @@ export async function ensureOrderDocuments(orderId: string) {
         note: paymentEval.note,
       },
       disclaimer: group.hasGst
-        ? 'Seller-issued Tax Invoice for goods supplied by this Seller only. Quicky commission is disclosed product-wise and deducted from Seller settlement. For Direct Physical Shop Returns accepted by the Seller outside Quicky, the Seller must refund the full actual amount paid by the Customer (including Quicky commission).'
-        : 'Seller-issued Bill of Supply for non-GST goods supplied by this Seller only. Quicky commission is disclosed product-wise and deducted from Seller settlement. For Direct Physical Shop Returns accepted by the Seller outside Quicky, the Seller must refund the full actual amount paid by the Customer (including Quicky commission).',
+        ? 'Seller-issued Tax Invoice for goods supplied by this Seller only. Quicky commission is disclosed product-wise and deducted from Seller settlement. Direct Physical Store Return: If the Customer physically visits your store to return a product and you accept it, refund only the amount after deducting Quicky commission. Quicky commission is reversed only when the product is returned via the Quicky app.'
+        : 'Seller-issued Bill of Supply for non-GST goods supplied by this Seller only. Quicky commission is disclosed product-wise and deducted from Seller settlement. Direct Physical Store Return: If the Customer physically visits your store to return a product and you accept it, refund only the amount after deducting Quicky commission. Quicky commission is reversed only when the product is returned via the Quicky app.',
       taxComplianceNotes: taxComplianceNotes.filter((n) => n.includes(group.shopName)),
     };
 
@@ -526,9 +543,12 @@ export async function ensureOrderDocuments(orderId: string) {
   const existingOrderReceipt = byKey.get('ORDER_RECEIPT:ORDER');
   if (existingOrderReceipt) {
     const snap = existingOrderReceipt.snapshot as ReceiptSnapshot | undefined;
+    const hasLegacyPhysicalReturnPolicy = Boolean(snap?.disclaimer?.includes('(including Quicky commission)'));
     const missingComm =
       !snap?.summary ||
       snap.summary.totalCommissionPaise == null ||
+      snap.summary.totalPhysicalStoreReturnRefundPaise == null ||
+      hasLegacyPhysicalReturnPolicy ||
       Boolean(
         snap.sellers?.some((s) =>
           s.items?.some((it) => it.commissionPaise == null || it.amountBeforeCommissionPaise == null),
@@ -543,9 +563,10 @@ export async function ensureOrderDocuments(orderId: string) {
           totalBeforeCommissionPaise: totalOrderBeforeCommissionPaise,
           totalCommissionPaise: totalOrderCommissionPaise,
           totalSellerNetPayablePaise: totalOrderSellerNetPayablePaise,
+          totalPhysicalStoreReturnRefundPaise: totalOrderPhysicalStoreReturnRefundPaise,
         },
         disclaimer:
-          'Quicky commission is displayed separately per product for transparency. It is included in the final amount paid by the Customer and is not charged a second time. For a Direct Physical Shop Return accepted by the Seller outside Quicky, the Seller must refund the full actual amount paid by the Customer for that product (including Quicky commission).',
+          'Quicky commission is displayed separately per product for transparency. It is included in the final amount paid by the Customer and is not charged a second time. Direct Physical Store Return: If you physically visit the store to return a product, you will only receive the amount after deducting Quicky commission. Quicky commission is reversed only when you return the product via the Quicky app.',
       };
       const { relativePath, buffer } = await ensureStoredReceiptPdf(
         order.orderReference,
@@ -575,6 +596,7 @@ export async function ensureOrderDocuments(orderId: string) {
         totalBeforeCommissionPaise: totalOrderBeforeCommissionPaise,
         totalCommissionPaise: totalOrderCommissionPaise,
         totalSellerNetPayablePaise: totalOrderSellerNetPayablePaise,
+        totalPhysicalStoreReturnRefundPaise: totalOrderPhysicalStoreReturnRefundPaise,
         totalDiscountPaise: 0,
         totalTaxPaise,
         cgstPaise: totalCgstPaise,
@@ -596,7 +618,7 @@ export async function ensureOrderDocuments(orderId: string) {
         note: paymentEval.note,
       },
       disclaimer:
-        'Quicky commission is displayed separately per product for transparency. It is included in the final amount paid by the Customer and is not charged a second time. For a Direct Physical Shop Return accepted by the Seller outside Quicky, the Seller must refund the full actual amount paid by the Customer for that product (including Quicky commission).',
+        'Quicky commission is displayed separately per product for transparency. It is included in the final amount paid by the Customer and is not charged a second time. Direct Physical Store Return: If you physically visit the store to return a product, you will only receive the amount after deducting Quicky commission. Quicky commission is reversed only when you return the product via the Quicky app.',
       taxComplianceNotes,
     };
 
@@ -742,7 +764,7 @@ export async function ensureOrderDocuments(orderId: string) {
         processedAt: refundObj?.processedAt ? new Date(refundObj.processedAt).toISOString() : undefined,
         affectedItems,
       },
-      disclaimer: 'Issued as an adjustment/credit record against the original order. Original issued invoices and receipts are preserved unchanged.',
+      disclaimer: 'Issued as an adjustment/credit record against the original order for an in-app return/cancellation. Quicky commission reversal applies strictly to returns processed via the Quicky app. Original issued invoices and receipts are preserved unchanged.',
       taxComplianceNotes: [],
     };
 

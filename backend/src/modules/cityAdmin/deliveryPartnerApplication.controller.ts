@@ -84,7 +84,7 @@ export const submitDeliveryPartnerApplication: RequestHandler = async (req, res)
   if (input.residentialAddress) applicationDoc.residentialAddress = input.residentialAddress;
   if (input.pincode) applicationDoc.pincode = input.pincode;
 
-  if (input.vehicleType === 'MOTORCYCLE') {
+  if (input.vehicleType !== 'BICYCLE') {
     if (input.dlNumber) applicationDoc.dlNumber = input.dlNumber;
     if (input.dlExpiryDate) applicationDoc.dlExpiryDate = new Date(input.dlExpiryDate);
     if (input.vehicleRcNumber) applicationDoc.vehicleRcNumber = input.vehicleRcNumber;
@@ -373,7 +373,7 @@ export const completeDeliveryPartnerOnboarding: RequestHandler = async (req, res
         name: input.fullName.trim(),
         city: 'Damoh',
         requestedLocalities: ['Damoh'],
-        vehicleType: input.vehicleType === 'CYCLE' ? 'BICYCLE' : 'MOTORCYCLE',
+        vehicleType: input.vehicleType === 'CYCLE' ? 'BICYCLE' : input.vehicleType === 'E_RICKSHAW' ? 'E_RICKSHAW' : 'MOTORCYCLE',
         status: 'pending',
         reviewNote: 'Submitted via applicant portal; awaiting City Admin hub verification and approval.',
         reviewedAt: null,
@@ -952,6 +952,25 @@ export const updateCityAdminDeliveryPartnerDetails: RequestHandler = async (req,
     },
     { upsert: true, new: true },
   );
+
+  if (input.vehicleType) {
+    const mappedDpVehicle =
+      input.vehicleType === 'BICYCLE'
+        ? 'CYCLE'
+        : input.vehicleType === 'E_RICKSHAW'
+          ? 'E_RICKSHAW'
+          : 'BIKE';
+    await DeliveryPartner.updateOne(
+      { userId: partner._id },
+      {
+        $set: {
+          'vehicleDetails.vehicleType': mappedDpVehicle,
+          ...(input.dlNumber !== undefined ? { 'vehicleDetails.dlNumber': input.dlNumber } : {}),
+          ...(input.vehicleRcNumber !== undefined ? { 'vehicleDetails.rcNumber': input.vehicleRcNumber } : {}),
+        },
+      },
+    );
+  }
 
   await AuditLog.create([{
     actorType: 'user',

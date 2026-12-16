@@ -18,6 +18,7 @@ export interface ReceiptSnapshotItem {
   commissionRatePercent?: number | undefined;
   commissionPaise?: number | undefined;
   sellerNetPayablePaise?: number | undefined;
+  physicalStoreReturnRefundPaise?: number | undefined;
 }
 
 export interface ReceiptSellerSection {
@@ -38,6 +39,7 @@ export interface ReceiptSellerSection {
   totalBeforeCommissionPaise?: number | undefined;
   totalCommissionPaise?: number | undefined;
   totalSellerNetPayablePaise?: number | undefined;
+  totalPhysicalStoreReturnRefundPaise?: number | undefined;
   items: ReceiptSnapshotItem[];
 }
 
@@ -71,6 +73,7 @@ export interface ReceiptSnapshot {
     totalBeforeCommissionPaise?: number | undefined;
     totalCommissionPaise?: number | undefined;
     totalSellerNetPayablePaise?: number | undefined;
+    totalPhysicalStoreReturnRefundPaise?: number | undefined;
     totalDiscountPaise: number;
     totalTaxPaise: number;
     cgstPaise: number;
@@ -311,10 +314,16 @@ class SimpleA4PdfBuilder {
       const sellerNetPaise =
         item.sellerNetPayablePaise ?? Math.max(0, item.lineTotalPaise - commPaise);
       const commRate = item.commissionRatePercent;
+      const physicalStoreRefundPaise =
+        item.physicalStoreReturnRefundPaise ?? beforeCommPaise;
       const metaParts = [
         item.sku ? `SKU: ${item.sku}` : '',
         item.hsnCode ? `HSN: ${item.hsnCode}` : '',
-        mode === 'seller' ? `Customer Paid: ${fmtRs(item.lineTotalPaise)}` : '',
+        mode === 'seller'
+          ? `Customer Paid: ${fmtRs(item.lineTotalPaise)} | Store Return Refund (After Comm.): ${fmtRs(physicalStoreRefundPaise)}`
+          : mode === 'customer'
+            ? `Store Return Refund (After Quicky Comm.): ${fmtRs(physicalStoreRefundPaise)}`
+            : '',
         showTax && item.gstRate > 0 ? `GST: ${item.gstRate}% (${fmtRs(taxPaise)})` : '',
       ].filter(Boolean);
       const wrapCols = mode === 'seller' ? 28 : mode === 'customer' ? 33 : 40;
@@ -510,7 +519,7 @@ export function generateReceiptPdfBuffer(snapshot: ReceiptSnapshot): Buffer {
       pdf.summaryRow('Applicable Taxes (CGST+SGST/IGST):', fmtRs(snapshot.summary.totalTaxPaise));
     }
     pdf.summaryRow(
-      'Net Amount Payable to Seller:',
+      'Net to Seller (Physical Store Return Refund):',
       fmtRs(snapshot.summary.totalSellerNetPayablePaise ?? snapshot.summary.totalBeforeCommissionPaise!),
       true,
     );
@@ -537,6 +546,11 @@ export function generateReceiptPdfBuffer(snapshot: ReceiptSnapshot): Buffer {
     }
     pdf.summaryRow('Final Amount Payable:', fmtRs(snapshot.summary.totalPayablePaise), true);
     pdf.summaryRow('Amount Paid:', fmtRs(snapshot.summary.amountPaidPaise), false);
+    if (hasCommSummary) {
+      const storeReturnVal =
+        snapshot.summary.totalPhysicalStoreReturnRefundPaise ?? snapshot.summary.totalBeforeCommissionPaise!;
+      pdf.summaryRow('Physical Store Return Refund (After Comm.):', fmtRs(storeReturnVal), false);
+    }
     if (snapshot.summary.outstandingPaise > 0) {
       pdf.summaryRow('Outstanding Balance:', fmtRs(snapshot.summary.outstandingPaise), false);
     }
@@ -544,7 +558,9 @@ export function generateReceiptPdfBuffer(snapshot: ReceiptSnapshot): Buffer {
 
   // Commission Disclosure & Direct Physical Shop Return Notice
   if (hasCommSummary) {
-    pdf.sectionHeading('Commission Transparency & Direct Physical Shop Return Policy');
+    const storeReturnVal =
+      snapshot.summary.totalPhysicalStoreReturnRefundPaise ?? snapshot.summary.totalBeforeCommissionPaise!;
+    pdf.sectionHeading('Commission Transparency & Direct Physical Store Return Policy');
     if (snapshot.seller) {
       pdf.paragraph(
         'Commission Disclosure: Quicky commission is calculated product-wise using the applicable category rate on the discounted selling price and deducted from Seller settlement. Net Amount Payable to Seller equals Product Amount Before Commission.',
@@ -552,7 +568,7 @@ export function generateReceiptPdfBuffer(snapshot: ReceiptSnapshot): Buffer {
         [0.2, 0.25, 0.34],
       );
       pdf.paragraph(
-        'Direct Physical Shop Return Rule: If the Customer returns a product directly at your physical shop and you accept it, you must refund the FULL actual amount paid by the Customer for that product through Quicky (INCLUDING Quicky commission, e.g. Rs. 100 before commission + Rs. 12 commission = Rs. 112 refund). Quicky does not participate in, record, or reimburse commission for Direct Physical Shop Returns.',
+        `Direct Physical Store Return Rule: If the Customer physically visits your store to return a product and you accept it, refund ONLY the amount after deducting Quicky commission (Net Payable to Seller: ${fmtRs(storeReturnVal)}, e.g. Customer paid Rs. 112 with Rs. 12 Quicky commission -> refund Rs. 100). Quicky commission is NOT reversed on physical store returns - Quicky commission is reversed ONLY when the product is returned via the Quicky app.`,
         7.8,
         [0.45, 0.18, 0.12],
       );
@@ -563,9 +579,9 @@ export function generateReceiptPdfBuffer(snapshot: ReceiptSnapshot): Buffer {
         [0.2, 0.25, 0.34],
       );
       pdf.paragraph(
-        'Direct Physical Shop Return: If you physically visit the Seller shop to return a product and the Seller accepts it, the Seller must refund the FULL actual amount you paid for that product through Quicky (including Quicky commission). Direct Physical Shop Returns are handled entirely between Customer and Seller outside Quicky.',
+        `Direct Physical Store Return Notice: If you physically visit the Seller's store to return a product and the Seller accepts it, you will ONLY receive the amount after deducting Quicky commission (${fmtRs(storeReturnVal)}). Quicky commission is NOT refunded on physical store returns - Quicky commission is reversed ONLY when you return the product via the Quicky app.`,
         7.8,
-        [0.2, 0.25, 0.34],
+        [0.45, 0.18, 0.12],
       );
     }
   }

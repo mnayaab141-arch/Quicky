@@ -1092,10 +1092,10 @@ export const MeeshoSlipModal: React.FC<MeeshoSlipModalProps> = ({
                 }}
               >
                 <div style={{ fontWeight: 800, color: '#92400e', marginBottom: '2px' }}>
-                  Commission Disclosure &amp; Direct Physical Shop Return Rule
+                  Commission Disclosure &amp; Direct Physical Store Return Rule
                 </div>
                 <div>
-                  Quicky commission is disclosed product-wise above (already included in Customer Paid — not charged twice). If the Customer returns a product directly at the Seller&apos;s physical shop and the Seller accepts it, the Seller must refund the <strong>full actual amount paid by the Customer (including Quicky commission)</strong>. Quicky does not participate in, record, or reimburse commission for Direct Physical Shop Returns.
+                  Quicky commission is disclosed product-wise above (already included in Customer Paid — not charged twice). If you physically visit the store to return a product and the Seller accepts it, you will <strong>only receive the amount after deducting Quicky commission ({formatInr(totalSellerNetPayablePaise)})</strong>. <strong>Quicky commission is reversed ONLY when the product is returned via the Quicky app</strong> (never on physical/offline store returns).
                 </div>
               </div>
             </div>
@@ -1120,7 +1120,7 @@ export const MeeshoSlipModal: React.FC<MeeshoSlipModalProps> = ({
                   <strong>{formatInr(totalCommissionPaise)}</strong>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', color: '#15803d', fontWeight: 800, borderBottom: '1px dashed #e2e8f0', paddingBottom: '5px' }}>
-                  <span>Net Payable to Seller</span>
+                  <span>Net Payable to Seller (Physical Store Return Refund)</span>
                   <span>{formatInr(totalSellerNetPayablePaise)}</span>
                 </div>
                 {isGstRegistered ? (

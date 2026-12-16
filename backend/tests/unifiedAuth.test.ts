@@ -166,8 +166,8 @@ describe('Quicky Unified Authentication, Account Linking & Seller Access (Tests 
       .set('Authorization', `Bearer ${customerToken}`);
     expect(blockedSellerRes.status).toBe(403);
 
-    // 2. Submit Seller Application as authenticated user -> pending (NOT auto-approved!)
-    const applyRes = await request(app)
+    // 2. Customer self-registration for Seller is blocked (City Admin only)
+    const blockedSelfApply = await request(app)
       .post('/api/v1/seller-applications')
       .set('Authorization', `Bearer ${customerToken}`)
       .send({
@@ -180,26 +180,15 @@ describe('Quicky Unified Authentication, Account Linking & Seller Access (Tests 
         subcategoryId: 'home-decor-handicrafts',
         productType: 'Terracotta decorative item',
       });
-    expect(applyRes.status).toBe(201);
-    expect(applyRes.body.data.status).toBe('pending');
-    expect(applyRes.body.data.sellerId).toBe(userId);
-    const applicationId = applyRes.body.data.applicationId;
+    expect(blockedSelfApply.status).toBe(403);
 
-    // Pending seller still cannot access operational Seller dashboard
-    const stillBlocked = await request(app)
-      .get('/api/v1/seller/dashboard')
-      .set('Authorization', `Bearer ${customerToken}`);
-    expect(stillBlocked.status).toBe(403);
+    const blockedSelfOnboard = await request(app)
+      .post('/api/v1/seller/onboard')
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ phone: sellerPhone });
+    expect(blockedSelfOnboard.status).toBe(403);
 
-    // Check own application status endpoint
-    const myApp = await request(app)
-      .get('/api/v1/seller-applications/me')
-      .set('Authorization', `Bearer ${customerToken}`);
-    expect(myApp.status).toBe(200);
-    expect(myApp.body.data.application.status).toBe('pending');
-    expect(myApp.body.data.isApprovedSeller).toBe(false);
-
-    // 3. City Admin approves application
+    // 3. Only City Admin can onboard and activate a new Seller (linking to the same unified user account)
     await User.create({
       phoneE164: cityAdminPhone,
       name: 'Damoh City Admin',
@@ -211,13 +200,20 @@ describe('Quicky Unified Authentication, Account Linking & Seller Access (Tests 
     const adminLogin = await request(app).post('/api/v1/auth/verify-otp').send({ phone: cityAdminPhone, otp: FIXED_LOGIN_CODE });
     const adminToken = adminLogin.body.accessToken;
 
-    const approveRes = await request(app)
-      .patch(`/api/v1/seller-applications/${applicationId}/review`)
+    const createSellerRes = await request(app)
+      .post('/api/v1/city-admin/sellers')
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ decision: 'approved', note: 'Verified shop details' });
-    expect(approveRes.status).toBe(200);
-    expect(approveRes.body.data.status).toBe('approved');
-    expect(approveRes.body.data.sellerId).toBe(userId);
+      .send({
+        name: 'Meera Patel',
+        phone: sellerPhone,
+        email: sellerEmail,
+        shgName: 'Quicky Crafts Studio',
+        category: 'HANDICRAFT',
+        address: 'Main Market Road, Damoh',
+      });
+    expect(createSellerRes.status).toBe(201);
+    expect(createSellerRes.body.data.seller.id).toBe(userId);
+    expect(createSellerRes.body.data.seller.role).toBe('seller');
 
     // 4. Approved Seller signs in via Mobile OTP -> same account, role=seller
     await request(app).post('/api/v1/auth/send-otp').send({ phone: sellerPhone });

@@ -19,7 +19,6 @@ import { User } from '../auth/user.model.js';
 import { Seller } from '../../models/Seller.js';
 import { DeliveryPartner } from '../../models/DeliveryPartner.js';
 import { DeliveryPartnerApplication } from '../cityAdmin/deliveryPartnerApplication.model.js';
-import { SellerApplication } from '../seller/sellerApplication.model.js';
 import { PayoutRecord } from './payoutRecord.model.js';
 import {
   computeCityAdminRemuneration,
@@ -1355,132 +1354,8 @@ export const getSuperAdminSellers: RequestHandler = async (req, res) => {
   sendPage(res, enriched, query.page, query.limit, total);
 };
 
-const createSuperAdminSellerSchema = z.object({
-  name: z.string().trim().min(2).max(100),
-  phone: z.string().trim().transform((val) => val.startsWith('+') ? val : `+91${val}`).pipe(z.string().regex(/^\+91[6-9]\d{9}$/, 'Must be a valid 10-digit Indian mobile number.')),
-  city: z.string().trim().min(2).max(100).default('Damoh'),
-  shgName: z.string().trim().max(100).optional(),
-  category: z.string().trim().max(100).optional(),
-  address: z.string().trim().max(250).optional(),
-}).strict();
-
-export const createSuperAdminSeller: RequestHandler = async (req, res) => {
-  const { name, phone, city, shgName, category, address } = createSuperAdminSellerSchema.parse(req.body);
-  const actorId = authenticatedUserId(req);
-
-  const session = await mongoose.startSession();
-  let createdUser: any;
-  try {
-    createdUser = await session.withTransaction(async () => {
-      const existing = await User.findOne({ phoneE164: phone }).session(session);
-      if (existing && existing.status !== 'active') {
-        throw new AppError(409, 'ACCOUNT_DISABLED', 'Account is disabled.');
-      }
-      if (existing && existing.role !== 'customer' && existing.role !== 'seller') {
-        throw new AppError(409, 'ROLE_CONFLICT', `This phone number belongs to an account with role "${existing.role}".`);
-      }
-
-      const user = await User.findOneAndUpdate(
-        { phoneE164: phone },
-        {
-          $set: { role: 'seller', status: 'active', assignedCity: city },
-          $setOnInsert: { phoneE164: phone, name },
-        },
-        { upsert: true, new: true, session, runValidators: true, setDefaultsOnInsert: true },
-      );
-      if (!user) throw new AppError(500, 'INTERNAL_ERROR', 'The seller account could not be provisioned.');
-
-      const sellerDisplayName = shgName || name;
-      await Seller.findOneAndUpdate(
-        { userId: user._id },
-        {
-          $setOnInsert: {
-            userId: user._id,
-            status: 'ACTIVE',
-            stepCompleted: 4,
-            isOnboardingComplete: true,
-            taxDetails: {
-              hasGst: false,
-              panNumber: 'ABCDE1234F',
-              businessName: sellerDisplayName,
-              email: user.email || 'seller@quicky.org',
-            },
-            pickupAddress: {
-              streetAddress: address || 'Main Market Hub',
-              locality: city,
-              city,
-              state: 'Madhya Pradesh',
-              pincode: '470661',
-            },
-            bankDetails: {
-              accountHolderName: name,
-              bankName: 'State Bank of India (SBI)',
-              accountNumber: '48219012345',
-              ifscCode: 'SBIN0000364',
-              accountType: 'SAVINGS',
-            },
-            supplierDetails: {
-              shgCode: 'MP-DMH-1042',
-              shgName: sellerDisplayName,
-              shgLeaderName: name,
-              numberOfMembers: 10,
-              category: category || 'HANDICRAFT',
-              district: city,
-              isFoodSeller: false,
-            },
-          },
-        },
-        { upsert: true, new: true, session },
-      );
-
-      await SellerApplication.findOneAndUpdate(
-        {
-          $or: [
-            { sellerId: user._id },
-            { phoneE164: user.phoneE164 },
-          ],
-        },
-        {
-          $set: {
-            sellerId: user._id,
-            phoneE164: user.phoneE164,
-            city,
-            status: 'approved',
-            reviewedAt: new Date(),
-            reviewedBy: new mongoose.Types.ObjectId(actorId),
-          },
-          $setOnInsert: {
-            shgName: sellerDisplayName,
-            representative: name,
-            registeredAddress: address || `Main Market Hub, ${city}`,
-            primaryCategoryId: 'art-crafts',
-            primaryCategoryName: 'Art & Handicrafts',
-            primarySubcategoryId: 'handicrafts',
-            primarySubcategoryName: 'Handicrafts',
-            primaryProductType: 'Artisan Crafts',
-            primaryClassificationStatus: 'classified',
-            fssaiStatus: 'not_required',
-          },
-        },
-        { upsert: true, new: true, session },
-      );
-
-      await AuditLog.create([{
-        actorId,
-        actorType: 'user',
-        action: 'seller.provisioned_by_super_admin',
-        resourceType: 'user',
-        resourceId: user.id,
-        metadata: { city, role: 'seller', phone },
-      }], { session });
-
-      return user;
-    });
-  } finally {
-    await session.endSession();
-  }
-
-  sendData(res, { message: 'Seller added successfully.', seller: createdUser }, 201);
+export const createSuperAdminSeller: RequestHandler = async (_req, _res) => {
+  throw new AppError(403, 'CITY_ADMIN_ONLY', 'Only the assigned City Admin can add and onboard new sellers.');
 };
 
 export const getSuperAdminSeller: RequestHandler = async (req, res) => {

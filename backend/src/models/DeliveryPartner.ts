@@ -13,7 +13,7 @@ export interface IDeliveryPartner extends Document {
     dob: Date;
   };
   vehicleDetails: {
-    vehicleType: "BIKE" | "EV" | "CYCLE";
+    vehicleType: "BIKE" | "EV" | "CYCLE" | "E_RICKSHAW";
     dlNumber?: string;
     rcNumber?: string;
     isVerified: boolean;
@@ -48,7 +48,7 @@ const DeliveryPartnerSchema = new Schema<IDeliveryPartner>(
       dob: { type: Date, required: true }
     },
     vehicleDetails: {
-      vehicleType: { type: String, enum: ["BIKE", "EV", "CYCLE"], required: true },
+      vehicleType: { type: String, enum: ["BIKE", "EV", "CYCLE", "E_RICKSHAW"], required: true },
       dlNumber: { type: String, uppercase: true, trim: true },
       rcNumber: { type: String, uppercase: true, trim: true },
       isVerified: { type: Boolean, default: true }

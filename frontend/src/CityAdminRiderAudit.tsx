@@ -98,11 +98,21 @@ export function CityAdminRiderAuditPanel({
                       fontWeight: 800,
                       padding: '0.2rem 0.5rem',
                       borderRadius: '999px',
-                      background: app.vehicleType === 'MOTORCYCLE' ? '#ffedd5' : '#e0e7ff',
-                      color: app.vehicleType === 'MOTORCYCLE' ? '#c2410c' : '#3730a3',
+                      background:
+                        app.vehicleType === 'E_RICKSHAW'
+                          ? '#ccfbf1'
+                          : app.vehicleType === 'MOTORCYCLE' || app.vehicleType === 'SCOOTER'
+                            ? '#ffedd5'
+                            : '#e0e7ff',
+                      color:
+                        app.vehicleType === 'E_RICKSHAW'
+                          ? '#0f766e'
+                          : app.vehicleType === 'MOTORCYCLE' || app.vehicleType === 'SCOOTER'
+                            ? '#c2410c'
+                            : '#3730a3',
                     }}
                   >
-                    {app.vehicleType || 'BICYCLE'}
+                    {app.vehicleType === 'E_RICKSHAW' ? 'E-RICKSHAW' : app.vehicleType || 'BICYCLE'}
                   </span>
                 </div>
                 <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '0.25rem' }}>
@@ -178,7 +188,7 @@ export function CityAdminRiderAuditPanel({
               </div>
 
               {/* Government ID / DL front & back */}
-              {selectedApp.vehicleType === 'MOTORCYCLE' ? (
+              {selectedApp.vehicleType !== 'BICYCLE' ? (
                 <div>
                   <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#334155' }}>
                     Driving License Front & Back (High-Res Zoom)
@@ -238,7 +248,7 @@ export function CityAdminRiderAuditPanel({
                 <div><strong>Localities:</strong> {selectedApp.requestedLocalities.join(', ')}</div>
               </div>
 
-              {selectedApp.vehicleType === 'MOTORCYCLE' && (
+              {selectedApp.vehicleType !== 'BICYCLE' && (
                 <div style={{ padding: '0.75rem', background: '#fff7ed', borderRadius: '10px', border: '1px solid #fed7aa', display: 'grid', gap: '0.3rem' }}>
                   <div><strong>DL Number:</strong> <code style={{ fontWeight: 800 }}>{selectedApp.dlNumber || 'RJ14 20210088991'}</code></div>
                   <div><strong>DL Expiry:</strong> {selectedApp.dlExpiryDate ? new Date(selectedApp.dlExpiryDate).toLocaleDateString('en-IN') : 'Active'}</div>

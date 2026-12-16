@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { requireAuth, optionalAuth } from '../../middleware/requireAuth.js';
+import { requireAuth } from '../../middleware/requireAuth.js';
 import { requireRole } from '../../middleware/requireRole.js';
 import {
   archiveSellerProduct,
@@ -92,7 +92,7 @@ sellerRoutes.post('/confirm-enrolment', confirmEnrolmentHandler);
 sellerRoutes.post('/verify-enrolment-id', verifyEnrolmentIdHandler);
 sellerRoutes.post('/verify-gstin', verifyGstinHandler);
 sellerRoutes.post('/verify-ifsc', verifyIfscHandler);
-sellerRoutes.post('/onboard', optionalAuth, completeSellerOnboarding);
+sellerRoutes.post('/onboard', requireAuth, requireRole('city_admin'), completeSellerOnboarding);
 sellerRoutes.get('/shg-lookup/:code', lookupShgCode);
 sellerRoutes.get('/shg/:code', lookupShgCode);
 

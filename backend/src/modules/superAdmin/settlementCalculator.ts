@@ -82,6 +82,7 @@ export interface SettlementReturnRequestLike {
   quantity?: number | undefined;
   reasonCode?: string | undefined;
   eligibleAmountPaise?: number | undefined;
+  returnChannel?: 'app' | 'physical_store' | undefined;
   status?: string | undefined;
   arbitration?: {
     decision?: string | undefined;
@@ -259,6 +260,9 @@ export function computeSellerReturnAdjustmentForOrder(
   let heldReturnCommissionPaise = 0;
 
   for (const ret of returnsList) {
+    // Physical store returns handled outside the Quicky app NEVER reverse Quicky commission or Quicky settlement.
+    if (ret.returnChannel === 'physical_store') continue;
+
     const completed = isReturnRefundCompleted(order, ret);
     const inFlight = !completed && Boolean(ret.status && IN_FLIGHT_RETURN_STATUSES.has(ret.status));
     if (!completed && !inFlight) continue;
@@ -437,6 +441,7 @@ export function computeSellerSettlement(params: {
     const orderReturns = getOrderReturns(order);
     const orderIdStr = order._id ? String(order._id) : '';
     for (const ret of orderReturns) {
+      if (ret.returnChannel === 'physical_store') continue;
       const completed = isReturnRefundCompleted(order, ret);
       if (!completed && (!ret.status || !SELLER_FAULT_CHARGEABLE_RETURN_STATUSES.has(ret.status))) continue;
       const matchedItem = matchReturnToOrderItem(order, ret, sellerId);
@@ -679,6 +684,9 @@ export function computePlatformRevenueSummary(params: {
     const orderSellerFaultPenalties = orderIdStr ? (sellerFaultPenaltiesByOrderId.get(orderIdStr) ?? []) : [];
 
     for (const ret of returnsList) {
+      // Quicky commission reverses ONLY for returns processed via the Quicky app, never for physical store visits.
+      if (ret.returnChannel === 'physical_store') continue;
+
       const dedupeKey = ret._id ? String(ret._id) : ret.returnRequestId || '';
       if (dedupeKey && seenReturnIds.has(dedupeKey)) continue;
       if (dedupeKey) seenReturnIds.add(dedupeKey);

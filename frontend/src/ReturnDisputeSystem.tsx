@@ -1157,14 +1157,14 @@ export const CustomerReturnAndCancelPanel: React.FC<{
                 </div>
                 <p style={{ margin: 0, fontSize: '0.79rem', color: 'var(--q-text-body)', lineHeight: 1.55 }}>
                   {lang === 'hi'
-                    ? 'Direct Physical Shop Return पूरी तरह से ग्राहक और विक्रेता के बीच Quicky प्लेटफ़ॉर्म के बाहर होता है। यदि विक्रेता रिटर्न स्वीकार करता है, तो उसे Quicky के माध्यम से ग्राहक द्वारा चुकाई गई पूरी वास्तविक राशि (Quicky कमीशन सहित) वापस करनी होगी।'
-                    : 'Direct Physical Shop Return is handled entirely between the Customer and Seller outside the Quicky platform. If the Seller accepts the return, the Seller must refund the full actual amount paid by the Customer for that product through Quicky — including the Quicky commission charged on that product.'}
+                    ? 'यदि आप सीधे विक्रेता की दुकान पर जाकर प्रोडक्ट वापस करते हैं और विक्रेता रिटर्न स्वीकार करता है, तो आपको केवल Quicky कमीशन घटाने के बाद की राशि वापस मिलेगी। Quicky कमीशन केवल तभी रिवर्स/वापस होता है जब आप Quicky ऐप के माध्यम से प्रोडक्ट रिटर्न करते हैं।'
+                    : 'Direct Physical Store Return is handled directly between the Customer and Seller outside the Quicky app. If you physically visit the store to return a product and the Seller accepts it, you will only receive the amount after deducting Quicky commission. Quicky commission is reversed ONLY when you return the product via the Quicky app.'}
                 </p>
                 <ul style={{ margin: 0, paddingLeft: '1.15rem', display: 'grid', gap: '0.22rem', fontSize: '0.77rem', color: 'var(--q-text-muted)', lineHeight: 1.5 }}>
                   <li>Present the product and your Quicky order bill/details at the Seller&apos;s physical shop.</li>
                   <li>Seller physically verifies the product, selected variant, full purchased quantity, and condition.</li>
-                  <li><strong>Full Paid Refund Rule:</strong> If accepted, Seller must refund the <strong>full actual amount paid by you (including Quicky commission)</strong> — e.g., Product before commission ₹100 + Quicky commission ₹12 = Customer paid ₹112 → <strong>Seller must refund ₹112</strong> (not only net settlement).</li>
-                  <li><strong>Zero Quicky Involvement:</strong> No Quicky app entry, return request, status update, City Admin intervention, Delivery Partner pickup, Quicky refund execution, or commission reimbursement to Seller.</li>
+                  <li><strong>Commission Deduction on Store Visit:</strong> If accepted at the store, you will receive <strong>only the amount after deducting Quicky commission</strong> (e.g., Customer paid ₹112 including ₹12 Quicky commission → <strong>store refund is ₹100</strong>).</li>
+                  <li><strong>Commission Reversal via App Only:</strong> Quicky commission is reversed <strong>only</strong> when you return the product through the Quicky app. Physical store returns have zero Quicky app involvement or commission reversal.</li>
                 </ul>
               </div>
             </div>
@@ -1259,6 +1259,12 @@ export const CustomerReturnAndCancelPanel: React.FC<{
                 {/* Direct-to-Shop Physical Return Alternative */}
                 {(() => {
                   const shopInfo = getSellerShopInfoForItem(selectedOrderItem);
+                  const hasItemComm = selectedOrderItem.commissionPaise != null;
+                  const itemCommPaise = Math.max(
+                    0,
+                    Math.min(selectedOrderItem.lineTotalPaise, selectedOrderItem.commissionPaise ?? 0),
+                  );
+                  const storeRefundPaise = Math.max(0, selectedOrderItem.lineTotalPaise - itemCommPaise);
                   return (
                     <div
                       style={{
@@ -1292,9 +1298,16 @@ export const CustomerReturnAndCancelPanel: React.FC<{
                       </div>
                       <div>
                         You can physically visit <strong>{shopInfo.sellerName}</strong>
-                        {shopInfo.shopAddress ? ` (${shopInfo.shopAddress})` : ''} with the product and your Quicky Order #{order.orderReference} bill. The Seller physically verifies the product, selected variant, full purchased quantity, and condition, and handles the return directly outside Quicky. <strong>If accepted, the Seller must refund the full actual amount you paid for this product ({formatRupees(selectedOrderItem.lineTotalPaise)}, including Quicky commission)</strong> — not only the Seller&apos;s net payout after commission. Quicky does not participate in, record, reimburse Seller commission, or execute any part of this direct refund.{' '}
+                        {shopInfo.shopAddress ? ` (${shopInfo.shopAddress})` : ''} with the product and your Quicky Order #{order.orderReference} bill. The Seller physically verifies the product, selected variant, full purchased quantity, and condition, and handles the return directly outside Quicky.{' '}
+                        <strong>
+                          If accepted at the store, you will only receive the amount after deducting Quicky commission
+                          {hasItemComm
+                            ? ` (${formatRupees(storeRefundPaise)} after deducting ${formatRupees(itemCommPaise)} Quicky commission from ${formatRupees(selectedOrderItem.lineTotalPaise)} paid)`
+                            : ' (as shown on your bill)'}
+                        </strong>
+                        . <strong>Quicky commission is reversed ONLY when you return the product via the Quicky app.</strong>{' '}
                         <Link to="/returns-policy#direct-shop-return" style={{ color: 'var(--q-purple)', fontWeight: 700 }}>
-                          Read Direct Physical Shop Return Policy →
+                          Read Direct Physical Store Return Policy →
                         </Link>
                       </div>
                     </div>

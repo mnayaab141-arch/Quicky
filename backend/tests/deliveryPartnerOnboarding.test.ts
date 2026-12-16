@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { damohDeliveryPartnerOnboardingSchema } from '../src/modules/cityAdmin/deliveryPartnerApplication.schemas.js';
+import {
+  createDeliveryPartnerApplicationSchema,
+  damohDeliveryPartnerOnboardingSchema,
+} from '../src/modules/cityAdmin/deliveryPartnerApplication.schemas.js';
 import { DeliveryPartner } from '../src/models/DeliveryPartner.js';
 
 describe('Damoh Delivery Partner Onboarding & Auto-Activation', () => {
@@ -159,5 +162,75 @@ describe('Damoh Delivery Partner Onboarding & Auto-Activation', () => {
     expect(() => damohDeliveryPartnerOnboardingSchema.parse(underagePayload)).toThrow(
       /at least 18 years old/
     );
+  });
+
+  it('validates an E-Rickshaw delivery partner onboarding payload with DL and RC', () => {
+    const validERickshawPayload = {
+      fullName: 'Suresh Yadav',
+      phone: '9826012345',
+      emergencyPhone: '9826012346',
+      dob: '1993-08-12',
+      vehicleType: 'E_RICKSHAW' as const,
+      dlNumber: 'MP1520200004321',
+      rcNumber: 'MP15ER4321',
+      panNumber: 'QWERT1234A',
+      aadharNumber: '444455556666',
+      bankDetails: {
+        accountHolderName: 'Suresh Yadav',
+        bankName: 'State Bank of India',
+        branchName: 'Damoh Main Branch',
+        accountNumber: '44445555666677',
+        confirmAccountNumber: '44445555666677',
+        ifscCode: 'SBIN0000358',
+      },
+    };
+
+    const parsed = damohDeliveryPartnerOnboardingSchema.parse(validERickshawPayload);
+    expect(parsed.vehicleType).toBe('E_RICKSHAW');
+    expect(parsed.dlNumber).toBe('MP1520200004321');
+    expect(parsed.rcNumber).toBe('MP15ER4321');
+  });
+
+  it('rejects E-Rickshaw onboarding payload when DL or RC is missing', () => {
+    const missingDocsPayload = {
+      fullName: 'Suresh Yadav',
+      phone: '9826012345',
+      emergencyPhone: '9826012346',
+      dob: '1993-08-12',
+      vehicleType: 'E_RICKSHAW' as const,
+      panNumber: 'QWERT1234A',
+      aadharNumber: '444455556666',
+      bankDetails: {
+        accountHolderName: 'Suresh Yadav',
+        bankName: 'State Bank of India',
+        branchName: 'Damoh Main Branch',
+        accountNumber: '44445555666677',
+        confirmAccountNumber: '44445555666677',
+        ifscCode: 'SBIN0000358',
+      },
+    };
+
+    expect(() => damohDeliveryPartnerOnboardingSchema.parse(missingDocsPayload)).toThrow(
+      /Parivahan format|RC/i
+    );
+  });
+
+  it('accepts E_RICKSHAW in the delivery partner application schema', () => {
+    const parsed = createDeliveryPartnerApplicationSchema.parse({
+      name: 'Suresh Yadav',
+      phone: '+919826012345',
+      city: 'Damoh',
+      requestedLocalities: ['Civil Ward'],
+      selfieUrl: 'https://example.com/selfie.jpg',
+      vehicleType: 'E_RICKSHAW',
+      dlNumber: 'MP1520200004321',
+      dlExpiryDate: '2030-08-12',
+      vehicleRcNumber: 'MP15ER4321',
+      dlFrontUrl: 'https://example.com/dl-front.jpg',
+      dlBackUrl: 'https://example.com/dl-back.jpg',
+    });
+
+    expect(parsed.vehicleType).toBe('E_RICKSHAW');
+    expect(parsed.vehicleRcNumber).toBe('MP15ER4321');
   });
 });

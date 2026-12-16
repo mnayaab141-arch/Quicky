@@ -1070,6 +1070,8 @@ export interface OrderItem {
   unitPricePaise: number;
   quantity: number;
   lineTotalPaise: number;
+  commissionRatePercent?: number;
+  commissionPaise?: number;
   itemStatus?: OrderItemStatus;
   confirmedAt?: string;
   rejection?: OrderItemRejection;
@@ -1749,6 +1751,7 @@ export interface CityAdminDeliveryPartner extends User {
   availabilityStatus?: 'available' | 'busy' | 'offline';
   availability: string;
   distanceKm?: number;
+  vehicleType?: 'BIKE' | 'EV' | 'CYCLE' | 'E_RICKSHAW' | 'BICYCLE' | 'MOTORCYCLE' | 'SCOOTER' | 'OTHER';
   currentLocation?: {
     latitude: number;
     longitude: number;
@@ -1777,7 +1780,7 @@ export interface DeliveryPartnerApplication {
   emergencyContactPhone?: string;
   residentialAddress?: string;
   pincode?: string;
-  vehicleType?: 'BICYCLE' | 'MOTORCYCLE';
+  vehicleType?: 'BICYCLE' | 'SCOOTER' | 'MOTORCYCLE' | 'E_RICKSHAW' | 'OTHER';
   maxDeliveryRadiusKm?: number;
   dlNumber?: string;
   dlExpiryDate?: string;
@@ -2120,7 +2123,7 @@ export interface DeliveryPartnerRecord {
     dob: string;
   };
   vehicleDetails: {
-    vehicleType: 'BIKE' | 'EV' | 'CYCLE';
+    vehicleType: 'BIKE' | 'EV' | 'CYCLE' | 'E_RICKSHAW';
     dlNumber?: string;
     rcNumber?: string;
     isVerified: boolean;
@@ -2148,7 +2151,7 @@ export interface DamohDeliveryPartnerOnboardingPayload {
   phone: string;
   emergencyPhone: string;
   dob: string;
-  vehicleType: 'BIKE' | 'EV' | 'CYCLE';
+  vehicleType: 'BIKE' | 'EV' | 'CYCLE' | 'E_RICKSHAW';
   dlNumber?: string;
   rcNumber?: string;
   panNumber: string;

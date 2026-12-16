@@ -37,7 +37,7 @@ export function RiderOnboardingForm({
   const [dob, setDob] = useState('1998-01-01');
 
   // 2. Vehicle Choice & Licensing
-  const [vehicleType, setVehicleType] = useState<'CYCLE' | 'BIKE' | 'EV'>('CYCLE');
+  const [vehicleType, setVehicleType] = useState<'CYCLE' | 'BIKE' | 'EV' | 'E_RICKSHAW'>('CYCLE');
   const [dlNumber, setDlNumber] = useState('');
   const [rcNumber, setRcNumber] = useState('');
 
@@ -455,7 +455,7 @@ export function RiderOnboardingForm({
           2. Vehicle Selection & Parivahan License
         </legend>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.75rem', marginBottom: '1rem' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: '0.75rem', marginBottom: '1rem' }}>
           <label
             style={{
               padding: '0.85rem',
@@ -524,6 +524,30 @@ export function RiderOnboardingForm({
             <div style={{ fontSize: '1.5rem' }}>⚡</div>
             <strong style={{ display: 'block', fontSize: '0.9rem', color: '#0369a1' }}>Electric Bike / EV</strong>
             <small style={{ fontSize: '0.75rem', color: '#0284c7', display: 'block', marginTop: '0.2rem' }}>
+              DL & RC Mandatory
+            </small>
+          </label>
+
+          <label
+            style={{
+              padding: '0.85rem',
+              borderRadius: '10px',
+              border: `2px solid ${vehicleType === 'E_RICKSHAW' ? '#0f766e' : '#cbd5e1'}`,
+              background: vehicleType === 'E_RICKSHAW' ? '#f0fdfa' : '#ffffff',
+              cursor: 'pointer',
+              textAlign: 'center',
+            }}
+          >
+            <input
+              type="radio"
+              name="vehicleType"
+              checked={vehicleType === 'E_RICKSHAW'}
+              onChange={() => setVehicleType('E_RICKSHAW')}
+              style={{ display: 'none' }}
+            />
+            <div style={{ fontSize: '1.5rem' }}>🛺</div>
+            <strong style={{ display: 'block', fontSize: '0.9rem', color: '#115e59' }}>E-Rickshaw</strong>
+            <small style={{ fontSize: '0.75rem', color: '#0f766e', display: 'block', marginTop: '0.2rem' }}>
               DL & RC Mandatory
             </small>
           </label>

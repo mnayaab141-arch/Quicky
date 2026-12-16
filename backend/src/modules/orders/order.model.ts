@@ -464,6 +464,7 @@ const returnRequestSchema = new Schema(
     eligibleAmountPaise: { type: Number, min: 0 },
     returnAllowedSnapshot: { type: Boolean, default: false },
     requestType: { type: String, enum: ['return', 'complaint'], default: 'complaint' },
+    returnChannel: { type: String, enum: ['app', 'physical_store'], default: 'app' },
     status: {
       type: String,
       enum: [

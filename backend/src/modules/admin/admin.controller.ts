@@ -10,8 +10,6 @@ import { Product } from '../catalog/product.model.js';
 import { User } from '../auth/user.model.js';
 import { DeliveryPartner } from '../../models/DeliveryPartner.js';
 import { DeliveryPartnerApplication } from '../cityAdmin/deliveryPartnerApplication.model.js';
-import { Seller } from '../../models/Seller.js';
-import { SellerApplication } from '../seller/sellerApplication.model.js';
 import { PayoutRecord } from '../superAdmin/payoutRecord.model.js';
 import { PenaltyLedger } from '../orders/penaltyLedger.model.js';
 import { resolveSuperAdminBankAccount } from '../superAdmin/settlementPayout.controller.js';
@@ -109,6 +107,9 @@ export const getCustomer: RequestHandler = async (req, res) => {
 export const updateCustomerRole: RequestHandler = async (req, res) => {
   const { userId } = z.object({ userId: z.string().regex(/^[a-f\d]{24}$/i) }).parse(req.params);
   const { role } = z.object({ role: z.enum(['customer', 'staff', 'seller', 'delivery_partner']) }).strict().parse(req.body);
+  if (role === 'seller') {
+    throw new AppError(403, 'CITY_ADMIN_ONLY', 'Only the assigned City Admin can add and onboard new sellers.');
+  }
   const actorId = authenticatedUserId(req);
   if (userId === actorId) throw new AppError(400, 'INVALID_REQUEST', 'You cannot change your own role.');
   const session = await mongoose.startSession();
@@ -120,9 +121,6 @@ export const updateCustomerRole: RequestHandler = async (req, res) => {
 
       const assignedCity = existing.assignedCity || 'Damoh';
       const updateData: Record<string, unknown> = { role };
-      if (role === 'seller' && !existing.assignedCity) {
-        updateData.assignedCity = assignedCity;
-      }
 
       const updated = await User.findOneAndUpdate(
         { _id: userId, role: { $in: ['customer', 'staff', 'seller', 'delivery_partner'] } },
@@ -130,82 +128,6 @@ export const updateCustomerRole: RequestHandler = async (req, res) => {
         { new: true, session },
       ).select('phoneE164 name role status assignedCity email');
       if (!updated) throw new AppError(404, 'NOT_FOUND', 'Customer not found.');
-
-      if (role === 'seller') {
-        const sellerName = updated.name || 'Artisan Seller';
-        await Seller.findOneAndUpdate(
-          { userId: updated._id },
-          {
-            $setOnInsert: {
-              userId: updated._id,
-              status: 'ACTIVE',
-              stepCompleted: 4,
-              isOnboardingComplete: true,
-              taxDetails: {
-                hasGst: false,
-                panNumber: 'ABCDE1234F',
-                businessName: sellerName,
-                email: updated.email || 'seller@quicky.org',
-              },
-              pickupAddress: {
-                streetAddress: 'Main Market Hub',
-                locality: assignedCity,
-                city: assignedCity,
-                state: 'Madhya Pradesh',
-                pincode: '470661',
-              },
-              bankDetails: {
-                accountHolderName: sellerName,
-                bankName: 'State Bank of India (SBI)',
-                accountNumber: '48219012345',
-                ifscCode: 'SBIN0000364',
-                accountType: 'SAVINGS',
-              },
-              supplierDetails: {
-                shgCode: 'MP-DMH-1042',
-                shgName: sellerName,
-                shgLeaderName: sellerName,
-                numberOfMembers: 10,
-                category: 'HANDICRAFT',
-                district: assignedCity,
-                isFoodSeller: false,
-              },
-            },
-          },
-          { upsert: true, new: true, session },
-        );
-
-        await SellerApplication.findOneAndUpdate(
-          {
-            $or: [
-              { sellerId: updated._id },
-              { phoneE164: updated.phoneE164 },
-            ],
-          },
-          {
-            $set: {
-              sellerId: updated._id,
-              phoneE164: updated.phoneE164,
-              city: assignedCity,
-              status: 'approved',
-              reviewedAt: new Date(),
-            },
-            $setOnInsert: {
-              shgName: sellerName,
-              representative: sellerName,
-              registeredAddress: `Main Market Hub, ${assignedCity}`,
-              primaryCategoryId: 'art-crafts',
-              primaryCategoryName: 'Art & Handicrafts',
-              primarySubcategoryId: 'handicrafts',
-              primarySubcategoryName: 'Handicrafts',
-              primaryProductType: 'Artisan Crafts',
-              primaryClassificationStatus: 'classified',
-              fssaiStatus: 'not_required',
-            },
-          },
-          { upsert: true, new: true, session },
-        );
-      }
 
       await AuditLog.create([{
         actorId,

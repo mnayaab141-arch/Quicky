@@ -589,8 +589,9 @@ export function QuickyProfilePage({ forceOnboarding = false }: { forceOnboarding
 
   const isSuspendedDeliveryPartner = user.role === 'delivery_partner' && !hasActiveDeliveryPortalAccess(user);
   const effectiveHubRole = isSuspendedDeliveryPartner ? 'customer' : user.role;
-  const hubPath = effectiveHubRole !== 'customer' ? workspacePathForRole(effectiveHubRole, user) : '/seller';
-  const hubLabel = effectiveHubRole !== 'customer' ? `${effectiveHubRole.replace(/_/g, ' ')} Hub` : 'Seller Hub';
+  const hasOperationalHub = effectiveHubRole !== 'customer';
+  const hubPath = hasOperationalHub ? workspacePathForRole(effectiveHubRole, user) : '';
+  const hubLabel = hasOperationalHub ? `${effectiveHubRole.replace(/_/g, ' ')} Hub` : '';
 
   return (
     <div className="q-page">
@@ -962,15 +963,17 @@ export function QuickyProfilePage({ forceOnboarding = false }: { forceOnboarding
             </div>
           </div>
 
-          {/* Utility Row: Seller Hub | Support & Help */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', paddingTop: '0.15rem', fontSize: '0.78rem', color: 'var(--q-text-muted)' }}>
-            <Link
-              to={hubPath}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', color: 'var(--q-text-body)', textDecoration: 'none', fontWeight: 600, textTransform: 'capitalize' }}
-            >
-              <Store size={14} />
-              <span>{hubLabel}</span>
-            </Link>
+          {/* Utility Row: Operational Hub (only for non-customer roles) | Support & Help */}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: hasOperationalHub ? 'space-between' : 'flex-end', gap: '0.75rem', paddingTop: '0.15rem', fontSize: '0.78rem', color: 'var(--q-text-muted)' }}>
+            {hasOperationalHub && (
+              <Link
+                to={hubPath}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', color: 'var(--q-text-body)', textDecoration: 'none', fontWeight: 600, textTransform: 'capitalize' }}
+              >
+                <Store size={14} />
+                <span>{hubLabel}</span>
+              </Link>
+            )}
 
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.85rem' }}>
               <Link

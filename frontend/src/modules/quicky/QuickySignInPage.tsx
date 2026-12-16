@@ -401,12 +401,8 @@ export function QuickySignInPage({ theme }: QuickySignInPageProps) {
 
           <p style={{ marginTop: '1.25rem', fontSize: '0.78rem', color: 'var(--q-text-muted)', lineHeight: 1.5 }}>
             {authMethod === 'phone'
-              ? 'New customers complete their profile details right after verification. Selling locally? '
-              : 'New to Quicky? Sign in with your mobile number first to create your account. Selling locally? '}
-            <Link to="/seller/apply" style={{ color: 'var(--q-purple)', fontWeight: 700 }}>
-              Apply as a Seller
-            </Link>
-            .
+              ? 'New customers complete their profile details right after verification.'
+              : 'New to Quicky? Sign in with your mobile number first to create your account.'}
           </p>
         </div>
 

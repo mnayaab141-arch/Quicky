@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { HelpCircle, MessageCircle, Phone, Store } from 'lucide-react';
+import { HelpCircle, MessageCircle, Phone } from 'lucide-react';
 import { api } from '../../api';
 import { QuickyLogo } from './QuickyLogo';
 import { QUICKY_PRIMARY_CATEGORIES } from './quickyCategories';
@@ -47,10 +47,6 @@ export function QuickyFooter({ theme = 'light' }: { theme?: string }) {
           <p style={{ margin: '0 0 0.85rem', fontSize: '0.88rem', lineHeight: 1.6, maxWidth: 280 }}>
             Your hyperlocal marketplace connecting you with trusted neighborhood shops—combined multi-shop orders with one doorstep delivery.
           </p>
-          <Link to="/seller/apply" className="q-btn q-btn-secondary q-btn-sm">
-            <Store size={14} aria-hidden="true" />
-            <span>Sell on Quicky</span>
-          </Link>
         </div>
 
         <div>
@@ -88,7 +84,6 @@ export function QuickyFooter({ theme = 'light' }: { theme?: string }) {
             <li><Link to="/seller-policies">Seller Policies</Link></li>
             <li><Link to="/terms">Terms &amp; Conditions</Link></li>
             <li><Link to="/privacy">Privacy Policy</Link></li>
-            <li><Link to="/seller/apply">Seller Registration</Link></li>
           </ul>
         </div>
 

@@ -70,7 +70,7 @@ export function QuickyAboutPage() {
       </div>
       <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
         <Link to="/shop" className="q-btn q-btn-primary">Shop Local Products</Link>
-        <Link to="/seller/apply" className="q-btn q-btn-secondary">Register Your Local Shop</Link>
+        <Link to="/contact" className="q-btn q-btn-secondary">Contact City Support</Link>
       </div>
     </InfoPageShell>
   );
@@ -217,7 +217,7 @@ export function QuickyReturnsPolicyPage() {
         <div><strong>Return Pickup Fee:</strong> ₹10 up to 3 km, plus ₹5 per started kilometre beyond 3 km. Delivery fees from the original completed delivery are non-refundable.</div>
         <div><strong>Seller-Fault Returns:</strong> Customer receives <strong>100% of the eligible product amount paid</strong>. Seller bears the return pickup fee.</div>
         <div><strong>Customer-Fault Returns:</strong> Customer refund is <em>Eligible Product Amount Paid − Return Pickup Fee − ₹5 Quicky commission</em>.</div>
-        <div><strong>Direct Physical Shop Returns (Outside Quicky):</strong> Customers may return a product directly at the Seller&apos;s physical shop with the Quicky bill. If accepted, the Seller must refund the <strong>full actual amount paid by the Customer (including Quicky commission)</strong> directly outside Quicky (see Section 6 below).</div>
+        <div><strong>Direct Physical Store Returns (Outside Quicky App):</strong> If you physically visit the Seller&apos;s store to return a product with the Quicky bill and the Seller accepts it, you will <strong>only receive the amount after deducting Quicky commission</strong>. <strong>Quicky commission is reversed only when you return the product via the Quicky app</strong> (see Section 6 below).</div>
         <div><strong>Lost or Damaged Parcel at Hub:</strong> Quicky bears responsibility—paying the Customer for prepaid orders or compensating the Seller for unpaid/COD orders via Quicky Support.</div>
       </section>
 
@@ -245,15 +245,15 @@ export function QuickyReturnsPolicyPage() {
           <li>The Seller physically verifies the product, selected variant, full purchased quantity, and condition.</li>
           <li>The Seller handles the return directly with the Customer.</li>
           <li>
-            If the Seller accepts the return, the Seller must refund the <strong>full actual amount paid by the Customer for that product through Quicky</strong>.
+            If the Seller accepts the return directly at the store, the Customer will receive <strong>only the amount after deducting Quicky commission</strong> (i.e., the Product Amount Before Quicky Commission / Seller&apos;s net product share shown on the bill).
           </li>
           <li>
-            <strong>Commission Inclusion Rule:</strong> The refund must include the Quicky commission charged on that product. The Seller must <strong>not</strong> calculate the refund using only the net amount received after commission deduction.
+            <strong>App-Only Commission Reversal Rule:</strong> Quicky commission is <strong>not</strong> reversed or refunded on physical store returns. <strong>Quicky commission is reversed ONLY when the product is returned through the Quicky app.</strong>
           </li>
         </ol>
 
         <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', maxWidth: '460px', borderCollapse: 'collapse', fontSize: '0.86rem', border: '1px solid var(--q-border)' }}>
+          <table style={{ width: '100%', maxWidth: '480px', borderCollapse: 'collapse', fontSize: '0.86rem', border: '1px solid var(--q-border)' }}>
             <thead>
               <tr style={{ background: 'var(--q-surface-muted)' }}>
                 <th style={{ padding: '0.5rem 0.75rem', textAlign: 'left', color: 'var(--q-text-heading)', borderBottom: '1px solid var(--q-border)' }}>Particular</th>
@@ -262,20 +262,16 @@ export function QuickyReturnsPolicyPage() {
             </thead>
             <tbody>
               <tr>
-                <td style={{ padding: '0.45rem 0.75rem', borderBottom: '1px solid var(--q-border)' }}>Product amount before Quicky commission</td>
-                <td style={{ padding: '0.45rem 0.75rem', textAlign: 'right', borderBottom: '1px solid var(--q-border)' }}>₹100</td>
-              </tr>
-              <tr>
-                <td style={{ padding: '0.45rem 0.75rem', borderBottom: '1px solid var(--q-border)' }}>Quicky commission charged</td>
-                <td style={{ padding: '0.45rem 0.75rem', textAlign: 'right', borderBottom: '1px solid var(--q-border)' }}>₹12</td>
-              </tr>
-              <tr>
                 <td style={{ padding: '0.45rem 0.75rem', borderBottom: '1px solid var(--q-border)' }}>Actual amount paid by Customer</td>
                 <td style={{ padding: '0.45rem 0.75rem', textAlign: 'right', borderBottom: '1px solid var(--q-border)' }}>₹112</td>
               </tr>
+              <tr>
+                <td style={{ padding: '0.45rem 0.75rem', borderBottom: '1px solid var(--q-border)' }}>Quicky commission deducted (not reversed on store visit)</td>
+                <td style={{ padding: '0.45rem 0.75rem', textAlign: 'right', borderBottom: '1px solid var(--q-border)' }}>−₹12</td>
+              </tr>
               <tr style={{ background: 'var(--q-surface-muted)', fontWeight: 800, color: 'var(--q-text-heading)' }}>
-                <td style={{ padding: '0.5rem 0.75rem' }}>Amount Seller must refund</td>
-                <td style={{ padding: '0.5rem 0.75rem', textAlign: 'right' }}>₹112</td>
+                <td style={{ padding: '0.5rem 0.75rem' }}>Refund on Physical Store Visit (After Quicky Commission)</td>
+                <td style={{ padding: '0.5rem 0.75rem', textAlign: 'right' }}>₹100</td>
               </tr>
             </tbody>
           </table>
@@ -285,16 +281,16 @@ export function QuickyReturnsPolicyPage() {
           <strong>Product-wise Commission Disclosure on Bills:</strong>
           <ul style={{ margin: '0.35rem 0 0', paddingLeft: '1.2rem', display: 'grid', gap: '0.3rem' }}>
             <li>
-              <strong>Customer Bill:</strong> Displays product name, selected variant, quantity, product amount before Quicky commission, Quicky commission charged on that product, and final amount paid by the Customer. Commission is shown separately for transparency — it is <strong>already included</strong> in the final amount payable and is <strong>not</strong> collected a second time.
+              <strong>Customer Bill:</strong> Displays product name, selected variant, quantity, product amount before Quicky commission (physical store return value), Quicky commission charged on that product, and final amount paid by the Customer. Commission is shown separately for transparency — it is <strong>already included</strong> in the final amount payable and is <strong>not</strong> collected a second time.
             </li>
             <li>
-              <strong>Seller Bill:</strong> Displays product name, selected variant, quantity, product amount before commission, applicable Quicky commission rate, exact Quicky commission amount charged, and net amount payable to the Seller.
+              <strong>Seller Bill:</strong> Displays product name, selected variant, quantity, product amount before commission, applicable Quicky commission rate, exact Quicky commission amount charged, and net amount payable to the Seller (which equals the physical store return refund amount).
             </li>
           </ul>
         </div>
 
         <div>
-          <strong>Important Separation of Responsibilities:</strong> Quicky displays commission transparently on Customer and Seller bills and deducts commission according to its commission policy. For a Direct Physical Shop Return, the Customer and Seller handle the entire physical return and refund directly outside Quicky — there is <strong>no Quicky app entry, return request, status update, recordkeeping, City Admin intervention, Delivery Partner pickup, Quicky refund execution, or commission reimbursement to the Seller</strong>.
+          <strong>Important Separation of Responsibilities:</strong> Quicky displays commission transparently on Customer and Seller bills and reverses commission <strong>only when a return is completed through the Quicky app</strong>. For a Direct Physical Store Return, the Customer and Seller handle the physical return directly outside Quicky — the Customer receives only the amount after deducting Quicky commission, and there is <strong>no Quicky app entry, return request, status update, City Admin intervention, Delivery Partner pickup, Quicky refund execution, or commission reversal</strong>.
         </div>
       </section>
 
@@ -309,8 +305,8 @@ const SELLER_POLICY_SECTIONS: Array<{ title: string; bullets: string[] }> = [
   {
     title: '1. Seller Registration and Account Policy',
     bullets: [
-      'Sellers can register through self-registration or City Admin onboarding.',
-      'Self-registered Sellers must be approved by City Admin before activation.',
+      'New Sellers are verified and onboarded exclusively by the assigned City Admin.',
+      'Public self-registration for Sellers is not available; local shopkeepers must contact their City Admin to join Quicky.',
       'One registered mobile number can have one Seller account/shop.',
       'A unified Quicky account can have both Customer and Seller roles.',
       'Sellers must provide accurate personal, shop and business information.',
@@ -402,7 +398,7 @@ const SELLER_POLICY_SECTIONS: Array<{ title: string; bullets: string[] }> = [
       'Refund is processed after Seller receipt and City Admin final verification.',
       'Seller-fault returns are charged to the Seller under the confirmed return policy.',
       'Customer-fault returns have the confirmed pickup-fee and ₹5 Quicky commission deductions.',
-      'Direct Physical Shop Return (Outside Quicky): When a Customer returns a product directly at the Seller’s physical shop and the Seller accepts it, the Seller must independently refund the full actual amount paid by the Customer for that product through Quicky (including Quicky commission — e.g., ₹100 before commission + ₹12 commission = ₹112 refund), not merely the net amount received after commission. Quicky does not participate in, record, execute, or reimburse Seller commission for Direct Physical Shop Returns.',
+      'Direct Physical Store Return (Outside Quicky App): When a Customer physically visits the Seller’s store to return a product and the Seller accepts it, the Seller refunds only the amount after deducting Quicky commission (e.g., Customer paid ₹112 with ₹12 Quicky commission → ₹100 refund at store). Quicky commission is reversed ONLY when the product is returned via the Quicky app — never for physical/offline store returns.',
     ],
   },
   {
@@ -421,7 +417,7 @@ const SELLER_POLICY_SECTIONS: Array<{ title: string; bullets: string[] }> = [
     title: '10. Seller Settlement Policy',
     bullets: [
       'Seller commission and applicable adjustments are calculated at item level.',
-      'Returned or cancelled items reverse applicable commission and commission GST.',
+      'Items returned via the Quicky app (or cancelled) reverse applicable Quicky commission and commission GST; physical store returns handled outside the Quicky app do NOT reverse Quicky commission.',
       'Retained products keep their commission.',
       'If a Seller has already received payment for a returned item, the net payout becomes a negative adjustment against future settlements.',
       'Seller settlement timing is T+3; the exact settlement trigger is pending final specification.',
@@ -496,8 +492,8 @@ export function QuickySellerPoliciesPage() {
       <SellerPoliciesContent />
 
       <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
-        <Link to="/seller/apply" className="q-btn q-btn-primary">Register as a Seller</Link>
-        <Link to="/seller" className="q-btn q-btn-secondary">Open Seller Portal</Link>
+        <Link to="/help" className="q-btn q-btn-primary">Contact City Admin Hub</Link>
+        <Link to="/" className="q-btn q-btn-secondary">Back to Quicky Home</Link>
       </div>
     </InfoPageShell>
   );

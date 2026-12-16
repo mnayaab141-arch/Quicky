@@ -9,6 +9,8 @@ let computeSellerSettlement: typeof import('../src/modules/superAdmin/settlement
 let computePartnerSettlement: typeof import('../src/modules/superAdmin/settlementCalculator.js').computePartnerSettlement;
 let computePlatformRevenueSummary: typeof import('../src/modules/superAdmin/settlementCalculator.js').computePlatformRevenueSummary;
 let resolveReturnFault: typeof import('../src/modules/superAdmin/settlementCalculator.js').resolveReturnFault;
+let computeDirectPhysicalShopReturnRefund: typeof import('../src/modules/orders/returnPolicy.js').computeDirectPhysicalShopReturnRefund;
+let generateReceiptPdfBuffer: typeof import('../src/modules/orders/receiptPdf.service.js').generateReceiptPdfBuffer;
 
 beforeAll(async () => {
   process.env.NODE_ENV = 'test';
@@ -27,6 +29,8 @@ beforeAll(async () => {
     computePlatformRevenueSummary,
     resolveReturnFault,
   } = await import('../src/modules/superAdmin/settlementCalculator.js'));
+  ({ computeDirectPhysicalShopReturnRefund } = await import('../src/modules/orders/returnPolicy.js'));
+  ({ generateReceiptPdfBuffer } = await import('../src/modules/orders/receiptPdf.service.js'));
 });
 
 describe('Super Admin Financials, Remuneration & Bank Resolution (Quicky PRD)', () => {
@@ -430,5 +434,169 @@ describe('Super Admin Financials, Remuneration & Bank Resolution (Quicky PRD)', 
     // Explicit City Admin seller_fault arbitration overrides changed_mind reason code
     expect(resolveReturnFault({ reasonCode: 'changed_mind', arbitration: { faultAttribution: 'seller_fault' } })).toBe('seller');
     expect(resolveReturnFault({ reasonCode: 'damaged', arbitration: { faultAttribution: 'customer_fault' } })).toBe('customer');
+  });
+
+  it('retains Quicky commission on physical store returns and reverses commission ONLY on in-app returns', () => {
+    const directStoreCalc = computeDirectPhysicalShopReturnRefund(11_200, 1_200);
+    expect(directStoreCalc.paidAmountPaise).toBe(11_200);
+    expect(directStoreCalc.quickyCommissionRetainedPaise).toBe(1_200);
+    expect(directStoreCalc.refundableAmountPaise).toBe(10_000);
+    expect(directStoreCalc.commissionReversed).toBe(false);
+
+    const sellerId = new mongoose.Types.ObjectId();
+    const prodId = new mongoose.Types.ObjectId();
+
+    const physicalStoreReturnOrder = {
+      _id: new mongoose.Types.ObjectId(),
+      orderReference: 'QKY-TEST-STORE-RET',
+      fulfilmentStatus: 'delivered',
+      paymentStatus: 'confirmed',
+      deliveryFeePaise: 2_000,
+      deliveryPartnerPayoutPaise: 1_500,
+      createdAt: new Date(),
+      items: [{ productId: prodId, sellerId, productName: 'Cotton Kurta', lineTotalPaise: 11_200, commissionPaise: 1_200, quantity: 1 }],
+      returnRequests: [
+        {
+          _id: new mongoose.Types.ObjectId(),
+          productId: prodId,
+          sellerId,
+          eligibleAmountPaise: 11_200,
+          returnChannel: 'physical_store' as const,
+          status: 'refund_completed',
+          arbitration: { decision: 'approved', faultAttribution: 'seller_fault' },
+        },
+      ],
+    };
+
+    const sellerOnPhysical = computeSellerSettlement({
+      sellerId: String(sellerId),
+      orders: [physicalStoreReturnOrder],
+      penalties: [],
+      disbursedPayouts: [],
+    });
+    const revOnPhysical = computePlatformRevenueSummary({
+      orders: [physicalStoreReturnOrder],
+      penalties: [],
+    });
+
+    // Quicky commission is NOT reversed for physical store returns; Seller receives ₹100 (and refunds ₹100 at store)
+    expect(sellerOnPhysical.reversedCommissionPaise).toBe(0);
+    expect(sellerOnPhysical.commissionDeductionsPaise).toBe(1_200);
+    expect(sellerOnPhysical.netLockedPayablePaise).toBe(10_000);
+    expect(revOnPhysical.productCommissionsPaise).toBe(1_200);
+
+    // Same return done via Quicky app DOES reverse Quicky commission
+    const appReturnOrder = {
+      ...physicalStoreReturnOrder,
+      _id: new mongoose.Types.ObjectId(),
+      orderReference: 'QKY-TEST-APP-RET',
+      fulfilmentStatus: 'refund_completed',
+      paymentStatus: 'refunded',
+      returnRequests: [
+        {
+          ...physicalStoreReturnOrder.returnRequests[0]!,
+          returnChannel: 'app' as const,
+        },
+      ],
+    };
+    const sellerOnApp = computeSellerSettlement({
+      sellerId: String(sellerId),
+      orders: [appReturnOrder],
+      penalties: [],
+      disbursedPayouts: [],
+    });
+    const revOnApp = computePlatformRevenueSummary({
+      orders: [appReturnOrder],
+      penalties: [],
+    });
+
+    expect(sellerOnApp.reversedCommissionPaise).toBe(1_200);
+    expect(sellerOnApp.commissionDeductionsPaise).toBe(0);
+    expect(revOnApp.productCommissionsPaise).toBe(0);
+  });
+
+  it('prints the physical store return commission-deduction notice on Customer and Seller PDF bills', () => {
+    const baseItem = {
+      productName: 'Cotton Kurta',
+      quantity: 1,
+      unitPricePaise: 11_200,
+      discountPaise: 0,
+      gstRate: 0,
+      cgstPaise: 0,
+      sgstPaise: 0,
+      igstPaise: 0,
+      lineTotalPaise: 11_200,
+      amountBeforeCommissionPaise: 10_000,
+      commissionRatePercent: 12,
+      commissionPaise: 1_200,
+      sellerNetPayablePaise: 10_000,
+      physicalStoreReturnRefundPaise: 10_000,
+    };
+
+    const customerPdf = generateReceiptPdfBuffer({
+      documentNumber: 'QKY-RCP-2026-0001',
+      documentType: 'ORDER_RECEIPT',
+      documentTitle: 'Quicky Order Receipt',
+      documentSubtitle: 'Consolidated Customer Bill',
+      issuedAt: new Date().toISOString(),
+      brand: { name: 'Quicky', supportPhone: '+91 76270-49855', supportEmail: 'support@quicky.in' },
+      order: {
+        orderReference: 'QKY-2026-0001',
+        placedAt: new Date().toISOString(),
+        customerName: 'Asha Verma',
+        customerPhone: '+919876543210',
+        deliveryAddress: 'Civil Ward, Damoh',
+        fulfilmentMethod: 'delivery',
+        paymentMethod: 'upi',
+        paymentStatus: 'confirmed',
+        orderStatus: 'delivered',
+      },
+      sellers: [
+        {
+          sellerId: '507f1f77bcf86cd799439011',
+          shopName: 'Damoh Looms',
+          hasGst: false,
+          taxStatusLabel: 'Non-GST Small Supplier',
+          subtotalPaise: 11_200,
+          taxPaise: 0,
+          totalBeforeCommissionPaise: 10_000,
+          totalCommissionPaise: 1_200,
+          totalSellerNetPayablePaise: 10_000,
+          totalPhysicalStoreReturnRefundPaise: 10_000,
+          items: [baseItem],
+        },
+      ],
+      summary: {
+        subtotalPaise: 11_200,
+        totalBeforeCommissionPaise: 10_000,
+        totalCommissionPaise: 1_200,
+        totalSellerNetPayablePaise: 10_000,
+        totalPhysicalStoreReturnRefundPaise: 10_000,
+        totalDiscountPaise: 0,
+        totalTaxPaise: 0,
+        cgstPaise: 0,
+        sgstPaise: 0,
+        igstPaise: 0,
+        deliveryFeePaise: 2_000,
+        otherChargesPaise: 0,
+        totalPayablePaise: 13_200,
+        amountPaidPaise: 13_200,
+        outstandingPaise: 0,
+      },
+      payment: {
+        methodLabel: 'Prepaid UPI',
+        statusLabel: 'Paid',
+        isConfirmed: true,
+        note: 'Paid online.',
+      },
+      disclaimer:
+        'Direct Physical Store Return: If you physically visit the store to return a product, you will only receive the amount after deducting Quicky commission. Quicky commission is reversed only when you return the product via the Quicky app.',
+      taxComplianceNotes: [],
+    }).toString('utf8');
+
+    expect(customerPdf).toContain('amount after deducting Quicky commission');
+    expect(customerPdf).toContain('reversed ONLY when you return the product via the Quicky app');
+    expect(customerPdf).toContain('Physical Store Return Refund');
+    expect(customerPdf).not.toContain('FULL actual amount');
   });
 });

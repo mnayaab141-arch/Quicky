@@ -240,7 +240,7 @@ export const CityAdminPartnerDetailModal: React.FC<CityAdminPartnerDetailModalPr
               <div style={gridStyle}>
                 {fieldLabel('Identity Doc', data.details?.identityDocType ? `${data.details.identityDocType} (${data.details.identityDocNumberMasked || 'Recorded'})` : '')}
                 {fieldLabel('Address Proof', data.details?.addressProofType)}
-                {fieldLabel('Vehicle Type', data.details?.vehicleType)}
+                {fieldLabel('Vehicle Type', data.details?.vehicleType === 'E_RICKSHAW' ? 'E-Rickshaw' : data.details?.vehicleType)}
                 {fieldLabel('Vehicle RC Number', data.details?.vehicleRcNumber)}
                 {fieldLabel('Driving Licence', data.details?.dlNumber)}
                 {fieldLabel('DL Validity', data.details?.dlExpiryDate)}

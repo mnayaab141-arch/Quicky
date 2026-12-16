@@ -24,6 +24,24 @@ export function computeReturnRefund(eligibleAmountPaise: number, distanceKm: num
   };
 }
 
+/**
+ * Direct Physical Store Return (Offline / Outside Quicky App):
+ * Quicky commission is NOT reversed on physical store visits — commission is reversed ONLY when
+ * the product is returned through the Quicky app. Therefore, if a Customer physically visits the
+ * store to return a product and the Seller accepts it, the Customer receives ONLY the amount after
+ * deducting Quicky commission (equal to the Seller's net product share).
+ */
+export function computeDirectPhysicalShopReturnRefund(paidAmountPaise: number, commissionPaise: number) {
+  const safePaid = Math.max(0, Math.round(paidAmountPaise || 0));
+  const quickyCommissionRetainedPaise = Math.max(0, Math.min(safePaid, Math.round(commissionPaise || 0)));
+  return {
+    paidAmountPaise: safePaid,
+    quickyCommissionRetainedPaise,
+    refundableAmountPaise: Math.max(0, safePaid - quickyCommissionRetainedPaise),
+    commissionReversed: false as const,
+  };
+}
+
 export const ORDINARY_RETURN_REASONS = new Set(['changed_mind', 'size_fit']);
 export const COMPLAINT_REASONS = new Set([
   'damaged',
