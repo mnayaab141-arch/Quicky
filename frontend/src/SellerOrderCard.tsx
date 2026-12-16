@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import type { ReactNode } from 'react';
 import { api, resolveProductImageUrl } from './api';
 import type { SellerOrder } from './types';
@@ -232,6 +232,13 @@ export function SellerOrderCard({
   const [rejectValidationError, setRejectValidationError] = useState('');
   const [rejectSubmitting, setRejectSubmitting] = useState(false);
   const [zoomedImageUrl, setZoomedImageUrl] = useState<string | null>(null);
+  const [resolvedPartner, setResolvedPartner] = useState<{ name: string; phoneE164?: string } | null>(null);
+  const handlePartnerResolved = useCallback((partner: { name: string; phoneE164: string } | null) => {
+    if (partner?.name) {
+      setResolvedPartner((prev) => (prev?.name === partner.name ? prev : partner));
+    }
+  }, []);
+  const effectivePartnerName = order.deliveryPartner?.name || resolvedPartner?.name;
 
   const badge = SELLER_STAGE_BADGE[order.fulfilmentStatus] ?? {
     code: order.fulfilmentStatus.toUpperCase(),
@@ -1492,17 +1499,17 @@ export function SellerOrderCard({
                 gap: '0.5rem',
                 padding: '0.5rem 0.95rem',
                 borderRadius: '999px',
-                background: order.deliveryPartner?.name ? '#dbeafe' : '#fef3c7',
-                color: order.deliveryPartner?.name ? '#1e40af' : '#92400e',
-                border: `1.5px solid ${order.deliveryPartner?.name ? '#60a5fa' : '#f59e0b'}`,
+                background: effectivePartnerName ? '#dbeafe' : '#fef3c7',
+                color: effectivePartnerName ? '#1e40af' : '#92400e',
+                border: `1.5px solid ${effectivePartnerName ? '#60a5fa' : '#f59e0b'}`,
                 fontWeight: 700,
                 fontSize: '0.85rem',
               }}
             >
-              <span>{order.deliveryPartner?.name ? '🚚' : '⏳'}</span>
+              <span>{effectivePartnerName ? '🚚' : '⏳'}</span>
               <span>
-                {order.deliveryPartner?.name
-                  ? `Partner Dispatched (${order.deliveryPartner.name}) · Pickup ETA ~${etaMinutes} mins`
+                {effectivePartnerName
+                  ? `Partner Dispatched (${effectivePartnerName}) · Pickup ETA ~${etaMinutes} mins`
                   : 'Waiting for City Admin to Dispatch Partner'}
               </span>
             </div>
@@ -1568,7 +1575,13 @@ export function SellerOrderCard({
         </div>
       </footer>
       {['ready_for_pickup', 'delivery_partner_assigned', 'out_for_pickup'].includes(order.fulfilmentStatus) && (
-        <SellerHandoverPanel orderId={order._id} onUpdated={() => {}} />
+        <SellerHandoverPanel
+          orderId={order._id}
+          onUpdated={() => {
+            void onOrderUpdated?.();
+          }}
+          onPartnerResolved={handlePartnerResolved}
+        />
       )}
       {/* Meesho 2-in-1 Shipping Label & Tax Invoice Modal */}
       {showSlip && (

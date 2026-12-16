@@ -56,7 +56,10 @@
   font-family: var(--q-font-sans);
   --surface: var(--qs-surface);
   --surface-subtle: var(--qs-surface-soft);
+  --bg-subtle: var(--qs-surface-soft);
+  --border: var(--qs-border-strong);
   --text: var(--qs-text);
+  --text-muted: var(--qs-text-muted);
   --muted: var(--qs-text-muted);
   --brand: var(--qs-purple);
 }
@@ -360,6 +363,68 @@
   align-items: flex-end;
 }
 
+.seller-handover-card {
+  margin-top: 0.75rem;
+  padding: 0.9rem;
+  border-radius: 12px;
+  background: var(--qs-surface-soft, #f8fafc);
+  color: var(--qs-text, #0f172a);
+  border: 1px solid var(--qs-border-strong, #cbd5e1);
+}
+
+.seller-handover-pin-code {
+  font-size: 1.05rem;
+  font-weight: 800;
+  letter-spacing: 0.15em;
+  padding: 0.18rem 0.55rem;
+  border-radius: 6px;
+  background: var(--qs-purple-soft, #ede9fe);
+  color: var(--qs-text, #4a0e4e);
+  border: 1px solid var(--qs-purple-border, #c4b5fd);
+}
+
+.seller-handover-msg {
+  font-size: 0.82rem;
+  font-weight: 700;
+  margin-top: 0.4rem;
+  padding: 0.4rem 0.65rem;
+  border-radius: 8px;
+  background: rgba(22, 163, 74, 0.14);
+  color: #15803d;
+  border: 1px solid rgba(34, 197, 94, 0.35);
+}
+
+:root[data-theme='dark'] .seller-handover-msg {
+  color: #86efac;
+}
+
+.seller-handover-err {
+  font-size: 0.82rem;
+  font-weight: 700;
+  margin-top: 0.4rem;
+  padding: 0.4rem 0.65rem;
+  border-radius: 8px;
+  background: rgba(220, 38, 38, 0.12);
+  color: #b91c1c;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+}
+
+:root[data-theme='dark'] .seller-handover-err {
+  color: #fca5a5;
+}
+
+.seller-handover-danger-btn {
+  font-size: 0.82rem;
+  color: #b91c1c !important;
+  border-color: #fca5a5 !important;
+}
+
+:root[data-theme='dark'] .seller-handover-danger-btn {
+  color: #fca5a5 !important;
+  background: rgba(220, 38, 38, 0.16) !important;
+  border-color: rgba(248, 113, 113, 0.55) !important;
+}
+
 .seller-handover-form {
   display: flex;
   align-items: center;
@@ -369,6 +434,13 @@
 
 .seller-handover-input {
   min-width: 200px;
+  background: var(--qs-input-bg, #ffffff);
+  color: var(--qs-input-text, #0f172a);
+  border: 1px solid var(--qs-border-strong, #cbd5e1);
+}
+
+.seller-handover-input::placeholder {
+  color: var(--qs-input-placeholder, #9ca3af);
 }
 
 .seller-handover-actions {
