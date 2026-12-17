@@ -182,20 +182,53 @@ export const api = {
   discovery: () => request<{ message: string; endpoints: string[]; health: string }>('/api/v1'),
   health: () => request<{ status: string }>('/health'),
   ready: () => request<{ status: string }>('/ready'),
-  sendOtp: (phone: string, channel: 'phone' | 'email' = 'phone', email?: string) =>
-    request<{ message: string; channel?: string; destination?: string }>('/api/auth/send-otp', {
+  sendOtp: (
+    phone: string,
+    channel: 'phone' | 'email' = 'phone',
+    email?: string,
+    purpose?: 'auth' | 'signup' | 'link_email' | 'change_phone' | 'cod_verification',
+  ) =>
+    request<{ message: string; channel?: string; destination?: string; expiresInSeconds?: number }>('/api/auth/send-otp', {
       method: 'POST',
-      body: JSON.stringify({ phone, channel, email }),
+      body: JSON.stringify({ phone, channel, email, ...(purpose ? { purpose } : {}) }),
     }),
-  requestOtp: (phone: string, channel: 'phone' | 'email' = 'phone', email?: string) =>
-    request<{ message: string; channel?: string; destination?: string }>('/api/auth/send-otp', {
+  requestOtp: (
+    phone: string,
+    channel: 'phone' | 'email' = 'phone',
+    email?: string,
+    purpose?: 'auth' | 'signup' | 'link_email' | 'change_phone' | 'cod_verification',
+  ) =>
+    request<{ message: string; channel?: string; destination?: string; expiresInSeconds?: number }>('/api/auth/send-otp', {
       method: 'POST',
-      body: JSON.stringify({ phone, channel, email }),
+      body: JSON.stringify({ phone, channel, email, ...(purpose ? { purpose } : {}) }),
     }),
-  verifyOtp: (phone: string, otp: string, channel: 'phone' | 'email' = 'phone', email?: string, signIn = false) =>
-    request<{ accessToken: string; token?: string; user: User; isNewUser?: boolean; verified?: boolean; message?: string }>('/api/auth/verify-otp', {
+  verifyOtp: (
+    phone: string,
+    otp: string,
+    channel: 'phone' | 'email' = 'phone',
+    email?: string,
+    signIn = false,
+    purpose?: 'auth' | 'signup' | 'link_email' | 'change_phone' | 'cod_verification',
+  ) =>
+    request<{
+      accessToken: string;
+      token?: string;
+      user: User;
+      isNewUser?: boolean;
+      verified?: boolean;
+      codVerificationToken?: string;
+      message?: string;
+    }>('/api/auth/verify-otp', {
       method: 'POST',
-      body: JSON.stringify({ phone, otp, code: otp, channel, email, ...(signIn ? { signIn: true } : {}) }),
+      body: JSON.stringify({
+        phone,
+        otp,
+        code: otp,
+        channel,
+        email,
+        ...(signIn ? { signIn: true } : {}),
+        ...(purpose ? { purpose } : {}),
+      }),
     }, false),
   firebaseLogin: (idToken: string, role = 'customer') => request<{ accessToken: string; token?: string; user: User }>('/api/v1/auth/firebase-login', { method: 'POST', body: JSON.stringify({ idToken, role }) }, false),
   emailRegister: (payload: { name: string; email: string; password: string; phone?: string }) =>

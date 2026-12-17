@@ -7,7 +7,7 @@ const otpChallengeSchema = new Schema(
     phoneE164: { type: String, trim: true },
     purpose: {
       type: String,
-      enum: ['auth', 'link_email', 'change_phone'],
+      enum: ['auth', 'signup', 'link_email', 'change_phone', 'cod_verification'],
       required: true,
       default: 'auth',
     },

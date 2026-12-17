@@ -55,6 +55,12 @@ export function QuickyCheckoutPage({ lines, onClearCart }: QuickyCheckoutPagePro
 
   const [customerName, setCustomerName] = useState(user?.name || '');
   const [paymentMethod, setPaymentMethod] = useState<PaymentChoice>('cash');
+  const [codEmail, setCodEmail] = useState(user?.email || '');
+  const [codOtp, setCodOtp] = useState('');
+  const [codOtpSent, setCodOtpSent] = useState(false);
+  const [codOtpBusy, setCodOtpBusy] = useState(false);
+  const [codVerificationToken, setCodVerificationToken] = useState<string | null>(null);
+  const [codOtpMsg, setCodOtpMsg] = useState('');
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -62,7 +68,54 @@ export function QuickyCheckoutPage({ lines, onClearCart }: QuickyCheckoutPagePro
 
   useEffect(() => {
     if (user?.name && !customerName) setCustomerName(user.name);
-  }, [user?.name, customerName]);
+    if (user?.email && !codEmail) setCodEmail(user.email);
+  }, [user?.name, user?.email, customerName, codEmail]);
+
+  const handleSendCodOtp = async () => {
+    const cleanEmail = codEmail.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setError('Enter a valid email address to receive your COD verification OTP.');
+      return;
+    }
+    setError('');
+    setCodOtpMsg('');
+    setCodOtpBusy(true);
+    try {
+      const res = await api.sendOtp('', 'email', cleanEmail, 'cod_verification');
+      setCodOtpSent(true);
+      setCodVerificationToken(null);
+      setCodOtpMsg(res.message || `6-digit COD verification OTP sent to ${cleanEmail} (valid for 5 minutes).`);
+    } catch (err) {
+      setError(displayQuickyError(err));
+    } finally {
+      setCodOtpBusy(false);
+    }
+  };
+
+  const handleVerifyCodOtp = async () => {
+    const cleanEmail = codEmail.trim().toLowerCase();
+    const cleanOtp = codOtp.trim();
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      setError('Enter the 6-digit numeric OTP sent to your email.');
+      return;
+    }
+    setError('');
+    setCodOtpMsg('');
+    setCodOtpBusy(true);
+    try {
+      const res = await api.verifyOtp('', cleanOtp, 'email', cleanEmail, false, 'cod_verification');
+      if (res.verified && res.codVerificationToken) {
+        setCodVerificationToken(res.codVerificationToken);
+        setCodOtpMsg('COD order verified via Email OTP.');
+      } else {
+        setError('Could not verify COD OTP. Please try again.');
+      }
+    } catch (err) {
+      setError(displayQuickyError(err));
+    } finally {
+      setCodOtpBusy(false);
+    }
+  };
 
   const loadCheckoutContext = async () => {
     if (!user) return;
@@ -343,6 +396,7 @@ export function QuickyCheckoutPage({ lines, onClearCart }: QuickyCheckoutPagePro
         fulfilmentMethod: 'delivery',
         paymentMethod,
         expectedDeliveryFeePaise: deliveryFeePaise,
+        ...(paymentMethod === 'cash' && codVerificationToken ? { codVerificationToken } : {}),
         items: checkoutItems.map((item) => ({
           productId: item.productId,
           ...(item.variantId ? { variantId: item.variantId } : {}),
@@ -680,24 +734,121 @@ export function QuickyCheckoutPage({ lines, onClearCart }: QuickyCheckoutPagePro
             )}
 
             {allowCash && (
-              <label
-                className={`q-payment-option ${paymentMethod === 'cash' ? 'selected' : ''}`}
-                style={{ padding: '0.8rem 0.95rem', borderRadius: 12, alignItems: 'center' }}
-              >
-                <input
-                  type="radio"
-                  name="paymentMethod"
-                  value="cash"
-                  checked={paymentMethod === 'cash'}
-                  onChange={() => setPaymentMethod('cash')}
-                />
-                <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
-                  <strong style={{ fontSize: '0.86rem' }}>Cash on Delivery (COD)</strong>
-                  <span style={{ fontSize: '0.68rem', fontWeight: 700, padding: '0.16rem 0.5rem', borderRadius: 9999, background: 'var(--q-pending-bg)', color: 'var(--q-pending)' }}>
-                    No Extra Charge
-                  </span>
-                </div>
-              </label>
+              <>
+                <label
+                  className={`q-payment-option ${paymentMethod === 'cash' ? 'selected' : ''}`}
+                  style={{ padding: '0.8rem 0.95rem', borderRadius: 12, alignItems: 'center' }}
+                >
+                  <input
+                    type="radio"
+                    name="paymentMethod"
+                    value="cash"
+                    checked={paymentMethod === 'cash'}
+                    onChange={() => setPaymentMethod('cash')}
+                  />
+                  <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    <strong style={{ fontSize: '0.86rem' }}>Cash on Delivery (COD)</strong>
+                    <span style={{ fontSize: '0.68rem', fontWeight: 700, padding: '0.16rem 0.5rem', borderRadius: 9999, background: 'var(--q-pending-bg)', color: 'var(--q-pending)' }}>
+                      No Extra Charge
+                    </span>
+                  </div>
+                </label>
+
+                {paymentMethod === 'cash' && (
+                  <div
+                    style={{
+                      padding: '0.8rem 0.9rem',
+                      borderRadius: 12,
+                      border: '1px solid var(--q-border)',
+                      background: 'var(--q-bg-subtle, rgba(148, 163, 184, 0.08))',
+                      display: 'grid',
+                      gap: '0.55rem',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      <strong style={{ fontSize: '0.8rem', color: 'var(--q-text-heading)' }}>
+                        COD Email OTP Verification
+                      </strong>
+                      {codVerificationToken && (
+                        <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#10b981' }}>
+                          ✓ Verified
+                        </span>
+                      )}
+                    </div>
+
+                    {!codVerificationToken && (
+                      <>
+                        <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                          <input
+                            type="email"
+                            value={codEmail}
+                            onChange={(e) => setCodEmail(e.target.value)}
+                            placeholder="Enter email for COD OTP"
+                            aria-label="Email for COD OTP"
+                            style={{
+                              flex: '1 1 180px',
+                              padding: '0.45rem 0.65rem',
+                              borderRadius: 8,
+                              border: '1px solid var(--q-border)',
+                              background: 'var(--q-surface)',
+                              color: 'var(--q-text-heading)',
+                              fontSize: '0.82rem',
+                            }}
+                          />
+                          <button
+                            type="button"
+                            disabled={codOtpBusy}
+                            onClick={() => void handleSendCodOtp()}
+                            className="q-btn-secondary"
+                            style={{ padding: '0.45rem 0.75rem', fontSize: '0.78rem', fontWeight: 700 }}
+                          >
+                            {codOtpBusy ? 'Sending…' : codOtpSent ? 'Resend OTP' : 'Send OTP'}
+                          </button>
+                        </div>
+
+                        {codOtpSent && (
+                          <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              maxLength={6}
+                              value={codOtp}
+                              onChange={(e) => setCodOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                              placeholder="6-digit OTP"
+                              aria-label="6-digit COD OTP"
+                              style={{
+                                flex: '1 1 130px',
+                                padding: '0.45rem 0.65rem',
+                                borderRadius: 8,
+                                border: '1px solid var(--q-border)',
+                                background: 'var(--q-surface)',
+                                color: 'var(--q-text-heading)',
+                                fontSize: '0.84rem',
+                                letterSpacing: '3px',
+                              }}
+                            />
+                            <button
+                              type="button"
+                              disabled={codOtpBusy || codOtp.length !== 6}
+                              onClick={() => void handleVerifyCodOtp()}
+                              className="q-btn-primary"
+                              style={{ padding: '0.45rem 0.8rem', fontSize: '0.78rem', fontWeight: 700 }}
+                            >
+                              {codOtpBusy ? 'Verifying…' : 'Verify OTP'}
+                            </button>
+                          </div>
+                        )}
+                      </>
+                    )}
+
+                    {codOtpMsg && (
+                      <p style={{ margin: 0, fontSize: '0.75rem', color: codVerificationToken ? '#10b981' : 'var(--q-text-muted)' }}>
+                        {codOtpMsg}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </>
             )}
 
             {allowDoorstepUpi && (

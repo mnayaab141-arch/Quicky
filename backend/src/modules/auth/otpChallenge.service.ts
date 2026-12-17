@@ -1,7 +1,8 @@
-import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { env } from '../../config/env.js';
 import { AppError } from '../../utils/AppError.js';
 import { logger } from '../../utils/logger.js';
+import { isMailerConfigured, sendMailStrict } from '../../utils/mailer.js';
 import { AuditLog } from '../audit/auditLog.model.js';
 import { isFixedLoginCodeAllowed } from './otpPreviewTestMode.js';
 import { OtpChallenge } from './otpChallenge.model.js';
@@ -9,7 +10,7 @@ import { otpProvider } from './otpProvider.js';
 import { User } from './user.model.js';
 
 export type OtpChannel = 'phone' | 'email';
-export type OtpPurpose = 'auth' | 'link_email' | 'change_phone';
+export type OtpPurpose = 'auth' | 'signup' | 'link_email' | 'change_phone' | 'cod_verification';
 
 const OTP_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const OTP_RESEND_COOLDOWN_MS = 30 * 1000; // 30 seconds
@@ -104,46 +105,89 @@ export function resetOtpLockoutsForTests(): void {
   otpLockoutStore.clear();
 }
 
-function isEmailProviderConfigured(): boolean {
-  return Boolean(process.env.RESEND_API_KEY?.trim());
+const COD_TOKEN_TTL_MS = 10 * 60 * 1000; // 10 minutes
+
+export function signCodVerificationToken(email: string): string {
+  const normalized = email.trim().toLowerCase();
+  const expiresAt = Date.now() + COD_TOKEN_TTL_MS;
+  const payload = `${normalized}|${expiresAt}`;
+  const sig = createHmac('sha256', env.JWT_ACCESS_SECRET).update(payload).digest('hex');
+  return Buffer.from(`${payload}|${sig}`, 'utf8').toString('base64url');
 }
 
-async function sendEmailOtpViaProvider(email: string, code: string): Promise<void> {
-  const resendKey = process.env.RESEND_API_KEY?.trim();
-  const fromEmail = process.env.EMAIL_FROM?.trim() || 'Quicky <no-reply@quicky.local>';
+export function verifyCodVerificationToken(token: string, expectedEmail?: string): { valid: boolean; email?: string } {
+  try {
+    const decoded = Buffer.from(token, 'base64url').toString('utf8');
+    const parts = decoded.split('|');
+    if (parts.length !== 3) return { valid: false };
+    const [email, expiresStr, sigHex] = parts;
+    if (!email || !expiresStr || !sigHex) return { valid: false };
+    const expiresAt = Number(expiresStr);
+    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return { valid: false };
+    if (expectedEmail && email !== expectedEmail.trim().toLowerCase()) return { valid: false };
+    const expectedSig = createHmac('sha256', env.JWT_ACCESS_SECRET).update(`${email}|${expiresStr}`).digest('hex');
+    const expectedBuf = Buffer.from(expectedSig, 'hex');
+    const actualBuf = Buffer.from(sigHex, 'hex');
+    if (expectedBuf.length !== actualBuf.length || !timingSafeEqual(expectedBuf, actualBuf)) {
+      return { valid: false };
+    }
+    return { valid: true, email };
+  } catch {
+    return { valid: false };
+  }
+}
 
-  if (!resendKey) {
+function isEmailProviderConfigured(): boolean {
+  return isMailerConfigured();
+}
+
+async function sendEmailOtpViaProvider(email: string, code: string, purpose: OtpPurpose): Promise<void> {
+  if (!isMailerConfigured()) {
     if (env.NODE_ENV === 'production') {
       throw new AppError(
         503,
         'EMAIL_PROVIDER_NOT_CONFIGURED',
-        'Email OTP delivery service is not configured on the server. Please configure RESEND_API_KEY or use Mobile OTP.',
+        'Email OTP delivery service is not configured on the server. Please set PLATFORM_EMAIL and PLATFORM_APP_PASS in .env.',
       );
     }
     return;
   }
 
-  let response: globalThis.Response;
-  try {
-    response = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${resendKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from: fromEmail,
-        to: [email],
-        subject: 'Your Quicky verification code',
-        text: `Your Quicky one-time verification code is ${code}. It expires in 5 minutes. Do not share this code with anyone.`,
-      }),
-      signal: AbortSignal.timeout(8_000),
-    });
-  } catch {
-    throw new AppError(503, 'EMAIL_PROVIDER_UNAVAILABLE', 'Unable to reach the email delivery service right now.');
-  }
+  const subjectMap: Record<OtpPurpose, string> = {
+    auth: 'Your Quicky Login Verification Code',
+    signup: 'Verify Your Email for Quicky Signup',
+    link_email: 'Verify Your Email Address on Quicky',
+    change_phone: 'Your Quicky Verification Code',
+    cod_verification: 'Quicky Cash on Delivery (COD) Verification Code',
+  };
 
-  if (!response.ok) {
+  const contextMap: Record<OtpPurpose, string> = {
+    auth: 'sign in to your Quicky account',
+    signup: 'complete your Quicky account signup',
+    link_email: 'verify and link your email address on Quicky',
+    change_phone: 'verify your Quicky account request',
+    cod_verification: 'confirm your Cash on Delivery (COD) order on Quicky',
+  };
+
+  const subject = subjectMap[purpose];
+  const actionText = contextMap[purpose];
+  const text = `Your Quicky one-time verification code is ${code}.\n\nUse this 6-digit code to ${actionText}. It expires in 5 minutes and can only be used once.\n\nIf you did not request this code, please ignore this email.`;
+  const html = `
+    <div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 12px;">
+      <h2 style="margin: 0 0 12px; color: #111827;">Quicky Verification Code</h2>
+      <p style="color: #374151; font-size: 14px; line-height: 1.5;">Use the 6-digit OTP below to ${actionText}:</p>
+      <div style="font-size: 32px; font-weight: 700; letter-spacing: 8px; text-align: center; padding: 16px; margin: 16px 0; background: #f3f4f6; border-radius: 8px; color: #111827;">${code}</div>
+      <p style="color: #6b7280; font-size: 12px; margin: 0;">This code expires in <strong>5 minutes</strong> and is valid for one-time use only. Never share it with anyone.</p>
+    </div>
+  `.trim();
+
+  try {
+    await sendMailStrict({ to: email, subject, text, html });
+  } catch (error) {
+    logger.warn('Gmail SMTP OTP delivery failed', {
+      purpose,
+      error: error instanceof Error ? error.message : String(error),
+    });
     throw new AppError(503, 'EMAIL_PROVIDER_UNAVAILABLE', 'Unable to send email verification code right now.');
   }
 }
@@ -153,7 +197,7 @@ export interface IssueOtpResult {
   destination: string;
   expiresInSeconds: number;
   resendAfterSeconds: number;
-  deliveryMode: 'msg91' | 'resend' | 'development';
+  deliveryMode: 'msg91' | 'gmail' | 'development';
 }
 
 export async function issueOtpChallenge(params: {
@@ -236,9 +280,10 @@ export async function issueOtpChallenge(params: {
     providerRequestId = await otpProvider.request(identifier);
     deliveryMode = 'msg91';
   } else {
+    const emailWillSendLive = channel === 'email' && isEmailProviderConfigured();
     const configuredCodeAllowed = channel === 'phone'
       ? fixedLoginCodeAllowed
-      : env.NODE_ENV !== 'production';
+      : env.NODE_ENV !== 'production' && !emailWillSendLive;
     const configuredDevCode = channel === 'phone' ? env.FIXED_LOGIN_CODE : env.DEV_OTP_CODE;
     const generatedCode =
       configuredCodeAllowed && configuredDevCode && /^\d{6}$/.test(configuredDevCode)
@@ -247,9 +292,9 @@ export async function issueOtpChallenge(params: {
 
     codeHash = hashOtpCode(generatedCode);
 
-    if (channel === 'email' && isEmailProviderConfigured()) {
-      await sendEmailOtpViaProvider(identifier, generatedCode);
-      deliveryMode = 'resend';
+    if (emailWillSendLive) {
+      await sendEmailOtpViaProvider(identifier, generatedCode, purpose);
+      deliveryMode = 'gmail';
     } else if (env.NODE_ENV === 'development') {
       logger.info('Development OTP challenge issued', { channel, purpose });
     }

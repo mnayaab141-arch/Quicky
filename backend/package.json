@@ -32,6 +32,7 @@
     "jszip": "^3.10.2",
     "mongoose": "^9.11.2",
     "multer": "^2.4.0",
+    "nodemailer": "^10.6.7",
     "winston": "^3.19.0",
     "zod": "^4.6.7"
   },
@@ -42,6 +43,7 @@
     "@types/jsonwebtoken": "^9.0.10",
     "@types/multer": "^2.3.0",
     "@types/node": "^24.10.0",
+    "@types/nodemailer": "^8.0.2",
     "@types/supertest": "^7.2.1",
     "supertest": "^7.3.1",
     "tsx": "^4.23.15",

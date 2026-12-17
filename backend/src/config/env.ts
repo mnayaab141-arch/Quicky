@@ -30,6 +30,8 @@ const sanitizedEnv: Record<string, string | undefined> = {
   VERCEL_ENV: cleanEnvString(process.env.VERCEL_ENV)?.toLowerCase(),
   MSG91_AUTH_KEY: cleanEnvString(process.env.MSG91_AUTH_KEY),
   MSG91_OTP_TEMPLATE_ID: cleanEnvString(process.env.MSG91_OTP_TEMPLATE_ID),
+  PLATFORM_EMAIL: cleanEnvString(process.env.PLATFORM_EMAIL),
+  PLATFORM_APP_PASS: cleanEnvString(process.env.PLATFORM_APP_PASS),
   LOG_LEVEL: cleanEnvString(process.env.LOG_LEVEL),
 };
 
@@ -54,6 +56,8 @@ const envSchema = z.object({
   VERCEL_ENV: z.enum(['production', 'preview', 'development']).optional().catch(undefined),
   MSG91_AUTH_KEY: z.string().optional(),
   MSG91_OTP_TEMPLATE_ID: z.string().optional(),
+  PLATFORM_EMAIL: z.string().email('PLATFORM_EMAIL must be a valid email address.').optional(),
+  PLATFORM_APP_PASS: z.string().min(1).optional(),
   FIREBASE_SERVICE_ACCOUNT_JSON: z.string().optional(),
   RAZORPAY_KEY_ID: z.string().optional(),
   RAZORPAY_KEY_SECRET: z.string().optional(),

@@ -92,7 +92,12 @@ export function canPartnerTransitionOrder(
     );
   }
   if (target === 'picked_up') {
-    return current === 'out_for_pickup';
+    return (
+      current === 'out_for_pickup' ||
+      current === 'delivery_partner_assigned' ||
+      current === 'ready_for_pickup' ||
+      current === 'preparing'
+    );
   }
   if (target === 'out_for_delivery') {
     return current === 'picked_up' || current === 'out_for_pickup';

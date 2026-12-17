@@ -4,6 +4,7 @@ import type { Order, User, PartnerProfile } from '../../types';
 import { SwipeToConfirmSlider } from './SwipeToConfirmSlider';
 import { DynamicUpiQrModal } from './DynamicUpiQrModal';
 import { HubRemittanceModal } from './HubRemittanceModal';
+import { RiderOrderStatusPanel } from './RiderOrderStatusPanel';
 import { DeliveryFailureReportModal } from '../../DeliveryEscalationSystem';
 import { DeliveryPartnerPaySlipPanel } from '../../ReturnDisputeSystem';
 import { QuickyLogo } from '../quicky/QuickyLogo';
@@ -22,13 +23,15 @@ function resolveTripPayoutRupees(order: Order | null | undefined): string {
 interface DeliveryPartnerCockpitProps {
   user: User;
   onSignOut: () => void | Promise<void>;
+  initialTab?: 'focus' | 'status' | 'all' | 'history' | 'payslip';
 }
 
 export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
   user,
   onSignOut,
+  initialTab = 'focus',
 }) => {
-  const [activeTab, setActiveTab] = useState<'focus' | 'all' | 'history' | 'payslip'>('focus');
+  const [activeTab, setActiveTab] = useState<'focus' | 'status' | 'all' | 'history' | 'payslip'>(initialTab);
   const [orders, setOrders] = useState<Order[]>([]);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [historyOrders, setHistoryOrders] = useState<Order[]>([]);
@@ -967,6 +970,17 @@ export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
           <button
             type="button"
             role="tab"
+            aria-selected={activeTab === 'status'}
+            onClick={() => setActiveTab('status')}
+            className={`dp-tab ${activeTab === 'status' ? 'active' : ''}`}
+          >
+            <span>📦</span>
+            <span>Quick Status</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
             aria-selected={activeTab === 'all'}
             onClick={() => setActiveTab('all')}
             className={`dp-tab ${activeTab === 'all' ? 'active' : ''}`}
@@ -998,6 +1012,11 @@ export const DeliveryPartnerCockpit: React.FC<DeliveryPartnerCockpitProps> = ({
             <span>Earnings &amp; Payout</span>
           </button>
         </div>
+
+        {/* QUICK RIDER STATUS PANEL (3 ACTION BUTTONS: PICKED UP, OUT FOR DELIVERY, DELIVERED) */}
+        {activeTab === 'status' && (
+          <RiderOrderStatusPanel orders={orders} onRefresh={loadData} />
+        )}
 
         {/* TAB 1: FOCUS MODE (ACTIVE DELIVERY) */}
         {activeTab === 'focus' && (

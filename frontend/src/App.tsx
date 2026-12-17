@@ -521,6 +521,8 @@ function App(): ReactNode {
               <Route path="/delivery-partner/apply" element={<DeliveryPartnerCityAdminOnlyPage />} />
               <Route path="/delivery" element={<Navigate to="/delivery-partner" replace />} />
               <Route path="/delivery-partner" element={<DeliveryPartnerGate><DeliveryPartnerCockpitPage /></DeliveryPartnerGate>} />
+              <Route path="/delivery-partner/status" element={<DeliveryPartnerGate><DeliveryPartnerCockpitPage initialTab="status" /></DeliveryPartnerGate>} />
+              <Route path="/rider-status" element={<DeliveryPartnerGate><DeliveryPartnerCockpitPage initialTab="status" /></DeliveryPartnerGate>} />
               <Route path="/seller" element={<SellerGate><SellerPortal theme={theme} onThemeChange={setTheme} /></SellerGate>} />
               <Route path="/seller/apply" element={<SellerCityAdminOnlyPage />} />
               <Route path="/seller/onboarding" element={<SellerCityAdminOnlyPage />} />
@@ -6452,10 +6454,10 @@ function DeliveryPartnerGate({ children }: { children: ReactNode }): ReactNode {
   return children;
 }
 
-function DeliveryPartnerCockpitPage(): ReactNode {
+function DeliveryPartnerCockpitPage({ initialTab = 'focus' }: { initialTab?: 'focus' | 'status' | 'all' | 'history' | 'payslip' }): ReactNode {
   const { user, signOut } = useAuth();
   if (!user) return null;
-  return <DeliveryPartnerCockpit user={user} onSignOut={signOut} />;
+  return <DeliveryPartnerCockpit user={user} onSignOut={signOut} initialTab={initialTab} />;
 }
 
 function AdminCustomersPage(): ReactNode {

@@ -47,6 +47,7 @@ export const createOrderSchema = z.object({
   items: z.array(orderItemSchema).min(1).max(30),
   paymentMethod: z.enum(['upi', 'cash', 'card', 'netbanking', 'doorstep_upi', 'razorpay', 'payu']),
   expectedDeliveryFeePaise: z.number().int().min(0).max(100_000_000).optional(),
+  codVerificationToken: z.string().trim().min(10).max(512).optional(),
 }).strict().superRefine((order, context) => {
   if (order.fulfilmentMethod === 'delivery' && !order.address) {
     context.addIssue({ code: 'custom', path: ['address'], message: 'A delivery address is required.' });

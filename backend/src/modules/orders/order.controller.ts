@@ -55,6 +55,13 @@ import { PayoutRecord } from '../superAdmin/payoutRecord.model.js';
 import { computePartnerSettlement } from '../superAdmin/settlementCalculator.js';
 import { calculateRiderPickupRoute, isValidCoordinatePair } from './deliveryPricing.service.js';
 import { enqueueOrderStatusNotification } from '../notifications/orderNotification.service.js';
+import {
+  notifyOrderCancelledEmails,
+  notifyOrderPlacedEmails,
+  notifyOrderReturnedEmails,
+  notifyRiderOrderStatusEmails,
+} from '../notifications/orderEmail.service.js';
+import { verifyCodVerificationToken } from '../auth/otpChallenge.service.js';
 import { CustomerNotification } from '../notifications/customerNotification.model.js';
 import {
   canAssignDeliveryPartner,
@@ -462,6 +469,12 @@ async function enrichOrderShopDetails<T extends { subOrders?: Array<any>; pickup
 
 export const createOrderController: RequestHandler = async (req, res) => {
   const input = createOrderSchema.parse(req.body);
+  if (input.codVerificationToken) {
+    const verification = verifyCodVerificationToken(input.codVerificationToken);
+    if (!verification.valid) {
+      throw new AppError(400, 'INVALID_COD_VERIFICATION', 'Your COD Email OTP verification has expired. Please verify again.');
+    }
+  }
   const { order, created } = await createOrder(authenticatedUserId(req), input);
   const settings = await Settings.findOne({ key: 'global' })
     .select('upiId upiQrUrl upiInstructions cashInstructions').lean();
@@ -477,6 +490,9 @@ export const createOrderController: RequestHandler = async (req, res) => {
           ? { method: 'doorstep_upi', instructions: 'Doorstep UPI selected: Delivery partner will present dynamic UPI QR code on arrival for 1-tap scan.' }
           : { method: 'cash', instructions: settings?.cashInstructions || 'Please keep exact cash ready upon doorstep package delivery.' };
   const orderObj = order.toObject();
+  if (created) {
+    void notifyOrderPlacedEmails(orderObj);
+  }
   const sellerPickup = await resolveOrderSellerPickup(orderObj);
   const withShops = await enrichOrderShopDetails(orderObj as any, sellerPickup);
   sendData(res, { order: toCustomerOrder({ ...withShops, sellerPickup }), paymentInstructions }, created ? 201 : 200);
@@ -695,6 +711,7 @@ export const cancelOrderDirect: RequestHandler = async (req, res) => {
   const session = await mongoose.startSession();
   let updatedOrder: InstanceType<typeof Order> | null = null;
   let shouldTriggerAutoAssign = false;
+  let cancelEmailDetails: { reason?: string; itemName?: string; parentCancelled?: boolean; sellerId?: unknown } = {};
   try {
     await session.withTransaction(async () => {
       const order = await Order.findOne({ _id: id, customerId }).session(session);
@@ -775,6 +792,12 @@ export const cancelOrderDirect: RequestHandler = async (req, res) => {
         !result.summary.parentCancelled &&
         order.fulfilmentMethod === 'delivery' &&
         evaluateParentOrderReadiness(order as any).isEligibleForPartnerAssignment;
+      cancelEmailDetails = {
+        reason: reasonNote,
+        itemName: result.item.productName,
+        parentCancelled: result.summary.parentCancelled,
+        sellerId: result.item.sellerId,
+      };
       updatedOrder = order;
     });
   } finally {
@@ -782,11 +805,13 @@ export const cancelOrderDirect: RequestHandler = async (req, res) => {
   }
 
   if (!updatedOrder) throw new AppError(500, 'INTERNAL_ERROR', 'The product could not be cancelled.');
+  const updatedOrderObj = (updatedOrder as InstanceType<typeof Order>).toObject();
+  void notifyOrderCancelledEmails(updatedOrderObj, cancelEmailDetails);
   if (shouldTriggerAutoAssign) {
     void autoAssignOrderById(id).catch(() => null);
   }
-  const sellerPickup = await resolveOrderSellerPickup((updatedOrder as InstanceType<typeof Order>).toObject());
-  sendData(res, toCustomerOrder({ ...(updatedOrder as InstanceType<typeof Order>).toObject(), sellerPickup }));
+  const sellerPickup = await resolveOrderSellerPickup(updatedOrderObj);
+  sendData(res, toCustomerOrder({ ...updatedOrderObj, sellerPickup }));
 };
 
 export const submitCustomerReturnRequest: RequestHandler = async (req, res) => {
@@ -1016,6 +1041,14 @@ export const submitCustomerReturnRequest: RequestHandler = async (req, res) => {
   });
 
   await order.save();
+  void notifyOrderReturnedEmails(order.toObject(), {
+    returnRequestId,
+    productName: targetItem.productName,
+    quantity: targetItem.quantity,
+    reason: input.reasonText || input.reasonCode,
+    sellerId: targetItem.sellerId,
+    stageLabel: 'Return Requested',
+  });
   await AuditLog.create({
     actorId: customerId,
     action: 'order.return_requested',
@@ -2017,6 +2050,13 @@ export const updatePartnerOrderStatus: RequestHandler = async (req, res) => {
       });
 
       await order.save();
+      void notifyOrderReturnedEmails(order.toObject(), {
+        ...(targetReturn.returnRequestId ? { returnRequestId: targetReturn.returnRequestId } : {}),
+        ...(targetReturn.productName ? { productName: targetReturn.productName } : {}),
+        ...(typeof targetReturn.quantity === 'number' ? { quantity: targetReturn.quantity } : {}),
+        ...(targetReturn.sellerId ? { sellerId: targetReturn.sellerId } : {}),
+        stageLabel: status === 'return_picked_up' ? 'Return Picked Up' : 'Return Delivered to Seller',
+      });
       // Keep partner busy on return_picked_up and return_delivered_to_seller until Seller presses "Received"
       await User.updateOne(
         { _id: partnerId },
@@ -2573,9 +2613,16 @@ export const updatePartnerOrderStatus: RequestHandler = async (req, res) => {
     await session.endSession();
   }
   if (!updated) throw new AppError(500, 'INTERNAL_ERROR', 'The delivery status could not be updated.');
-  const sellerPickup = await resolveOrderSellerPickup(updated.toObject());
+  const updatedObj = updated.toObject();
+  if (status === 'picked_up' || status === 'out_for_delivery' || status === 'delivered') {
+    void notifyRiderOrderStatusEmails(updatedObj, status, {
+      ...(typeof partnerUser?.name === 'string' ? { riderName: partnerUser.name } : {}),
+      ...(note ? { note } : {}),
+    });
+  }
+  const sellerPickup = await resolveOrderSellerPickup(updatedObj);
   sendData(res, {
-    ...updated.toObject(),
+    ...updatedObj,
     sellerPickup,
     streamStatus:
       status === 'delivered' ||
@@ -3161,6 +3208,15 @@ export const reviewCancellation: RequestHandler = async (req, res) => {
     });
   } finally {
     await session.endSession();
+  }
+  if (input.decision === 'approved' && result) {
+    const cancelledObj = typeof (result as { toObject?: () => unknown }).toObject === 'function'
+      ? (result as { toObject: () => Record<string, unknown> }).toObject()
+      : (result as Record<string, unknown>);
+    void notifyOrderCancelledEmails(cancelledObj, {
+      reason: input.note || 'Order cancellation approved',
+      parentCancelled: true,
+    });
   }
   sendData(res, result);
 };

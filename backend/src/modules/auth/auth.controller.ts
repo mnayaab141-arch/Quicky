@@ -27,7 +27,9 @@ import {
 import {
   issueOtpChallenge,
   resetOtpLockoutsForTests as resetChallengeLockouts,
+  signCodVerificationToken,
   verifyOtpChallenge,
+  type OtpPurpose,
 } from './otpChallenge.service.js';
 import { User } from './user.model.js';
 import { canAccountSignIn, isDeliveryPartnerSuspended } from './roles.js';
@@ -122,11 +124,16 @@ export const requestOtpController: RequestHandler = async (req, res) => {
     const channel = (req.body?.channel || 'phone').toString().trim().toLowerCase();
     const rawPhone = (req.body?.phone || req.body?.phoneE164 || '').toString().trim();
     const rawEmail = (req.body?.email || '').toString().trim().toLowerCase();
-    const purpose = req.body?.purpose === 'link_email'
+    const rawPurpose = String(req.body?.purpose || '').trim().toLowerCase();
+    const purpose: OtpPurpose = rawPurpose === 'link_email'
       ? 'link_email'
-      : req.body?.purpose === 'change_phone'
+      : rawPurpose === 'change_phone'
         ? 'change_phone'
-        : 'auth';
+        : rawPurpose === 'cod_verification'
+          ? 'cod_verification'
+          : rawPurpose === 'signup'
+            ? 'signup'
+            : 'auth';
 
     if (env.NODE_ENV !== 'test') {
       await connectDatabase();
@@ -229,12 +236,24 @@ export const verifyOtpController: RequestHandler = async (req, res) => {
     const rawPhone = (req.body?.phone || req.body?.phoneE164 || '').toString().trim();
     const rawEmail = (req.body?.email || '').toString().trim().toLowerCase();
     const rawOtp = (req.body?.otp || req.body?.code || '').toString().trim();
+    const rawPurpose = String(req.body?.purpose || '').trim().toLowerCase();
+    const requestedPurpose: OtpPurpose | undefined = rawPurpose === 'link_email'
+      ? 'link_email'
+      : rawPurpose === 'change_phone'
+        ? 'change_phone'
+        : rawPurpose === 'cod_verification'
+          ? 'cod_verification'
+          : rawPurpose === 'signup'
+            ? 'signup'
+            : rawPurpose === 'auth'
+              ? 'auth'
+              : undefined;
     const isEmailSignIn = Boolean(req.body?.signIn);
 
     const digits = rawPhone.replace(/\D/g, '');
     const last10 = digits.slice(-10);
     const formattedPhone = /^[6-9]\d{9}$/.test(last10) ? `+91${last10}` : '';
-    const isEmailOnly = (channel === 'email' || Boolean(rawEmail)) && !rawPhone;
+    const isEmailOnly = (channel === 'email' || Boolean(rawEmail)) && (!rawPhone || requestedPurpose === 'signup' || requestedPurpose === 'cod_verification');
 
     if (env.NODE_ENV !== 'test') {
       await connectDatabase();
@@ -250,12 +269,33 @@ export const verifyOtpController: RequestHandler = async (req, res) => {
         });
       }
 
+      const verifyPurpose: OtpPurpose | undefined = requestedPurpose ?? (isEmailSignIn ? 'auth' : undefined);
       await verifyOtpChallenge({
         channel: 'email',
         identifier: rawEmail,
         code: rawOtp,
-        ...(isEmailSignIn ? { purpose: 'auth' as const } : {}),
+        ...(verifyPurpose ? { purpose: verifyPurpose } : {}),
       });
+
+      if (verifyPurpose === 'cod_verification') {
+        const codVerificationToken = signCodVerificationToken(rawEmail);
+        return res.status(200).json({
+          success: true,
+          verified: true,
+          channel: 'email',
+          purpose: 'cod_verification',
+          destination: rawEmail,
+          codVerificationToken,
+          message: 'COD order verified successfully with Email OTP.',
+          data: {
+            channel: 'email',
+            purpose: 'cod_verification',
+            destination: rawEmail,
+            verified: true,
+            codVerificationToken,
+          },
+        });
+      }
 
       if (!isEmailSignIn) {
         return res.status(200).json({
@@ -268,7 +308,35 @@ export const verifyOtpController: RequestHandler = async (req, res) => {
         });
       }
 
-      const emailUser = await User.findOne({ email: rawEmail, emailVerified: { $ne: false } }).lean();
+      let emailUser = await User.findOne({ email: rawEmail, emailVerified: { $ne: false } }).lean();
+      let isNewEmailUser = false;
+
+      if (!emailUser && verifyPurpose === 'signup' && formattedPhone) {
+        const defaultName = (typeof req.body?.name === 'string' && req.body.name.trim()) || `User ${last10.slice(-4) || '0000'}`;
+        const existingByPhone = await User.findOne({ phoneE164: formattedPhone }).lean();
+        if (existingByPhone) {
+          await User.updateOne(
+            { _id: existingByPhone._id },
+            { $set: { email: rawEmail, emailVerified: true, emailVerifiedAt: new Date() } },
+          );
+          emailUser = { ...existingByPhone, email: rawEmail, emailVerified: true };
+        } else {
+          isNewEmailUser = true;
+          const created = await User.create({
+            phoneE164: formattedPhone,
+            phone: formattedPhone,
+            phoneVerified: false,
+            email: rawEmail,
+            emailVerified: true,
+            emailVerifiedAt: new Date(),
+            name: defaultName,
+            role: 'customer',
+            status: 'active',
+          });
+          emailUser = created.toObject();
+        }
+      }
+
       if (!emailUser) {
         return res.status(400).json({
           success: false,
@@ -329,7 +397,7 @@ export const verifyOtpController: RequestHandler = async (req, res) => {
       return res.status(200).json({
         success: true,
         verified: true,
-        isNewUser: false,
+        isNewUser: isNewEmailUser,
         channel: 'email',
         destination: rawEmail,
         message: 'Verified successfully',
@@ -340,7 +408,7 @@ export const verifyOtpController: RequestHandler = async (req, res) => {
           token: session.accessToken,
           accessToken: session.accessToken,
           user: userPayload,
-          isNewUser: false,
+          isNewUser: isNewEmailUser,
           verified: true,
         },
       });
