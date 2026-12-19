@@ -45,6 +45,11 @@ const sanitizedEnv: Record<string, string | undefined> = {
   SMTP_PASS_PARTNERS: cleanEnvString(process.env.SMTP_PASS_PARTNERS),
   SMTP_PASS_ADMIN: cleanEnvString(process.env.SMTP_PASS_ADMIN),
   QUICKY_SUPPORT_EMAIL: cleanEnvString(process.env.QUICKY_SUPPORT_EMAIL),
+  CLOUDINARY_CLOUD_NAME: cleanEnvString(process.env.CLOUDINARY_CLOUD_NAME),
+  CLOUDINARY_API_KEY: cleanEnvString(process.env.CLOUDINARY_API_KEY),
+  CLOUDINARY_API_SECRET: cleanEnvString(process.env.CLOUDINARY_API_SECRET),
+  CLOUDINARY_URL: cleanEnvString(process.env.CLOUDINARY_URL),
+  CLOUDINARY_FOLDER: cleanEnvString(process.env.CLOUDINARY_FOLDER),
   LOG_LEVEL: cleanEnvString(process.env.LOG_LEVEL),
 };
 
@@ -84,6 +89,11 @@ const envSchema = z.object({
   SMTP_PASS_PARTNERS: z.string().min(1).optional(),
   SMTP_PASS_ADMIN: z.string().min(1).optional(),
   QUICKY_SUPPORT_EMAIL: z.string().email().optional(),
+  CLOUDINARY_CLOUD_NAME: z.string().min(1).optional(),
+  CLOUDINARY_API_KEY: z.string().min(1).optional(),
+  CLOUDINARY_API_SECRET: z.string().min(1).optional(),
+  CLOUDINARY_URL: z.string().min(1).optional(),
+  CLOUDINARY_FOLDER: z.string().min(1).optional(),
   FIREBASE_SERVICE_ACCOUNT_JSON: z.string().optional(),
   RAZORPAY_KEY_ID: z.string().optional(),
   RAZORPAY_KEY_SECRET: z.string().optional(),

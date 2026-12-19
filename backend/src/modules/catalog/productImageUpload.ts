@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import multer from 'multer';
 import type { RequestHandler } from 'express';
 import { AppError } from '../../utils/AppError.js';
+import { isCloudinaryConfigured, uploadImageBufferToCloudinary } from '../../utils/cloudinary.js';
 
 export const productImagesDirectory = fileURLToPath(new URL('../../../uploads/product-images/', import.meta.url));
 
@@ -43,6 +44,9 @@ export async function validateAndStoreImageBuffer(buffer: Buffer, expectedMime?:
     }
   }
   const type = imageTypes[detectedMime];
+  if (isCloudinaryConfigured()) {
+    return uploadImageBufferToCloudinary(buffer, detectedMime);
+  }
   if (process.env.VERCEL) {
     return `data:${detectedMime};base64,${buffer.toString('base64')}`;
   }
