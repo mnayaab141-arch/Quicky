@@ -16,6 +16,7 @@ import type { PageResult, Product, PublicShop } from '../../types';
 import { useBazaar } from '../bazaar/BazaarContext';
 import { ALL_QUICKY_CATEGORIES } from './quickyCategories';
 import { QuickyProductCard } from './QuickyProductCard';
+import { QuickyServicesPage } from './QuickyServicesPage';
 import { QuickyStatePanel, QuickyStatusBadge } from './QuickyPrimitives';
 import { displayQuickyError } from './quickyFormat';
 
@@ -171,6 +172,10 @@ export function QuickyShopPage({ onAddToCart }: QuickyShopPageProps) {
         : isEntireCity
           ? 'All Local Products Across the City'
           : `Local Products Near ${selectedLocality.name}`;
+
+  if (activeCategorySlug === 'services') {
+    return <QuickyServicesPage />;
+  }
 
   return (
     <div className="q-page">

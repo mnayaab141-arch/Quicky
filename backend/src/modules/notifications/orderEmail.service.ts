@@ -131,6 +131,7 @@ export async function notifyOrderPlacedEmails(order: OrderEmailShape): Promise<v
     if (buyerEmail) {
       tasks.push(
         sendMail({
+          category: 'orders',
           to: buyerEmail,
           subject: `Order Placed: ${ref} (${mode})`,
           text: [
@@ -153,6 +154,7 @@ export async function notifyOrderPlacedEmails(order: OrderEmailShape): Promise<v
     for (const sellerEmail of sellerEmails) {
       tasks.push(
         sendMail({
+          category: 'partners',
           to: sellerEmail,
           subject: `New Order Received: ${ref} (${mode})`,
           text: [
@@ -194,6 +196,7 @@ export async function notifyOrderCancelledEmails(
     if (buyerEmail) {
       tasks.push(
         sendMail({
+          category: 'support',
           to: buyerEmail,
           subject: `Order Cancelled: ${ref}`,
           text: [
@@ -212,6 +215,7 @@ export async function notifyOrderCancelledEmails(
     for (const sellerEmail of sellerEmails) {
       tasks.push(
         sendMail({
+          category: 'partners',
           to: sellerEmail,
           subject: `Order Cancelled: ${ref}`,
           text: [
@@ -258,6 +262,7 @@ export async function notifyOrderReturnedEmails(
     if (buyerEmail) {
       tasks.push(
         sendMail({
+          category: 'support',
           to: buyerEmail,
           subject: `Order Return Update: ${ref} - ${stageLabel}`,
           text: [
@@ -277,6 +282,7 @@ export async function notifyOrderReturnedEmails(
     for (const sellerEmail of sellerEmails) {
       tasks.push(
         sendMail({
+          category: 'partners',
           to: sellerEmail,
           subject: `Order Return Alert: ${ref} - ${stageLabel}`,
           text: [
@@ -334,6 +340,7 @@ export async function notifyRiderOrderStatusEmails(
     if (buyerEmail) {
       tasks.push(
         sendMail({
+          category: 'orders',
           to: buyerEmail,
           subject: `Order ${meta.label}: ${ref}`,
           text: [
@@ -353,6 +360,7 @@ export async function notifyRiderOrderStatusEmails(
     for (const sellerEmail of sellerEmails) {
       tasks.push(
         sendMail({
+          category: 'partners',
           to: sellerEmail,
           subject: `Order ${meta.label}: ${ref}`,
           text: [

@@ -8,6 +8,7 @@ export const QUICKY_PRIMARY_CATEGORIES: readonly QuickyNavCategory[] = [
   { id: 'groceries', label: 'Groceries', placement: 'primary' },
   { id: 'fashion', label: 'Fashion', placement: 'primary' },
   { id: 'electronics', label: 'Electronics', placement: 'primary' },
+  { id: 'services', label: 'Services', placement: 'primary' },
 ];
 
 export const QUICKY_MORE_CATEGORIES: readonly QuickyNavCategory[] = [

@@ -396,7 +396,7 @@ export async function ensureOrderDocuments(orderId: string) {
   const brand = {
     name: 'Quicky',
     supportPhone: (settings as any)?.phone || process.env.QUICKY_SUPPORT_PHONE || '+91 76270-49855',
-    supportEmail: process.env.QUICKY_SUPPORT_EMAIL || 'support@quicky.in',
+    supportEmail: process.env.QUICKY_SUPPORT_EMAIL || 'support@quickyhub.in',
     address: (settings as any)?.address || undefined,
   };
 

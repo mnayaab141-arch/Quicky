@@ -177,11 +177,107 @@ async function request<T>(path: string, init: RequestInit = {}, retry = true, tr
   return result as T;
 }
 
+export interface LocalServiceRequestRecord {
+  _id: string;
+  requestReference: string;
+  customerId?: string;
+  customerName: string;
+  customerPhoneE164: string;
+  customerEmail?: string;
+  city: string;
+  locality?: string;
+  address: string;
+  serviceSno: number;
+  serviceSlug: string;
+  serviceCategory: string;
+  serviceName: string;
+  serviceMode: string;
+  preferredDate?: string;
+  preferredTimeSlot?: string;
+  notes?: string;
+  status: 'pending' | 'contacted' | 'provider_shared' | 'completed' | 'cancelled';
+  assignedProvider?: {
+    name?: string;
+    phone?: string;
+    address?: string;
+    notes?: string;
+    sharedAt?: string;
+  };
+  cityAdminNotes?: string;
+  contactedAt?: string;
+  completedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export const api = {
   root: () => request<{ name: string; apiBase: string; health: string; readiness: string }>('/'),
   discovery: () => request<{ message: string; endpoints: string[]; health: string }>('/api/v1'),
   health: () => request<{ status: string }>('/health'),
   ready: () => request<{ status: string }>('/ready'),
+  localServices: () =>
+    request<{
+      totalServices: number;
+      categories: Array<{ slug: string; name: string; count: number }>;
+      services: Array<{
+        sno: number;
+        slug: string;
+        category: string;
+        categorySlug: string;
+        name: string;
+        subServices: string;
+        serviceMode: string;
+      }>;
+    }>('/api/v1/services'),
+  createServiceRequest: (payload: {
+    serviceSlug: string;
+    customerName: string;
+    customerPhone: string;
+    customerEmail?: string;
+    city?: string;
+    locality?: string;
+    address: string;
+    preferredDate?: string;
+    preferredTimeSlot?: string;
+    notes?: string;
+  }) =>
+    request<LocalServiceRequestRecord>('/api/v1/services/requests', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  myServiceRequests: () => request<LocalServiceRequestRecord[]>('/api/v1/services/requests/mine'),
+  cityAdminServiceRequests: (params?: { status?: string; q?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set('status', params.status);
+    if (params?.q) qs.set('q', params.q);
+    return request<{
+      city: string;
+      counts: {
+        total: number;
+        pending: number;
+        contacted: number;
+        provider_shared: number;
+        completed: number;
+        cancelled: number;
+      };
+      items: LocalServiceRequestRecord[];
+    }>(`/api/v1/city-admin/service-requests${qs.size ? `?${qs}` : ''}`);
+  },
+  cityAdminUpdateServiceRequest: (
+    id: string,
+    payload: {
+      status?: 'pending' | 'contacted' | 'provider_shared' | 'completed' | 'cancelled';
+      cityAdminNotes?: string;
+      providerName?: string;
+      providerPhone?: string;
+      providerAddress?: string;
+      providerNotes?: string;
+    },
+  ) =>
+    request<LocalServiceRequestRecord>(`/api/v1/city-admin/service-requests/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
   sendOtp: (
     phone: string,
     channel: 'phone' | 'email' = 'phone',

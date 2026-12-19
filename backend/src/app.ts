@@ -33,6 +33,7 @@ import { lookupShgCode } from './modules/seller/seller.controller.js';
 import { paymentRoutes } from './modules/payments/payment.routes.js';
 import { merchantRoutes } from './modules/merchant/merchant.routes.js';
 import { cartRoutes } from './modules/cart/cart.routes.js';
+import { serviceRoutes } from './modules/services/serviceRequest.routes.js';
 
 // helmet's typings differ between installs under NodeNext (default export may resolve to the module namespace).
 type HelmetFactory = () => express.RequestHandler;
@@ -260,6 +261,7 @@ api.get('/', (_req, res) => {
 api.use('/auth', authRoutes);
 api.use('/notifications', pushNotificationRoutes);
 api.use('/products', productRoutes);
+api.use('/services', serviceRoutes);
 api.get('/categories', categoriesController);
 api.use('/service-area', settingsRoutes);
 api.use('/commission-rates', commissionRatesRoutes);

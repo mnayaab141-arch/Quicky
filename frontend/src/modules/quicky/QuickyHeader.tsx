@@ -31,7 +31,10 @@ export function QuickyHeader({ theme, setTheme, cartCount }: QuickyHeaderProps) 
   const mobileMoreRef = useRef<HTMLDivElement>(null);
   const localityRef = useRef<HTMLDivElement>(null);
 
-  const activeCategory = searchParams.get('quickyCategory') || '';
+  const activeCategory =
+    location.pathname === '/services' || location.pathname === '/category/services'
+      ? 'services'
+      : searchParams.get('quickyCategory') || '';
 
   useEffect(() => {
     setQuery(searchParams.get('q') || '');
@@ -64,6 +67,10 @@ export function QuickyHeader({ theme, setTheme, cartCount }: QuickyHeaderProps) 
   const handleCategoryClick = (categoryId: string) => {
     setMoreOpen(false);
     setMobileMenuOpen(false);
+    if (categoryId === 'services') {
+      navigate('/services');
+      return;
+    }
     const params = new URLSearchParams();
     params.set('quickyCategory', categoryId);
     if (query.trim()) params.set('q', query.trim());

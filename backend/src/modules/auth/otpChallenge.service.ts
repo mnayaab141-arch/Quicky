@@ -172,19 +172,25 @@ async function sendEmailOtpViaProvider(email: string, code: string, purpose: Otp
   const subject = subjectMap[purpose];
   const actionText = contextMap[purpose];
   const text = `Your Quicky one-time verification code is ${code}.\n\nUse this 6-digit code to ${actionText}. It expires in 5 minutes and can only be used once.\n\nIf you did not request this code, please ignore this email.`;
-  const html = `
-    <div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; border: 1px solid #e5e7eb; border-radius: 12px;">
-      <h2 style="margin: 0 0 12px; color: #111827;">Quicky Verification Code</h2>
-      <p style="color: #374151; font-size: 14px; line-height: 1.5;">Use the 6-digit OTP below to ${actionText}:</p>
-      <div style="font-size: 32px; font-weight: 700; letter-spacing: 8px; text-align: center; padding: 16px; margin: 16px 0; background: #f3f4f6; border-radius: 8px; color: #111827;">${code}</div>
-      <p style="color: #6b7280; font-size: 12px; margin: 0;">This code expires in <strong>5 minutes</strong> and is valid for one-time use only. Never share it with anyone.</p>
-    </div>
-  `.trim();
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8" /><title>${subject}</title></head>
+<body style="margin:0;padding:24px;background:#f9fafb;font-family:Arial,Helvetica,sans-serif;color:#111827;">
+  <div style="max-width:480px;margin:0 auto;padding:24px;background:#ffffff;border:1px solid #e5e7eb;border-radius:12px;">
+    <h2 style="margin:0 0 12px;font-size:20px;color:#111827;">Quicky Verification Code</h2>
+    <p style="margin:0 0 16px;color:#374151;font-size:14px;line-height:1.5;">Use the 6-digit code below to ${actionText}:</p>
+    <div style="font-size:32px;font-weight:700;letter-spacing:8px;text-align:center;padding:16px;margin:16px 0;background:#f3f4f6;border-radius:8px;color:#111827;">${code}</div>
+    <p style="margin:0 0 12px;color:#6b7280;font-size:12px;line-height:1.5;">This code expires in <strong>5 minutes</strong> and can only be used once. Do not share it with anyone.</p>
+    <hr style="border:none;border-top:1px solid #e5e7eb;margin:16px 0;" />
+    <p style="margin:0;color:#9ca3af;font-size:11px;">Quicky Shop · Automated Account Security Notification</p>
+  </div>
+</body>
+</html>`;
 
   try {
-    await sendMailStrict({ to: email, subject, text, html });
+    await sendMailStrict({ to: email, subject, text, html, category: 'otp' });
   } catch (error) {
-    logger.warn('Gmail SMTP OTP delivery failed', {
+    logger.warn('Email SMTP OTP delivery failed', {
       purpose,
       error: error instanceof Error ? error.message : String(error),
     });

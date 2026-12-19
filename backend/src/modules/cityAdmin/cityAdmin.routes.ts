@@ -31,6 +31,10 @@ import {
   listCityAdminProductChanges,
   listCityAdminSellerActivity,
 } from './cityAdminActivity.controller.js';
+import {
+  listCityAdminServiceRequestsController,
+  updateCityAdminServiceRequestController,
+} from '../services/serviceRequest.controller.js';
 
 export const cityAdminRoutes = Router();
 
@@ -77,6 +81,8 @@ cityAdminRoutes.post('/daily-closing', submitCityAdminDailyClosing);
 cityAdminRoutes.get('/audit-logs', listCityAdminAuditLogs);
 cityAdminRoutes.get('/remuneration', getCityAdminRemuneration);
 cityAdminRoutes.get('/notifications', listCityAdminNotifications);
+cityAdminRoutes.get('/service-requests', listCityAdminServiceRequestsController);
+cityAdminRoutes.patch('/service-requests/:id', updateCityAdminServiceRequestController);
 
 // Static / collection order endpoints MUST precede parameterized :orderId
 cityAdminRoutes.get('/orders', listCityAdminOrders);

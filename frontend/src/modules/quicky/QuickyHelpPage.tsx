@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   HelpCircle,
+  Mail,
   MapPin,
   MessageCircle,
   Package,
@@ -106,6 +107,17 @@ export function QuickyHelpPage() {
               WhatsApp support number is not configured yet.
             </span>
           )}
+        </section>
+
+        <section className="q-card" style={{ padding: '1.25rem', display: 'grid', gap: '0.5rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <Mail size={18} style={{ color: 'var(--q-purple)' }} />
+            <QuickyStatusBadge variant="success" label="Email Desk" />
+          </div>
+          <strong style={{ fontSize: '1rem' }}>Email Support</strong>
+          <a href="mailto:support@quickyhub.in" style={{ color: 'var(--q-purple)', fontWeight: 800, fontSize: '0.96rem', textDecoration: 'none' }}>
+            support@quickyhub.in
+          </a>
         </section>
 
         <section className="q-card" style={{ padding: '1.25rem', display: 'grid', gap: '0.5rem' }}>

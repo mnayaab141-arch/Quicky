@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeft, MapPin, MessageCircle, Phone, RotateCcw, ShieldCheck, Store, Truck } from 'lucide-react';
+import { ArrowLeft, Mail, MapPin, MessageCircle, Phone, RotateCcw, ShieldCheck, Store, Truck } from 'lucide-react';
 import { api } from '../../api';
 import type { ServiceArea } from '../../types';
 import { QuickyStatusBadge } from './QuickyPrimitives';
@@ -120,6 +120,28 @@ export function QuickyContactPage() {
           ) : (
             <span style={{ fontSize: '0.84rem', color: 'var(--q-text-muted)' }}>WhatsApp desk is not configured yet by City Admin.</span>
           )}
+        </section>
+
+        <section className="q-card" style={{ padding: '1.25rem', display: 'grid', gap: '0.5rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Mail size={18} style={{ color: 'var(--q-purple)' }} />
+            <QuickyStatusBadge variant="success" label="Active" />
+          </div>
+          <strong>Official Email Desks</strong>
+          <div style={{ display: 'grid', gap: '0.3rem', fontSize: '0.86rem' }}>
+            <div>
+              <span style={{ color: 'var(--q-text-muted)' }}>Customer Support: </span>
+              <a href="mailto:support@quickyhub.in" style={{ color: 'var(--q-purple)', fontWeight: 700, textDecoration: 'none' }}>support@quickyhub.in</a>
+            </div>
+            <div>
+              <span style={{ color: 'var(--q-text-muted)' }}>Sellers &amp; Riders: </span>
+              <a href="mailto:partners@quickyhub.in" style={{ color: 'var(--q-purple)', fontWeight: 700, textDecoration: 'none' }}>partners@quickyhub.in</a>
+            </div>
+            <div>
+              <span style={{ color: 'var(--q-text-muted)' }}>General Inquiries: </span>
+              <a href="mailto:hello@quickyhub.in" style={{ color: 'var(--q-purple)', fontWeight: 700, textDecoration: 'none' }}>hello@quickyhub.in</a>
+            </div>
+          </div>
         </section>
 
         <section className="q-card" style={{ padding: '1.25rem', display: 'grid', gap: '0.5rem' }}>

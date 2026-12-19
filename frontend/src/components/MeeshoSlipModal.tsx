@@ -1197,7 +1197,7 @@ export const MeeshoSlipModal: React.FC<MeeshoSlipModalProps> = ({
             <div>
               <SvgBarcode value={invoiceNo} height={28} width={155} label={`*${invoiceNo}*`} />
               <div style={{ fontSize: '10px', color: '#64748b', marginTop: '4px' }}>
-                Quicky Support: +91 76270-49855 · support@quicky.in
+                Quicky Support: +91 76270-49855 · support@quickyhub.in
               </div>
             </div>
 

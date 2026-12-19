@@ -49,6 +49,8 @@ const CityAdminNotificationsPage = lazy(() => import('./modules/cityAdmin/CityAd
 const CityAdminCashSettlementPage = lazy(() => import('./modules/cityAdmin/CityAdminCashSettlementPage').then((m) => ({ default: m.CityAdminCashSettlementPage })));
 const OrderReceiptsModal = lazy(() => import('./components/OrderReceiptsModal').then((m) => ({ default: m.OrderReceiptsModal })));
 const DeliveryPartnerCockpit = lazy(() => import('./modules/delivery/DeliveryPartnerCockpit').then((m) => ({ default: m.DeliveryPartnerCockpit })));
+const QuickyServicesPage = lazy(() => import('./modules/quicky/QuickyServicesPage').then((m) => ({ default: m.QuickyServicesPage })));
+const CityAdminServiceRequestsPage = lazy(() => import('./modules/cityAdmin/CityAdminServiceRequestsPage').then((m) => ({ default: m.CityAdminServiceRequestsPage })));
 const SellerPortal = lazy(() => import('./modules/seller/SellerPortal').then((m) => ({ default: m.SellerPortal })));
 const SellerOnboardingWizard = lazy(() => import('./pages/seller/SellerOnboardingWizard').then((m) => ({ default: m.SellerOnboardingWizard })));
 const CityAdminDeliveryResolutionPanel = lazy(() => import('./DeliveryEscalationSystem').then((m) => ({ default: m.CityAdminDeliveryResolutionPanel })));
@@ -494,6 +496,8 @@ function App(): ReactNode {
             <Routes>
               <Route path="/" element={<QuickyHomePage theme={theme} onAddToCart={add} />} />
               <Route path="/shop" element={<QuickyShopPage onAddToCart={add} />} />
+              <Route path="/services" element={<QuickyServicesPage />} />
+              <Route path="/category/services" element={<QuickyServicesPage />} />
               <Route path="/category/:slug" element={<QuickyShopPage onAddToCart={add} />} />
               <Route path="/search" element={<QuickyShopPage onAddToCart={add} />} />
               <Route path="/shops/:sellerId" element={<QuickyShopPage onAddToCart={add} />} />
@@ -567,6 +571,7 @@ function App(): ReactNode {
               <Route path="/city-admin/products" element={<CityAdminGate><CityAdminProductReviewPage /></CityAdminGate>} />
               <Route path="/city-admin/orders" element={<CityAdminGate><CityAdminOrdersPage /></CityAdminGate>} />
               <Route path="/city-admin/orders/:id" element={<CityAdminGate><CityAdminOrderDetailPage /></CityAdminGate>} />
+              <Route path="/city-admin/service-requests" element={<CityAdminGate><CityAdminServiceRequestsPage /></CityAdminGate>} />
               <Route path="/city-admin/remittance" element={<CityAdminGate><CityAdminCashRemittanceDesk /></CityAdminGate>} />
               <Route path="/city-admin/cash-settlement" element={<CityAdminGate><CityAdminCashSettlementPage /></CityAdminGate>} />
               <Route path="/city-admin/delivery-partners" element={<CityAdminGate><CityAdminDeliveryPartnersPage /></CityAdminGate>} />
@@ -3152,6 +3157,7 @@ const cityAdminNavGroups = [
       { label: 'Sellers & Shops', icon: 'sellers', path: '/city-admin/sellers' },
       { label: 'Products & Inventory', icon: 'products', path: '/city-admin/products' },
       { label: 'Orders & Assignments', icon: 'orders', path: '/city-admin/orders' },
+      { label: 'Local Service Requests', icon: 'support', path: '/city-admin/service-requests' },
       { label: 'Cash Remittance Desk', icon: 'payments', path: '/city-admin/remittance' },
       { label: 'Daily Cash & Settlement', icon: 'payments', path: '/city-admin/cash-settlement' },
       { label: 'Delivery Partners', icon: 'delivery', path: '/city-admin/delivery-partners' },

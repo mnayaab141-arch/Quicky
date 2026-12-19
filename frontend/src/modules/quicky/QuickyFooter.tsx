@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { HelpCircle, MessageCircle, Phone } from 'lucide-react';
+import { HelpCircle, Mail, MessageCircle, Phone } from 'lucide-react';
 import { api } from '../../api';
 import { QuickyLogo } from './QuickyLogo';
 import { QUICKY_PRIMARY_CATEGORIES } from './quickyCategories';
@@ -95,6 +95,12 @@ export function QuickyFooter({ theme = 'light' }: { theme?: string }) {
                 <HelpCircle size={14} aria-hidden="true" />
                 <span>In-App Help &amp; FAQs</span>
               </Link>
+            </li>
+            <li>
+              <a href="mailto:support@quickyhub.in" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                <Mail size={14} aria-hidden="true" />
+                <span>support@quickyhub.in</span>
+              </a>
             </li>
             {support.cityAdminPhone ? (
               <li>
