@@ -6,7 +6,7 @@ import { isMailerConfigured, sendMailStrict } from '../../utils/mailer.js';
 import { AuditLog } from '../audit/auditLog.model.js';
 import { isFixedLoginCodeAllowed } from './otpPreviewTestMode.js';
 import { OtpChallenge } from './otpChallenge.model.js';
-import { otpProvider } from './otpProvider.js';
+import { otpProvider, sendFast2SmsOtp } from './otpProvider.js';
 import { User } from './user.model.js';
 
 export type OtpChannel = 'phone' | 'email';
@@ -203,7 +203,7 @@ export interface IssueOtpResult {
   destination: string;
   expiresInSeconds: number;
   resendAfterSeconds: number;
-  deliveryMode: 'msg91' | 'gmail' | 'development';
+  deliveryMode: 'msg91' | 'fast2sms' | 'gmail' | 'development';
 }
 
 export async function issueOtpChallenge(params: {
@@ -245,6 +245,7 @@ export async function issueOtpChallenge(params: {
     channel === 'phone'
     && env.NODE_ENV === 'production'
     && env.OTP_PROVIDER !== 'msg91'
+    && env.OTP_PROVIDER !== 'fast2sms'
     && !fixedLoginCodeAllowed
   ) {
     const allowlistActive = env.OTP_TEST_MODE && env.OTP_TEST_PHONE_ALLOWLIST.length > 0;
@@ -285,6 +286,11 @@ export async function issueOtpChallenge(params: {
   if (channel === 'phone' && env.OTP_PROVIDER === 'msg91' && !fixedLoginCodeAllowed) {
     providerRequestId = await otpProvider.request(identifier);
     deliveryMode = 'msg91';
+  } else if (channel === 'phone' && env.OTP_PROVIDER === 'fast2sms' && !fixedLoginCodeAllowed) {
+    const generatedCode = randomInt(100000, 1000000).toString();
+    codeHash = hashOtpCode(generatedCode);
+    providerRequestId = await sendFast2SmsOtp(identifier, generatedCode);
+    deliveryMode = 'fast2sms';
   } else {
     const emailWillSendLive = channel === 'email' && isEmailProviderConfigured();
     const configuredCodeAllowed = channel === 'phone'

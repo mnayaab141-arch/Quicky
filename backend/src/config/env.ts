@@ -30,6 +30,10 @@ const sanitizedEnv: Record<string, string | undefined> = {
   VERCEL_ENV: cleanEnvString(process.env.VERCEL_ENV)?.toLowerCase(),
   MSG91_AUTH_KEY: cleanEnvString(process.env.MSG91_AUTH_KEY),
   MSG91_OTP_TEMPLATE_ID: cleanEnvString(process.env.MSG91_OTP_TEMPLATE_ID),
+  FAST2SMS_API_KEY: cleanEnvString(process.env.FAST2SMS_API_KEY),
+  FAST2SMS_ROUTE: cleanEnvString(process.env.FAST2SMS_ROUTE)?.toLowerCase(),
+  FAST2SMS_SENDER_ID: cleanEnvString(process.env.FAST2SMS_SENDER_ID),
+  FAST2SMS_DLT_MESSAGE_ID: cleanEnvString(process.env.FAST2SMS_DLT_MESSAGE_ID),
   PLATFORM_EMAIL: cleanEnvString(process.env.PLATFORM_EMAIL),
   PLATFORM_APP_PASS: cleanEnvString(process.env.PLATFORM_APP_PASS),
   SMTP_HOST: cleanEnvString(process.env.SMTP_HOST),
@@ -74,6 +78,10 @@ const envSchema = z.object({
   VERCEL_ENV: z.enum(['production', 'preview', 'development']).optional().catch(undefined),
   MSG91_AUTH_KEY: z.string().optional(),
   MSG91_OTP_TEMPLATE_ID: z.string().optional(),
+  FAST2SMS_API_KEY: z.string().min(1).optional(),
+  FAST2SMS_ROUTE: z.enum(['otp', 'q', 'dlt']).catch('otp').default('otp'),
+  FAST2SMS_SENDER_ID: z.string().min(1).optional(),
+  FAST2SMS_DLT_MESSAGE_ID: z.string().min(1).optional(),
   PLATFORM_EMAIL: z.string().email('PLATFORM_EMAIL must be a valid email address.').optional(),
   PLATFORM_APP_PASS: z.string().min(1).optional(),
   SMTP_HOST: z.string().min(1).optional(),
@@ -109,8 +117,12 @@ if (!parsed.success) {
 }
 
 const config = parsed.data;
-const otpProvider: 'development' | 'msg91' =
-  config.OTP_PROVIDER === 'msg91' && config.MSG91_AUTH_KEY && config.MSG91_OTP_TEMPLATE_ID ? 'msg91' : 'development';
+const otpProvider: 'development' | 'msg91' | 'fast2sms' =
+  config.OTP_PROVIDER === 'msg91' && config.MSG91_AUTH_KEY && config.MSG91_OTP_TEMPLATE_ID
+    ? 'msg91'
+    : (config.OTP_PROVIDER === 'fast2sms' || !config.OTP_PROVIDER) && config.FAST2SMS_API_KEY
+      ? 'fast2sms'
+      : 'development';
 
 const allowlistResult = parseOtpPhoneAllowlist(config.OTP_TEST_PHONE_ALLOWLIST);
 if (allowlistResult.invalidEntries.length > 0) {
@@ -144,10 +156,10 @@ if (corsOrigins.length === 0 && config.NODE_ENV !== 'production') {
   corsOrigins.push('http://localhost:5173');
 }
 
-if (config.NODE_ENV === 'production' && otpProvider !== 'msg91') {
+if (config.NODE_ENV === 'production' && otpProvider === 'development') {
   if (config.OTP_TEST_MODE && allowlistResult.phones.length > 0 && explicitFixedLoginCode) {
     console.warn(
-      `WARNING: Allowlisted fixed-code phone sign-in is active for ${allowlistResult.phones.length} phone number(s). Disable OTP_TEST_MODE or clear OTP_TEST_PHONE_ALLOWLIST once SMS OTP (MSG91) is configured.`,
+      `WARNING: Allowlisted fixed-code phone sign-in is active for ${allowlistResult.phones.length} phone number(s). Disable OTP_TEST_MODE or clear OTP_TEST_PHONE_ALLOWLIST once SMS OTP (Fast2SMS or MSG91) is configured.`,
     );
   } else if (config.OTP_TEST_MODE && allowlistResult.phones.length > 0 && !explicitFixedLoginCode) {
     console.warn(
