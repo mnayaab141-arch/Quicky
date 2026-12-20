@@ -196,6 +196,10 @@ export function SellerProfileManagementView({
       setError('FSSAI License Number must be exactly 14 digits.');
       return;
     }
+    if (pincode.trim() !== '470661') {
+      setError('Quicky is not providing services here.');
+      return;
+    }
     setSaving(true);
     setError('');
     setSuccessMessage('');

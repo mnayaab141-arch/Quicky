@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isServiceablePincode, PINCODE_NOT_SERVICEABLE_MESSAGE } from '../../config/serviceability.js';
 import { SELLER_ITEM_REJECTION_REASON_CODES } from '../orders/order.model.js';
 
 export const sellerOnboardingSchema = z.object({
@@ -19,7 +20,7 @@ export const sellerOnboardingSchema = z.object({
     locality: z.string().trim().max(150).optional().default(''),
     city: z.string().trim().min(2).max(100),
     state: z.string().trim().min(2).max(100),
-    pincode: z.string().trim().regex(/^\d{6}$/, 'Enter a valid 6-digit PIN code.'),
+    pincode: z.string().trim().regex(/^\d{6}$/, 'Enter a valid 6-digit PIN code.').refine(isServiceablePincode, PINCODE_NOT_SERVICEABLE_MESSAGE),
     landmark: z.string().trim().max(150).optional().default(''),
     latitude: z.number().optional(),
     longitude: z.number().optional(),
@@ -85,7 +86,7 @@ export const sellerProfileUpdateSchema = z.object({
     locality: z.string().trim().optional(),
     city: z.string().trim().optional(),
     state: z.string().trim().optional(),
-    pincode: z.string().trim().optional(),
+    pincode: z.string().trim().refine((val) => !val || isServiceablePincode(val), PINCODE_NOT_SERVICEABLE_MESSAGE).optional(),
     landmark: z.string().trim().optional(),
     latitude: z.number().optional(),
     longitude: z.number().optional(),

@@ -235,6 +235,7 @@ export const api = {
     customerPhone: string;
     customerEmail?: string;
     city?: string;
+    pincode: string;
     locality?: string;
     address: string;
     preferredDate?: string;

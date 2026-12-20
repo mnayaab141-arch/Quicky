@@ -492,6 +492,14 @@ export function SellerOnboardingWizard({
     setPincode(clean);
     clearError('pincode');
     if (clean.length === 6) {
+      if (clean !== '470661') {
+        setPincodeVerified(false);
+        setErrors((prev) => ({
+          ...prev,
+          pincode: 'Quicky is not providing services here.',
+        }));
+        return;
+      }
       const match = lookupPincode(clean);
       if (match) {
         setCity(match.city);
@@ -520,7 +528,16 @@ export function SellerOnboardingWizard({
           const res = await api.reverseAddress(latitude, longitude);
           if (res?.postalCode && /^\d{6}$/.test(res.postalCode)) {
             setPincode(res.postalCode);
-            setPincodeVerified(true);
+            if (res.postalCode === '470661') {
+              setPincodeVerified(true);
+              clearError('pincode');
+            } else {
+              setPincodeVerified(false);
+              setErrors((prev) => ({
+                ...prev,
+                pincode: 'Quicky currently serves PIN code 470661 only. Only shops with PIN code 470661 can register.',
+              }));
+            }
           }
           if (res?.villageOrCity || res?.district) setCity(res.villageOrCity || res.district || '');
           if (res?.state) setStateName(res.state);
@@ -591,6 +608,7 @@ export function SellerOnboardingWizard({
 
     if (step === 3) {
       if (!/^\d{6}$/.test(pincode)) next.pincode = 'Enter a valid 6-digit PIN code.';
+      else if (pincode.trim() !== '470661') next.pincode = 'Quicky is not providing services here.';
       if (!city.trim()) next.city = 'City / District is required.';
       if (!stateName.trim()) next.stateName = 'State is required.';
       if (!building.trim()) next.building = 'Building, flat, shop number, or floor is required.';

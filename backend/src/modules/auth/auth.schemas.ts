@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isServiceablePincode, PINCODE_NOT_SERVICEABLE_MESSAGE } from '../../config/serviceability.js';
 
 const normalizedPhoneSchema = z.string().trim().transform((value) => {
   const compact = value.replace(/[\s()-]/g, '');
@@ -70,7 +71,7 @@ export const savedAddressSchema = z.object({
   locality: z.string().trim().min(1).max(100),
   city: z.string().trim().min(1).max(100),
   state: z.string().trim().min(1).max(100),
-  postalCode: z.string().regex(/^\d{6}$/),
+  postalCode: z.string().trim().regex(/^\d{6}$/, 'Enter a valid 6-digit PIN code.').refine(isServiceablePincode, PINCODE_NOT_SERVICEABLE_MESSAGE),
   houseNumber: z.string().trim().max(100).optional(),
   street: z.string().trim().max(150).optional(),
   area: z.string().trim().max(100).optional(),

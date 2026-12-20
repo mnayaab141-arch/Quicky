@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import mongoose, { type ClientSession } from 'mongoose';
 import { AppError } from '../../utils/AppError.js';
+import { isServiceablePincode, PINCODE_NOT_SERVICEABLE_MESSAGE } from '../../config/serviceability.js';
 import { AuditLog } from '../audit/auditLog.model.js';
 import { InventoryAdjustment } from '../inventory/inventoryAdjustment.model.js';
 import { Product } from '../catalog/product.model.js';
@@ -271,6 +272,9 @@ export async function createOrder(actorId: string, input: Checkout): Promise<{ o
       if (input.fulfilmentMethod === 'delivery') {
         const address = input.address;
         if (!address) throw new AppError(400, 'ADDRESS_REQUIRED', 'A delivery address is required.');
+        if (!isServiceablePincode(address.postalCode)) {
+          throw new AppError(400, 'OUTSIDE_SERVICE_AREA', PINCODE_NOT_SERVICEABLE_MESSAGE);
+        }
         const locality = settings.serviceableLocalities.find((candidate) =>
           candidate.name.toLocaleLowerCase() === address.locality.toLocaleLowerCase() &&
           candidate.postalCodes.includes(address.postalCode))
@@ -278,7 +282,7 @@ export async function createOrder(actorId: string, input: Checkout): Promise<{ o
           || settings.serviceableLocalities.find((candidate) => candidate.name.toLocaleLowerCase() === (address.city || '').toLocaleLowerCase())
           || settings.serviceableLocalities[0];
         if (!locality && settings.serviceableLocalities.length > 0) {
-          throw new AppError(400, 'OUTSIDE_SERVICE_AREA', 'This address is outside the configured delivery area.');
+          throw new AppError(400, 'OUTSIDE_SERVICE_AREA', PINCODE_NOT_SERVICEABLE_MESSAGE);
         }
       }
 

@@ -488,7 +488,7 @@ export function QuickyShopPage({ onAddToCart }: QuickyShopPageProps) {
         >
           All Categories
         </Link>
-        {ALL_QUICKY_CATEGORIES.map((cat) => {
+        {ALL_QUICKY_CATEGORIES.filter((cat) => cat.id !== 'services').map((cat) => {
           const isActive = activeCategorySlug === cat.id;
           return (
             <button

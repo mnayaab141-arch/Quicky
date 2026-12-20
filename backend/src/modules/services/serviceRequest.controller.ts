@@ -3,6 +3,7 @@ import type { RequestHandler } from 'express';
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import { AppError } from '../../utils/AppError.js';
+import { isServiceablePincode, PINCODE_NOT_SERVICEABLE_MESSAGE } from '../../config/serviceability.js';
 import { sendData } from '../../utils/apiResponse.js';
 import { authenticatedUserId } from '../../utils/authenticatedUser.js';
 import { sendMail } from '../../utils/mailer.js';
@@ -34,6 +35,7 @@ const createServiceRequestSchema = z
     customerPhone: normalizedPhoneSchema,
     customerEmail: z.string().trim().toLowerCase().email('Enter a valid email address.').optional().or(z.literal('')),
     city: z.string().trim().min(2).max(100).optional(),
+    pincode: z.string().trim().regex(/^\d{6}$/, 'Enter a valid 6-digit PIN code.').refine(isServiceablePincode, PINCODE_NOT_SERVICEABLE_MESSAGE),
     locality: z.string().trim().max(120).optional(),
     address: z.string().trim().min(4, 'Enter your address or area.').max(500),
     preferredDate: z.string().trim().max(40).optional(),
@@ -68,6 +70,7 @@ async function notifyCityAdminsOfNewServiceRequest(reqDoc: {
   customerPhoneE164: string;
   customerEmail?: string | null;
   city: string;
+  pincode?: string | null;
   locality?: string | null;
   address: string;
   preferredDate?: string | null;
@@ -108,7 +111,7 @@ async function notifyCityAdminsOfNewServiceRequest(reqDoc: {
         `Customer Name: ${reqDoc.customerName}`,
         `Customer Phone: ${reqDoc.customerPhoneE164}`,
         ...(reqDoc.customerEmail ? [`Customer Email: ${reqDoc.customerEmail}`] : []),
-        `Address: ${[reqDoc.address, reqDoc.locality, reqDoc.city].filter(Boolean).join(', ')}`,
+        `Address: ${[reqDoc.address, reqDoc.locality, reqDoc.city, reqDoc.pincode].filter(Boolean).join(', ')}`,
         ...(reqDoc.preferredDate ? [`Preferred Date: ${reqDoc.preferredDate}`] : []),
         ...(reqDoc.preferredTimeSlot ? [`Preferred Time: ${reqDoc.preferredTimeSlot}`] : []),
         ...(reqDoc.notes ? [`Customer Notes: ${reqDoc.notes}`] : []),
@@ -128,7 +131,7 @@ async function notifyCityAdminsOfNewServiceRequest(reqDoc: {
         '',
         `We have received your Quicky Local Service request (${reqDoc.requestReference}) for ${reqDoc.serviceName}.`,
         `Service Mode: ${reqDoc.serviceMode}`,
-        `Location: ${[reqDoc.address, reqDoc.locality, reqDoc.city].filter(Boolean).join(', ')}`,
+        `Location: ${[reqDoc.address, reqDoc.locality, reqDoc.city, reqDoc.pincode].filter(Boolean).join(', ')}`,
         '',
         'Our City Admin team will contact you shortly and share the verified local service provider details.',
       ].join('\n'),
@@ -165,6 +168,7 @@ export const createServiceRequestController: RequestHandler = async (req, res) =
     customerPhoneE164: input.customerPhone,
     ...(customerEmail ? { customerEmail } : {}),
     city,
+    pincode: input.pincode,
     ...(input.locality ? { locality: input.locality } : {}),
     address: input.address,
     serviceSno: service.sno,

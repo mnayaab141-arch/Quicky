@@ -277,6 +277,8 @@ function AddressForm({
     }
     if (!values.postalCode.trim() || !/^\d{6}$/.test(values.postalCode.trim())) {
       errors.postalCode = 'Enter a valid 6-digit PIN code.';
+    } else if (values.postalCode.trim() !== '470661') {
+      errors.postalCode = 'Quicky is not providing services here.';
     }
     if (!values.houseNumber?.trim() && !values.street?.trim()) {
       errors.houseNumber = 'Enter your house, flat, or building.';
@@ -289,7 +291,11 @@ function AddressForm({
 
     setFieldErrors(errors);
     if (Object.keys(errors).length > 0) {
-      setError('Please check the highlighted fields before saving.');
+      if (Object.keys(errors).length === 1 && errors.postalCode === 'Quicky is not providing services here.') {
+        setError('Quicky is not providing services here.');
+      } else {
+        setError('Please check the highlighted fields before saving.');
+      }
       return;
     }
 

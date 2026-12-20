@@ -369,6 +369,10 @@ export function QuickyCheckoutPage({ lines, onClearCart }: QuickyCheckoutPagePro
       setError('Please select or add a delivery address before placing your order.');
       return;
     }
+    if ((selectedAddress.postalCode || '').trim() !== '470661') {
+      setError('Quicky is not providing services here.');
+      return;
+    }
     if (checkoutItems.length === 0) {
       setError('Your cart is empty.');
       return;

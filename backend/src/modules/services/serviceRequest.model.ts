@@ -18,6 +18,7 @@ const serviceRequestSchema = new Schema(
     customerPhoneE164: { type: String, required: true, trim: true, maxlength: 20 },
     customerEmail: { type: String, trim: true, lowercase: true, maxlength: 254 },
     city: { type: String, required: true, trim: true, maxlength: 100, default: 'Damoh' },
+    pincode: { type: String, required: true, trim: true, maxlength: 6, default: '470661' },
     locality: { type: String, trim: true, maxlength: 120 },
     address: { type: String, required: true, trim: true, maxlength: 500 },
 

@@ -4,6 +4,7 @@ import type { RequestHandler } from 'express';
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import { AppError } from '../../utils/AppError.js';
+import { isServiceablePincode, PINCODE_NOT_SERVICEABLE_MESSAGE } from '../../config/serviceability.js';
 import { authenticatedUserId } from '../../utils/authenticatedUser.js';
 import { sendData, sendPage } from '../../utils/apiResponse.js';
 import { AuditLog } from '../audit/auditLog.model.js';
@@ -706,7 +707,7 @@ const createCityAdminSellerSchema = z.object({
     locality: z.string().trim().max(120).optional(),
     city: z.string().trim().max(80).optional(),
     state: z.string().trim().max(80).optional(),
-    pincode: z.string().trim().max(12).optional(),
+    pincode: z.string().trim().max(12).refine((val) => !val || isServiceablePincode(val), PINCODE_NOT_SERVICEABLE_MESSAGE).optional(),
     landmark: z.string().trim().max(150).optional(),
     latitude: z.number().optional(),
     longitude: z.number().optional(),

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isServiceablePincode, PINCODE_NOT_SERVICEABLE_MESSAGE } from '../../config/serviceability.js';
 import {
   ADMIN_RESOLUTION_ACTIONS,
   DELIVERY_EXCEPTION_REASON_CODES,
@@ -15,7 +16,7 @@ const addressSchema = z.object({
   addressLine1: z.string().trim().max(200).default(''),
   addressLine2: z.string().trim().max(200).nullish().transform((value) => value ?? undefined),
   locality: z.string().trim().min(1).max(100),
-  postalCode: z.string().regex(/^\d{6}$/),
+  postalCode: z.string().trim().regex(/^\d{6}$/, 'Enter a valid 6-digit PIN code.').refine(isServiceablePincode, PINCODE_NOT_SERVICEABLE_MESSAGE),
   houseNumber: z.string().trim().max(100).nullish().transform((value) => value ?? undefined),
   street: z.string().trim().max(150).nullish().transform((value) => value ?? undefined),
   area: z.string().trim().max(100).nullish().transform((value) => value ?? undefined),

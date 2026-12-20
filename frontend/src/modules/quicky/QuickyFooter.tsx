@@ -4,6 +4,7 @@ import { HelpCircle, Mail, MessageCircle, Phone } from 'lucide-react';
 import { api } from '../../api';
 import { QuickyLogo } from './QuickyLogo';
 import { QUICKY_PRIMARY_CATEGORIES } from './quickyCategories';
+import { useAppMode } from './AppModeContext';
 
 interface SupportInfo {
   cityAdminPhone?: string | null;
@@ -13,6 +14,9 @@ interface SupportInfo {
 }
 
 export function QuickyFooter({ theme = 'light' }: { theme?: string }) {
+  const { appMode, switchMode } = useAppMode();
+  const isServicesMode = appMode === 'services';
+  const shopPrimaryCategories = QUICKY_PRIMARY_CATEGORIES.filter((cat) => cat.id !== 'services');
   const [support, setSupport] = useState<SupportInfo>({});
 
   useEffect(() => {
@@ -50,23 +54,43 @@ export function QuickyFooter({ theme = 'light' }: { theme?: string }) {
         </div>
 
         <div>
-          <h4 className="q-footer-heading">Shop Categories</h4>
-          <ul className="q-footer-links">
-            {QUICKY_PRIMARY_CATEGORIES.map((cat) => (
-              <li key={cat.id}>
-                <Link to={`/shop?quickyCategory=${cat.id}`}>{cat.label}</Link>
-              </li>
-            ))}
-            <li><Link to="/shop?quickyCategory=home-and-living">Home &amp; Living</Link></li>
-            <li><Link to="/shop">Browse All Products</Link></li>
-          </ul>
+          {isServicesMode ? (
+            <>
+              <h4 className="q-footer-heading">Local Services</h4>
+              <ul className="q-footer-links">
+                <li><Link to="/services">Browse All Services</Link></li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => switchMode('shop')}
+                    style={{ background: 'none', border: 0, padding: 0, color: 'inherit', font: 'inherit', cursor: 'pointer', textAlign: 'left' }}
+                  >
+                    Switch to Shop Products
+                  </button>
+                </li>
+              </ul>
+            </>
+          ) : (
+            <>
+              <h4 className="q-footer-heading">Shop Categories</h4>
+              <ul className="q-footer-links">
+                {shopPrimaryCategories.map((cat) => (
+                  <li key={cat.id}>
+                    <Link to={`/shop?quickyCategory=${cat.id}`}>{cat.label}</Link>
+                  </li>
+                ))}
+                <li><Link to="/shop?quickyCategory=home-and-living">Home &amp; Living</Link></li>
+                <li><Link to="/shop">Browse All Products</Link></li>
+              </ul>
+            </>
+          )}
         </div>
 
         <div>
           <h4 className="q-footer-heading">Customer</h4>
           <ul className="q-footer-links">
-            <li><Link to="/orders">My Orders &amp; Tracking</Link></li>
-            <li><Link to="/cart">Shopping Cart</Link></li>
+            {!isServicesMode && <li><Link to="/orders">My Orders &amp; Tracking</Link></li>}
+            {!isServicesMode && <li><Link to="/cart">Shopping Cart</Link></li>}
             <li><Link to="/account">Account &amp; Addresses</Link></li>
             <li><Link to="/notifications">Notifications</Link></li>
             <li><Link to="/service-area">Service Coverage</Link></li>
@@ -130,7 +154,7 @@ export function QuickyFooter({ theme = 'light' }: { theme?: string }) {
       </div>
 
       <div className="q-footer-bottom">
-        <span>© {new Date().getFullYear()} Quicky Marketplace{support.city ? ` • ${support.city}` : ''}.</span>
+        <span>© {new Date().getFullYear()} Quicky Marketplace.</span>
         <span>All orders, returns, and policies are governed by published Quicky Marketplace Terms.</span>
       </div>
     </footer>

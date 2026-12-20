@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { Bell, ChevronDown, Globe, HelpCircle, MapPin, Menu, Package, Search, ShoppingCart, Store, Truck, User as UserIcon, X } from 'lucide-react';
+import { Bell, ChevronDown, Globe, HelpCircle, MapPin, Menu, Package, Search, ShoppingBag, ShoppingCart, Store, Truck, User as UserIcon, Wrench, X } from 'lucide-react';
 import { useAuth } from '../../AuthContext';
 import { useBazaar } from '../bazaar/BazaarContext';
+import { useAppMode } from './AppModeContext';
 import { QuickyLogo } from './QuickyLogo';
 import { QuickyThemeToggle } from './QuickyPrimitives';
 import { hasActiveDeliveryPortalAccess } from './quickyFormat';
@@ -18,9 +19,13 @@ interface QuickyHeaderProps {
 export function QuickyHeader({ theme, setTheme, cartCount }: QuickyHeaderProps) {
   const { user } = useAuth();
   const { selectedLocality, setSelectedLocality, searchScope, setSearchScope, localities } = useBazaar();
+  const { appMode, switchMode } = useAppMode();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
+
+  const isServicesMode = appMode === 'services';
+  const shopPrimaryCategories = QUICKY_PRIMARY_CATEGORIES.filter((cat) => cat.id !== 'services');
 
   const [query, setQuery] = useState(() => searchParams.get('q') || '');
   const [moreOpen, setMoreOpen] = useState(false);
@@ -98,23 +103,60 @@ export function QuickyHeader({ theme, setTheme, cartCount }: QuickyHeaderProps) 
             >
               {mobileMenuOpen ? <X size={18} aria-hidden="true" /> : <Menu size={18} aria-hidden="true" />}
             </button>
-            <Link to="/" aria-label="Quicky Home" style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none', flexShrink: 0 }}>
+            <Link to={isServicesMode ? '/services' : '/'} aria-label={isServicesMode ? 'Quicky Services' : 'Quicky Home'} style={{ display: 'inline-flex', alignItems: 'center', textDecoration: 'none', flexShrink: 0 }}>
               <QuickyLogo theme={theme} height={32} />
             </Link>
+
+            {/* Shop <-> Services Mode Toggle */}
+            <div className="q-mode-toggle" role="group" aria-label="Switch between Shop and Services">
+              <button
+                type="button"
+                className={`q-mode-toggle-btn ${!isServicesMode ? 'active' : ''}`}
+                aria-pressed={!isServicesMode}
+                onClick={() => {
+                  if (isServicesMode) switchMode('shop');
+                }}
+              >
+                <ShoppingBag size={13} aria-hidden="true" />
+                <span>Shop</span>
+              </button>
+              <button
+                type="button"
+                className={`q-mode-toggle-btn ${isServicesMode ? 'active' : ''}`}
+                aria-pressed={isServicesMode}
+                onClick={() => {
+                  if (!isServicesMode) switchMode('services');
+                }}
+              >
+                <Wrench size={13} aria-hidden="true" />
+                <span>Services</span>
+              </button>
+            </div>
           </div>
 
-          {/* Desktop Inline Navigation (Matches UI/UX Design Page 2) */}
+          {/* Desktop Inline Navigation (Mode-Aware: Shop shows only product categories, Services shows only services) */}
           <nav className="q-nav-desktop" aria-label="Primary navigation">
-            {QUICKY_PRIMARY_CATEGORIES.map((cat) => (
-              <button
-                key={cat.id}
-                type="button"
-                className={`q-nav-link ${activeCategory === cat.id ? 'active' : ''}`}
-                onClick={() => handleCategoryClick(cat.id)}
+            {!isServicesMode ? (
+              <>
+                {shopPrimaryCategories.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    className={`q-nav-link ${activeCategory === cat.id ? 'active' : ''}`}
+                    onClick={() => handleCategoryClick(cat.id)}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </>
+            ) : (
+              <Link
+                to="/services"
+                className={`q-nav-link ${location.pathname === '/services' ? 'active' : ''}`}
               >
-                {cat.label}
-              </button>
-            ))}
+                All Local Services
+              </Link>
+            )}
             {hasActiveDeliveryPortalAccess(user) && (
               <Link
                 to="/delivery-partner"
@@ -147,35 +189,38 @@ export function QuickyHeader({ theme, setTheme, cartCount }: QuickyHeaderProps) 
                 Super Admin
               </Link>
             )}
-            <div ref={moreRef} style={{ position: 'relative' }}>
-              <button
-                type="button"
-                className={`q-nav-link ${QUICKY_MORE_CATEGORIES.some((c) => c.id === activeCategory) ? 'active' : ''}`}
-                aria-expanded={moreOpen}
-                aria-haspopup="menu"
-                onClick={() => setMoreOpen((v) => !v)}
-              >
-                More <ChevronDown size={15} aria-hidden="true" />
-              </button>
-              {moreOpen && (
-                <div className="q-dropdown-menu" role="menu">
-                  {QUICKY_MORE_CATEGORIES.map((cat) => (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      role="menuitem"
-                      className="q-dropdown-item"
-                      onClick={() => handleCategoryClick(cat.id)}
-                    >
-                      <span>{cat.label}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+            {!isServicesMode && (
+              <div ref={moreRef} style={{ position: 'relative' }}>
+                <button
+                  type="button"
+                  className={`q-nav-link ${QUICKY_MORE_CATEGORIES.some((c) => c.id === activeCategory) ? 'active' : ''}`}
+                  aria-expanded={moreOpen}
+                  aria-haspopup="menu"
+                  onClick={() => setMoreOpen((v) => !v)}
+                >
+                  More <ChevronDown size={15} aria-hidden="true" />
+                </button>
+                {moreOpen && (
+                  <div className="q-dropdown-menu" role="menu">
+                    {QUICKY_MORE_CATEGORIES.map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        role="menuitem"
+                        className="q-dropdown-item"
+                        onClick={() => handleCategoryClick(cat.id)}
+                      >
+                        <span>{cat.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </nav>
 
-          {/* Location Scope Pill */}
+          {/* Location Scope Pill (Shop mode only) */}
+          {!isServicesMode && (
           <div ref={localityRef} className="q-scope-group">
             <button
               type="button"
@@ -237,8 +282,10 @@ export function QuickyHeader({ theme, setTheme, cartCount }: QuickyHeaderProps) 
               </div>
             )}
           </div>
+          )}
 
-          {/* Desktop Search Bar */}
+          {/* Desktop Search Bar (Shop mode only — Services page has its own search) */}
+          {!isServicesMode && (
           <form className="q-search-form q-search-desktop" onSubmit={handleSearch} role="search">
             <Search size={16} style={{ color: 'var(--q-text-muted)', flexShrink: 0 }} aria-hidden="true" />
             <input
@@ -250,20 +297,23 @@ export function QuickyHeader({ theme, setTheme, cartCount }: QuickyHeaderProps) 
               onChange={(e) => setQuery(e.target.value)}
             />
           </form>
+          )}
 
           {/* Right Action Controls */}
           <div className="q-header-actions">
             <QuickyThemeToggle theme={theme} onChange={(next) => setTheme(next)} />
 
-            <Link
-              to="/cart"
-              className="q-icon-btn"
-              aria-label={`Shopping cart with ${cartCount} items`}
-              title="Shopping Cart"
-            >
-              <ShoppingCart size={18} aria-hidden="true" />
-              {cartCount > 0 && <span className="q-cart-badge">{cartCount}</span>}
-            </Link>
+            {!isServicesMode && (
+              <Link
+                to="/cart"
+                className="q-icon-btn"
+                aria-label={`Shopping cart with ${cartCount} items`}
+                title="Shopping Cart"
+              >
+                <ShoppingCart size={18} aria-hidden="true" />
+                {cartCount > 0 && <span className="q-cart-badge">{cartCount}</span>}
+              </Link>
+            )}
 
             {user ? (
               <Link
@@ -305,7 +355,8 @@ export function QuickyHeader({ theme, setTheme, cartCount }: QuickyHeaderProps) 
           </div>
         </div>
 
-        {/* Mobile Search Bar */}
+        {/* Mobile Search Bar (Shop mode only) */}
+        {!isServicesMode && (
         <form className="q-search-form q-search-mobile" onSubmit={handleSearch} role="search">
           <Search size={16} style={{ color: 'var(--q-text-muted)', flexShrink: 0 }} aria-hidden="true" />
           <input
@@ -317,20 +368,30 @@ export function QuickyHeader({ theme, setTheme, cartCount }: QuickyHeaderProps) 
             onChange={(e) => setQuery(e.target.value)}
           />
         </form>
+        )}
 
-        {/* Mobile Navigation Strip (Matches Small-Device UI/UX Mockup) */}
+        {/* Mobile Navigation Strip (Shop mode shows product categories; Services mode shows Services + portal pills) */}
         <div ref={mobileMoreRef} style={{ position: 'relative' }}>
           <nav className="q-mobile-cats q-mobile-nav-row" aria-label="Mobile navigation">
-            {QUICKY_PRIMARY_CATEGORIES.map((cat) => (
-              <button
-                key={cat.id}
-                type="button"
-                className={`q-mobile-nav-link ${activeCategory === cat.id ? 'active' : ''}`}
-                onClick={() => handleCategoryClick(cat.id)}
+            {!isServicesMode ? (
+              shopPrimaryCategories.map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  className={`q-mobile-nav-link ${activeCategory === cat.id ? 'active' : ''}`}
+                  onClick={() => handleCategoryClick(cat.id)}
+                >
+                  {cat.label}
+                </button>
+              ))
+            ) : (
+              <Link
+                to="/services"
+                className={`q-mobile-nav-link ${location.pathname === '/services' ? 'active' : ''}`}
               >
-                {cat.label}
-              </button>
-            ))}
+                All Local Services
+              </Link>
+            )}
             {hasActiveDeliveryPortalAccess(user) && (
               <Link
                 to="/delivery-partner"
@@ -363,18 +424,20 @@ export function QuickyHeader({ theme, setTheme, cartCount }: QuickyHeaderProps) 
                 Super Admin
               </Link>
             )}
-            <button
-              type="button"
-              className={`q-mobile-nav-link ${QUICKY_MORE_CATEGORIES.some((c) => c.id === activeCategory) ? 'active' : ''}`}
-              aria-expanded={mobileMoreOpen}
-              aria-haspopup="menu"
-              onClick={() => setMobileMoreOpen((v) => !v)}
-            >
-              More <ChevronDown size={13} aria-hidden="true" />
-            </button>
+            {!isServicesMode && (
+              <button
+                type="button"
+                className={`q-mobile-nav-link ${QUICKY_MORE_CATEGORIES.some((c) => c.id === activeCategory) ? 'active' : ''}`}
+                aria-expanded={mobileMoreOpen}
+                aria-haspopup="menu"
+                onClick={() => setMobileMoreOpen((v) => !v)}
+              >
+                More <ChevronDown size={13} aria-hidden="true" />
+              </button>
+            )}
           </nav>
 
-          {mobileMoreOpen && (
+          {!isServicesMode && mobileMoreOpen && (
             <div
               className="q-dropdown-menu"
               role="menu"
@@ -401,7 +464,36 @@ export function QuickyHeader({ theme, setTheme, cartCount }: QuickyHeaderProps) 
         {/* Mobile / Tablet Expandable Navigation Drawer (§3) */}
         {mobileMenuOpen && (
           <nav className="q-mobile-drawer" aria-label="Mobile menu">
-            <div style={{ display: 'grid', gap: '0.6rem', paddingBottom: '0.8rem', borderBottom: '1px solid var(--q-border)' }}>
+            <div style={{ display: 'grid', gap: '0.5rem', paddingBottom: '0.8rem', borderBottom: '1px solid var(--q-border)' }}>
+              <div style={{ fontSize: '0.72rem', fontWeight: 800, textTransform: 'uppercase', color: 'var(--q-text-muted)' }}>
+                Switch Mode
+              </div>
+              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className={`q-btn q-btn-sm ${!isServicesMode ? 'q-btn-primary' : 'q-btn-secondary'}`}
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    if (isServicesMode) switchMode('shop');
+                  }}
+                >
+                  <ShoppingBag size={13} /> Shop Products
+                </button>
+                <button
+                  type="button"
+                  className={`q-btn q-btn-sm ${isServicesMode ? 'q-btn-primary' : 'q-btn-secondary'}`}
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    if (!isServicesMode) switchMode('services');
+                  }}
+                >
+                  <Wrench size={13} /> Local Services
+                </button>
+              </div>
+            </div>
+
+            {!isServicesMode && (
+            <div style={{ display: 'grid', gap: '0.6rem', padding: '0.75rem 0', borderBottom: '1px solid var(--q-border)' }}>
               <div style={{ fontSize: '0.72rem', fontWeight: 800, textTransform: 'uppercase', color: 'var(--q-text-muted)' }}>
                 Browsing Scope
               </div>
@@ -438,13 +530,15 @@ export function QuickyHeader({ theme, setTheme, cartCount }: QuickyHeaderProps) 
                 </select>
               )}
             </div>
+            )}
 
+            {!isServicesMode && (
             <div style={{ display: 'grid', gap: '0.35rem', padding: '0.75rem 0', borderBottom: '1px solid var(--q-border)' }}>
               <div style={{ fontSize: '0.72rem', fontWeight: 800, textTransform: 'uppercase', color: 'var(--q-text-muted)', marginBottom: '0.2rem' }}>
                 Categories
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.35rem' }}>
-                {[...QUICKY_PRIMARY_CATEGORIES, ...QUICKY_MORE_CATEGORIES].map((cat) => (
+                {[...shopPrimaryCategories, ...QUICKY_MORE_CATEGORIES].map((cat) => (
                   <button
                     key={cat.id}
                     type="button"
@@ -456,11 +550,14 @@ export function QuickyHeader({ theme, setTheme, cartCount }: QuickyHeaderProps) 
                 ))}
               </div>
             </div>
+            )}
 
             <div style={{ display: 'grid', gap: '0.25rem', paddingTop: '0.65rem' }}>
-              <Link to="/orders" className="q-dropdown-item" style={{ textDecoration: 'none' }}>
-                <Package size={15} /> My Orders &amp; Tracking
-              </Link>
+              {!isServicesMode && (
+                <Link to="/orders" className="q-dropdown-item" style={{ textDecoration: 'none' }}>
+                  <Package size={15} /> My Orders &amp; Tracking
+                </Link>
+              )}
               {hasActiveDeliveryPortalAccess(user) && (
                 <Link
                   to="/delivery-partner"

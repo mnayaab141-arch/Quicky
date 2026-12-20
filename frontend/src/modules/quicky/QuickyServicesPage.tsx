@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { CheckCircle2, ShieldCheck, Wrench, X } from 'lucide-react';
 import { api, type LocalServiceRequestRecord } from '../../api';
 import { useAuth } from '../../AuthContext';
 
@@ -47,6 +48,7 @@ export function QuickyServicesPage() {
   const [customerPhone, setCustomerPhone] = useState('');
   const [customerEmail, setCustomerEmail] = useState('');
   const [locality, setLocality] = useState('');
+  const [pincode, setPincode] = useState('470661');
   const [address, setAddress] = useState('');
   const [preferredDate, setPreferredDate] = useState('');
   const [preferredTimeSlot, setPreferredTimeSlot] = useState('');
@@ -106,6 +108,7 @@ export function QuickyServicesPage() {
     setCustomerPhone(user?.phoneE164 || user?.phone || defaultAddr?.phone || '');
     setCustomerEmail(user?.email || '');
     setLocality(defaultAddr?.locality || defaultAddr?.area || '');
+    setPincode(defaultAddr?.postalCode || '470661');
     setAddress(
       defaultAddr?.formattedAddress ||
         [defaultAddr?.addressLine1, defaultAddr?.locality, defaultAddr?.city].filter(Boolean).join(', ') ||
@@ -136,6 +139,15 @@ export function QuickyServicesPage() {
     e.preventDefault();
     if (!activeService) return;
     setSubmitError('');
+    const cleanPin = pincode.trim();
+    if (!/^\d{6}$/.test(cleanPin)) {
+      setSubmitError('Please enter a valid 6-digit PIN code.');
+      return;
+    }
+    if (cleanPin !== '470661') {
+      setSubmitError('Quicky is not providing services here.');
+      return;
+    }
     setSubmitting(true);
     try {
       const created = await api.createServiceRequest({
@@ -144,6 +156,7 @@ export function QuickyServicesPage() {
         customerPhone: customerPhone.trim(),
         ...(customerEmail.trim() ? { customerEmail: customerEmail.trim() } : {}),
         city: 'Damoh',
+        pincode: cleanPin,
         ...(locality.trim() ? { locality: locality.trim() } : {}),
         address: address.trim(),
         ...(preferredDate.trim() ? { preferredDate: preferredDate.trim() } : {}),
@@ -465,218 +478,253 @@ export function QuickyServicesPage() {
         <div
           role="dialog"
           aria-modal="true"
-          aria-label={`Request ${activeService.name}`}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 1000,
-            background: 'rgba(15, 23, 42, 0.65)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '1rem',
-          }}
+          aria-labelledby="q-service-modal-title"
+          className="q-service-modal-backdrop"
           onClick={() => !submitting && setActiveService(null)}
         >
           <div
-            className="q-card"
-            style={{
-              width: '100%',
-              maxWidth: 520,
-              maxHeight: '90vh',
-              overflowY: 'auto',
-              padding: '1.35rem 1.45rem',
-            }}
+            className="q-service-modal"
             onClick={(e) => e.stopPropagation()}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem', marginBottom: '0.9rem' }}>
-              <div>
-                <div style={{ fontSize: '0.74rem', fontWeight: 800, color: 'var(--q-accent, #4f46e5)' }}>
-                  {activeService.category} · {activeService.serviceMode}
+            <div className="q-service-modal-accent" aria-hidden="true" />
+
+            <div className="q-service-modal-header">
+              <div className="q-service-modal-header-left">
+                <div className="q-service-modal-icon" aria-hidden="true">
+                  <Wrench size={20} />
                 </div>
-                <h2 style={{ margin: '0.15rem 0 0', fontSize: '1.2rem', fontWeight: 900, color: 'var(--q-text-heading)' }}>
-                  Request {activeService.name}
-                </h2>
+                <div>
+                  <div className="q-service-modal-badges">
+                    <span className="q-service-modal-cat">{activeService.category}</span>
+                    <span className="q-service-modal-mode">{activeService.serviceMode}</span>
+                  </div>
+                  <h2 id="q-service-modal-title" className="q-service-modal-title">
+                    Request {activeService.name}
+                  </h2>
+                </div>
               </div>
               <button
                 type="button"
+                className="q-service-modal-close"
                 aria-label="Close modal"
+                disabled={submitting}
                 onClick={() => setActiveService(null)}
-                style={{
-                  border: 'none',
-                  background: 'transparent',
-                  color: 'var(--q-text-muted)',
-                  fontSize: '1.3rem',
-                  cursor: 'pointer',
-                  lineHeight: 1,
-                }}
               >
-                ×
+                <X size={18} aria-hidden="true" />
               </button>
             </div>
 
-            {submittedRequest ? (
-              <div style={{ display: 'grid', gap: '0.85rem' }}>
-                <div
-                  style={{
-                    padding: '1rem',
-                    borderRadius: 12,
-                    border: '1px solid rgba(16, 185, 129, 0.35)',
-                    background: 'rgba(16, 185, 129, 0.1)',
-                    color: '#059669',
-                    fontWeight: 700,
-                    fontSize: '0.9rem',
-                  }}
-                >
-                  ✓ Request Submitted! Reference: <strong>{submittedRequest.requestReference}</strong>
+            <div className="q-service-modal-body">
+              {submittedRequest ? (
+                <div className="q-service-modal-success">
+                  <div className="q-service-modal-success-banner">
+                    <CheckCircle2 size={20} aria-hidden="true" />
+                    <div>
+                      <div style={{ fontWeight: 800 }}>Request Submitted Successfully!</div>
+                      <div style={{ fontSize: '0.82rem', opacity: 0.9 }}>
+                        Reference: <strong>{submittedRequest.requestReference}</strong>
+                      </div>
+                    </div>
+                  </div>
+                  <p className="q-service-modal-success-text">
+                    Your request for <strong>{submittedRequest.serviceName}</strong> (PIN <strong>470661</strong>) has been sent to the{' '}
+                    <strong>{submittedRequest.city} City Admin</strong>. They will contact you on{' '}
+                    <strong>{submittedRequest.customerPhoneE164}</strong> and share the verified local service provider&apos;s details.
+                  </p>
+                  <div className="q-service-modal-footer">
+                    {user && (
+                      <button
+                        type="button"
+                        className="q-btn q-btn-secondary"
+                        onClick={() => {
+                          setActiveService(null);
+                          setViewMode('mine');
+                        }}
+                      >
+                        View My Requests
+                      </button>
+                    )}
+                    <button type="button" className="q-btn q-btn-primary" onClick={() => setActiveService(null)}>
+                      Done
+                    </button>
+                  </div>
                 </div>
-                <p style={{ margin: 0, fontSize: '0.88rem', color: 'var(--q-text-muted)', lineHeight: 1.55 }}>
-                  Your request for <strong>{submittedRequest.serviceName}</strong> has been sent to the{' '}
-                  <strong>{submittedRequest.city} City Admin</strong>. They will contact you on{' '}
-                  <strong>{submittedRequest.customerPhoneE164}</strong> and share the verified local service provider&apos;s details.
-                </p>
-                <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-                  {user && (
+              ) : (
+                <form onSubmit={(e) => void handleSubmitRequest(e)} className="q-service-modal-form">
+                  <div className="q-service-modal-scope">
+                    <strong>Service Scope:</strong> {activeService.subServices}
+                  </div>
+
+                  {submitError && (
+                    <div className="q-service-modal-error" role="alert">
+                      {submitError}
+                    </div>
+                  )}
+
+                  <div className="q-service-modal-field">
+                    <label htmlFor="srv-name" className="q-service-modal-label">
+                      Your Name <span>*</span>
+                    </label>
+                    <input
+                      id="srv-name"
+                      required
+                      type="text"
+                      className="q-service-modal-input"
+                      value={customerName}
+                      onChange={(e) => setCustomerName(e.target.value)}
+                      placeholder="Enter your full name"
+                    />
+                  </div>
+
+                  <div className="q-service-modal-grid">
+                    <div className="q-service-modal-field">
+                      <label htmlFor="srv-phone" className="q-service-modal-label">
+                        Mobile Number <span>*</span>
+                      </label>
+                      <input
+                        id="srv-phone"
+                        required
+                        type="tel"
+                        className="q-service-modal-input"
+                        value={customerPhone}
+                        onChange={(e) => setCustomerPhone(e.target.value)}
+                        placeholder="10-digit mobile"
+                      />
+                    </div>
+
+                    <div className="q-service-modal-field">
+                      <label htmlFor="srv-email" className="q-service-modal-label">
+                        Email (for provider details)
+                      </label>
+                      <input
+                        id="srv-email"
+                        type="email"
+                        className="q-service-modal-input"
+                        value={customerEmail}
+                        onChange={(e) => setCustomerEmail(e.target.value)}
+                        placeholder="you@example.com"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="q-service-modal-grid">
+                    <div className="q-service-modal-field">
+                      <label htmlFor="srv-pincode" className="q-service-modal-label">
+                        PIN Code <span>*</span>
+                        {pincode.trim() === '470661' && (
+                          <span className="q-service-modal-pin-ok">
+                            <ShieldCheck size={12} aria-hidden="true" /> Serviceable
+                          </span>
+                        )}
+                      </label>
+                      <input
+                        id="srv-pincode"
+                        required
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        className="q-service-modal-input"
+                        value={pincode}
+                        onChange={(e) => {
+                          setPincode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                          if (submitError) setSubmitError('');
+                        }}
+                        placeholder="Enter 6-digit PIN code"
+                      />
+                    </div>
+
+                    <div className="q-service-modal-field">
+                      <label htmlFor="srv-locality" className="q-service-modal-label">
+                        Locality / Area
+                      </label>
+                      <input
+                        id="srv-locality"
+                        type="text"
+                        className="q-service-modal-input"
+                        value={locality}
+                        onChange={(e) => setLocality(e.target.value)}
+                        placeholder="e.g., Civil Lines, Station Road"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="q-service-modal-field">
+                    <label htmlFor="srv-address" className="q-service-modal-label">
+                      Full Address <span>*</span>
+                    </label>
+                    <textarea
+                      id="srv-address"
+                      required
+                      rows={2}
+                      className="q-service-modal-input q-service-modal-textarea"
+                      value={address}
+                      onChange={(e) => setAddress(e.target.value)}
+                      placeholder="House/shop number, street, landmark"
+                    />
+                  </div>
+
+                  <div className="q-service-modal-grid">
+                    <div className="q-service-modal-field">
+                      <label htmlFor="srv-date" className="q-service-modal-label">
+                        Preferred Date
+                      </label>
+                      <input
+                        id="srv-date"
+                        type="date"
+                        className="q-service-modal-input"
+                        value={preferredDate}
+                        onChange={(e) => setPreferredDate(e.target.value)}
+                      />
+                    </div>
+
+                    <div className="q-service-modal-field">
+                      <label htmlFor="srv-time" className="q-service-modal-label">
+                        Preferred Time
+                      </label>
+                      <select
+                        id="srv-time"
+                        className="q-service-modal-input"
+                        value={preferredTimeSlot}
+                        onChange={(e) => setPreferredTimeSlot(e.target.value)}
+                      >
+                        <option value="">Anytime</option>
+                        <option value="Morning (9 AM - 12 PM)">Morning (9 AM - 12 PM)</option>
+                        <option value="Afternoon (12 PM - 4 PM)">Afternoon (12 PM - 4 PM)</option>
+                        <option value="Evening (4 PM - 8 PM)">Evening (4 PM - 8 PM)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="q-service-modal-field">
+                    <label htmlFor="srv-notes" className="q-service-modal-label">
+                      Requirement Details
+                    </label>
+                    <textarea
+                      id="srv-notes"
+                      rows={2}
+                      className="q-service-modal-input q-service-modal-textarea"
+                      value={notes}
+                      onChange={(e) => setNotes(e.target.value)}
+                      placeholder="Describe what work you need (optional)"
+                    />
+                  </div>
+
+                  <div className="q-service-modal-footer">
                     <button
                       type="button"
-                      className="q-btn-secondary"
-                      onClick={() => {
-                        setActiveService(null);
-                        setViewMode('mine');
-                      }}
+                      className="q-btn q-btn-secondary"
+                      disabled={submitting}
+                      onClick={() => setActiveService(null)}
                     >
-                      View My Requests
+                      Cancel
                     </button>
-                  )}
-                  <button type="button" className="q-btn-primary" onClick={() => setActiveService(null)}>
-                    Done
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <form onSubmit={(e) => void handleSubmitRequest(e)} style={{ display: 'grid', gap: '0.8rem' }}>
-                <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--q-text-muted)' }}>
-                  Scope: {activeService.subServices}
-                </p>
-
-                {submitError && (
-                  <div style={{ padding: '0.6rem 0.8rem', borderRadius: 10, background: 'rgba(239,68,68,0.12)', color: '#dc2626', fontSize: '0.82rem', fontWeight: 600 }}>
-                    {submitError}
+                    <button type="submit" className="q-btn q-btn-primary" disabled={submitting}>
+                      {submitting ? 'Submitting…' : 'Submit Service Request'}
+                    </button>
                   </div>
-                )}
-
-                <label style={{ display: 'grid', gap: '0.3rem', fontSize: '0.82rem', fontWeight: 700 }}>
-                  Your Name *
-                  <input
-                    required
-                    type="text"
-                    value={customerName}
-                    onChange={(e) => setCustomerName(e.target.value)}
-                    placeholder="Enter your full name"
-                    style={{ padding: '0.58rem 0.75rem', borderRadius: 10, border: '1px solid var(--q-border)', background: 'var(--q-surface)', color: 'var(--q-text-heading)' }}
-                  />
-                </label>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
-                  <label style={{ display: 'grid', gap: '0.3rem', fontSize: '0.82rem', fontWeight: 700 }}>
-                    Mobile Number *
-                    <input
-                      required
-                      type="tel"
-                      value={customerPhone}
-                      onChange={(e) => setCustomerPhone(e.target.value)}
-                      placeholder="10-digit mobile"
-                      style={{ padding: '0.58rem 0.75rem', borderRadius: 10, border: '1px solid var(--q-border)', background: 'var(--q-surface)', color: 'var(--q-text-heading)' }}
-                    />
-                  </label>
-
-                  <label style={{ display: 'grid', gap: '0.3rem', fontSize: '0.82rem', fontWeight: 700 }}>
-                    Email (for provider details)
-                    <input
-                      type="email"
-                      value={customerEmail}
-                      onChange={(e) => setCustomerEmail(e.target.value)}
-                      placeholder="you@example.com"
-                      style={{ padding: '0.58rem 0.75rem', borderRadius: 10, border: '1px solid var(--q-border)', background: 'var(--q-surface)', color: 'var(--q-text-heading)' }}
-                    />
-                  </label>
-                </div>
-
-                <label style={{ display: 'grid', gap: '0.3rem', fontSize: '0.82rem', fontWeight: 700 }}>
-                  Locality / Area
-                  <input
-                    type="text"
-                    value={locality}
-                    onChange={(e) => setLocality(e.target.value)}
-                    placeholder="e.g., Civil Lines, Station Road, Damoh"
-                    style={{ padding: '0.58rem 0.75rem', borderRadius: 10, border: '1px solid var(--q-border)', background: 'var(--q-surface)', color: 'var(--q-text-heading)' }}
-                  />
-                </label>
-
-                <label style={{ display: 'grid', gap: '0.3rem', fontSize: '0.82rem', fontWeight: 700 }}>
-                  Full Address *
-                  <textarea
-                    required
-                    rows={2}
-                    value={address}
-                    onChange={(e) => setAddress(e.target.value)}
-                    placeholder="House/shop number, street, landmark"
-                    style={{ padding: '0.58rem 0.75rem', borderRadius: 10, border: '1px solid var(--q-border)', background: 'var(--q-surface)', color: 'var(--q-text-heading)', resize: 'vertical' }}
-                  />
-                </label>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
-                  <label style={{ display: 'grid', gap: '0.3rem', fontSize: '0.82rem', fontWeight: 700 }}>
-                    Preferred Date
-                    <input
-                      type="date"
-                      value={preferredDate}
-                      onChange={(e) => setPreferredDate(e.target.value)}
-                      style={{ padding: '0.55rem 0.75rem', borderRadius: 10, border: '1px solid var(--q-border)', background: 'var(--q-surface)', color: 'var(--q-text-heading)' }}
-                    />
-                  </label>
-
-                  <label style={{ display: 'grid', gap: '0.3rem', fontSize: '0.82rem', fontWeight: 700 }}>
-                    Preferred Time
-                    <select
-                      value={preferredTimeSlot}
-                      onChange={(e) => setPreferredTimeSlot(e.target.value)}
-                      style={{ padding: '0.55rem 0.75rem', borderRadius: 10, border: '1px solid var(--q-border)', background: 'var(--q-surface)', color: 'var(--q-text-heading)' }}
-                    >
-                      <option value="">Anytime</option>
-                      <option value="Morning (9 AM - 12 PM)">Morning (9 AM - 12 PM)</option>
-                      <option value="Afternoon (12 PM - 4 PM)">Afternoon (12 PM - 4 PM)</option>
-                      <option value="Evening (4 PM - 8 PM)">Evening (4 PM - 8 PM)</option>
-                    </select>
-                  </label>
-                </div>
-
-                <label style={{ display: 'grid', gap: '0.3rem', fontSize: '0.82rem', fontWeight: 700 }}>
-                  Requirement Details
-                  <textarea
-                    rows={2}
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    placeholder="Describe what work you need (optional)"
-                    style={{ padding: '0.58rem 0.75rem', borderRadius: 10, border: '1px solid var(--q-border)', background: 'var(--q-surface)', color: 'var(--q-text-heading)', resize: 'vertical' }}
-                  />
-                </label>
-
-                <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'flex-end', marginTop: '0.25rem' }}>
-                  <button
-                    type="button"
-                    className="q-btn-secondary"
-                    disabled={submitting}
-                    onClick={() => setActiveService(null)}
-                  >
-                    Cancel
-                  </button>
-                  <button type="submit" className="q-btn-primary" disabled={submitting}>
-                    {submitting ? 'Submitting…' : 'Submit Service Request'}
-                  </button>
-                </div>
-              </form>
-            )}
+                </form>
+              )}
+            </div>
           </div>
         </div>
       )}

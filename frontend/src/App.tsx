@@ -17,6 +17,8 @@ import { ClosedShopNoticeModal } from './modules/bazaar/BazaarComponents';
 import { AuthContext, useAuth } from './AuthContext';
 import { QuickyHeader } from './modules/quicky/QuickyHeader';
 import { QuickyFooter } from './modules/quicky/QuickyFooter';
+import { AppModeProvider, isRouteExemptFromAppMode, useAppMode } from './modules/quicky/AppModeContext';
+import { QuickyEntryModeScreen } from './modules/quicky/QuickyEntryModeScreen';
 import { QuickyHomePage } from './modules/quicky/QuickyHomePage';
 import { QuickySignInPage } from './modules/quicky/QuickySignInPage';
 import { QuickyShopPage } from './modules/quicky/QuickyShopPage';
@@ -476,6 +478,74 @@ function App(): ReactNode {
     <AuthContext.Provider value={authValue}>
       <CartContext.Provider value={cartValue}>
         <BazaarProvider>
+          <AppModeProvider>
+            <AppModeGatedShell
+              theme={theme}
+              setTheme={setTheme}
+              lines={lines}
+              add={add}
+              setQuantity={setQuantity}
+              remove={remove}
+              clear={clear}
+              syncLinesFromServerCart={syncLinesFromServerCart}
+              pushToast={pushToast}
+              setPushToast={setPushToast}
+              isDeliveryPortal={isDeliveryPortal}
+              isSellerPortal={isSellerPortal}
+              isCityAdminPortal={isCityAdminPortal}
+            />
+          </AppModeProvider>
+        </BazaarProvider>
+      </CartContext.Provider>
+    </AuthContext.Provider>
+  );
+}
+
+interface AppModeGatedShellProps {
+  theme: string;
+  setTheme: (value: string) => void;
+  lines: CartLine[];
+  add: (product: Product, quantity?: number, variantId?: string) => void;
+  setQuantity: (key: string, quantity: number) => void;
+  remove: (key: string) => void;
+  clear: () => void;
+  syncLinesFromServerCart: (cart: HydratedCart) => void;
+  pushToast: ForegroundPushMessage | null;
+  setPushToast: (toast: ForegroundPushMessage | null) => void;
+  isDeliveryPortal: boolean;
+  isSellerPortal: boolean;
+  isCityAdminPortal: boolean;
+}
+
+function AppModeGatedShell({
+  theme,
+  setTheme,
+  lines,
+  add,
+  setQuantity,
+  remove,
+  clear,
+  syncLinesFromServerCart,
+  pushToast,
+  setPushToast,
+  isDeliveryPortal,
+  isSellerPortal,
+  isCityAdminPortal,
+}: AppModeGatedShellProps): ReactNode {
+  const location = useLocation();
+  const { appMode } = useAppMode();
+  const isServicesMode = appMode === 'services';
+  const showEntryGate = appMode === null && !isRouteExemptFromAppMode(location.pathname);
+
+  if (showEntryGate) {
+    return (
+      <div className="app-shell">
+        <QuickyEntryModeScreen theme={theme} setTheme={setTheme} />
+      </div>
+    );
+  }
+
+  return (
           <div className="app-shell">
             <ClosedShopNoticeModal />
             {pushToast && (
@@ -494,14 +564,14 @@ function App(): ReactNode {
           <main id="main-content">
             <Suspense fallback={<div className="page-container"><Loading label="Loading page…" /></div>}>
             <Routes>
-              <Route path="/" element={<QuickyHomePage theme={theme} onAddToCart={add} />} />
-              <Route path="/shop" element={<QuickyShopPage onAddToCart={add} />} />
-              <Route path="/services" element={<QuickyServicesPage />} />
-              <Route path="/category/services" element={<QuickyServicesPage />} />
-              <Route path="/category/:slug" element={<QuickyShopPage onAddToCart={add} />} />
-              <Route path="/search" element={<QuickyShopPage onAddToCart={add} />} />
-              <Route path="/shops/:sellerId" element={<QuickyShopPage onAddToCart={add} />} />
-              <Route path="/products/:slug" element={<QuickyProductDetailPage onAddToCart={add} />} />
+              <Route path="/" element={isServicesMode ? <Navigate to="/services" replace /> : <QuickyHomePage theme={theme} onAddToCart={add} />} />
+              <Route path="/shop" element={isServicesMode ? <Navigate to="/services" replace /> : <QuickyShopPage onAddToCart={add} />} />
+              <Route path="/services" element={appMode === 'shop' ? <Navigate to="/" replace /> : <QuickyServicesPage />} />
+              <Route path="/category/services" element={appMode === 'shop' ? <Navigate to="/" replace /> : <QuickyServicesPage />} />
+              <Route path="/category/:slug" element={isServicesMode ? <Navigate to="/services" replace /> : <QuickyShopPage onAddToCart={add} />} />
+              <Route path="/search" element={isServicesMode ? <Navigate to="/services" replace /> : <QuickyShopPage onAddToCart={add} />} />
+              <Route path="/shops/:sellerId" element={isServicesMode ? <Navigate to="/services" replace /> : <QuickyShopPage onAddToCart={add} />} />
+              <Route path="/products/:slug" element={isServicesMode ? <Navigate to="/services" replace /> : <QuickyProductDetailPage onAddToCart={add} />} />
               <Route path="/our-story" element={<QuickyAboutPage />} />
               <Route path="/about" element={<QuickyAboutPage />} />
               <Route path="/contact" element={<QuickyContactPage />} />
@@ -514,8 +584,8 @@ function App(): ReactNode {
               <Route path="/help" element={<QuickyHelpPage />} />
               <Route path="/sign-in" element={<QuickySignInPage theme={theme} cartLines={lines} onAddToCart={add} />} />
               <Route path="/signin" element={<Navigate to="/sign-in" replace />} />
-              <Route path="/cart" element={<QuickyCartPage lines={lines} onSetQuantity={setQuantity} onRemove={remove} onClear={clear} onSyncServerCart={syncLinesFromServerCart} />} />
-              <Route path="/checkout" element={<QuickyCheckoutPage lines={lines} onClearCart={clear} />} />
+              <Route path="/cart" element={isServicesMode ? <Navigate to="/services" replace /> : <QuickyCartPage lines={lines} onSetQuantity={setQuantity} onRemove={remove} onClear={clear} onSyncServerCart={syncLinesFromServerCart} />} />
+              <Route path="/checkout" element={isServicesMode ? <Navigate to="/services" replace /> : <QuickyCheckoutPage lines={lines} onClearCart={clear} />} />
               <Route path="/complete-profile" element={<QuickyProfilePage forceOnboarding />} />
               <Route path="/account" element={<QuickyProfilePage />} />
               <Route path="/account/profile" element={<QuickyProfilePage />} />
@@ -602,9 +672,6 @@ function App(): ReactNode {
             && !(location.pathname === '/account/profile' && Boolean((location.state as { onboarding?: boolean } | null)?.onboarding))
             && <QuickyFooter theme={theme} />}
         </div>
-      </BazaarProvider>
-    </CartContext.Provider>
-    </AuthContext.Provider>
   );
 }
 

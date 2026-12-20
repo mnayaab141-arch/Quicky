@@ -48,7 +48,22 @@ describe('Quicky Local Services Catalog & City Admin Request Workflow', () => {
     const custLogin = await request(app).post('/api/v1/auth/verify-otp').send({ phone: customerPhone, otp: FIXED_LOGIN_CODE });
     const customerToken = custLogin.body.accessToken as string;
 
-    // 2. Customer submits a service request
+    // 2a. Non-470661 PIN code is rejected
+    const badPinRes = await request(app)
+      .post('/api/v1/services/requests')
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({
+        serviceSlug: 'electrician',
+        customerName: 'Riya Verma',
+        customerPhone,
+        city: 'Damoh',
+        pincode: '470001',
+        locality: 'Civil Lines',
+        address: 'House 24, Civil Lines',
+      });
+    expect(badPinRes.status).toBe(400);
+
+    // 2b. Customer submits a service request for PIN 470661
     const createRes = await request(app)
       .post('/api/v1/services/requests')
       .set('Authorization', `Bearer ${customerToken}`)
@@ -58,6 +73,7 @@ describe('Quicky Local Services Catalog & City Admin Request Workflow', () => {
         customerPhone,
         customerEmail: 'riya.service@quicky.test',
         city: 'Damoh',
+        pincode: '470661',
         locality: 'Civil Lines',
         address: 'House 24, Civil Lines, Damoh',
         preferredDate: '2026-12-18',

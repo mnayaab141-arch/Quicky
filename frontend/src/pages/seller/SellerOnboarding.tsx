@@ -963,7 +963,11 @@ export function SellerOnboardingPage({
       }
       const pinClean = pincode.trim();
       if (!pinClean || !/^\d{6}$/.test(pinClean)) {
-        setError('Please enter a valid 6-digit postal PIN code (e.g. 470661).');
+        setError('Please enter a valid 6-digit postal PIN code (470661).');
+        return false;
+      }
+      if (pinClean !== '470661') {
+        setError('Quicky is not providing services here.');
         return false;
       }
       return true;
