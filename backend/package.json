@@ -16,6 +16,7 @@
     "super-admin:create": "tsx src/scripts/createSuperAdmin.ts",
     "city-admin:create": "tsx src/scripts/createCityAdmin.ts",
     "seller:create": "tsx src/scripts/createSeller.ts",
+    "db:init": "tsx src/scripts/initQuickyCluster.ts",
     "catalog:migrate-categories": "tsx src/scripts/migrateProductCategories.ts"
   },
   "dependencies": {

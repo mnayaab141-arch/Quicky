@@ -5,7 +5,7 @@ import request from 'supertest';
 
 vi.hoisted(() => {
   process.env.NODE_ENV = 'test';
-  process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/esakhi_test';
+  process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/quicky_test';
   process.env.JWT_ACCESS_SECRET = 'a'.repeat(128);
   process.env.JWT_REFRESH_SECRET = 'b'.repeat(128);
 });

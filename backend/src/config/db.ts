@@ -8,11 +8,20 @@ let connectionPromise: Promise<void> | null = null;
 let listenersAttached = false;
 
 function sanitizeMongoUri(raw: string): string {
-  const uri = raw.trim().replace(/^["']+|["']+$/g, '').replace(/\s+/g, '');
-  if (uri.includes('/esakhi')) {
-    return uri.replace('/esakhi', '/Esakhi');
+  return raw.trim().replace(/^["']+|["']+$/g, '').replace(/\s+/g, '');
+}
+
+function resolveDatabaseName(uri: string): string {
+  const explicit = (process.env.MONGODB_DB_NAME || env.MONGODB_DB_NAME || '').trim();
+  if (explicit) return explicit;
+  try {
+    const parsed = new URL(uri);
+    const pathDb = parsed.pathname.replace(/^\/+/, '').trim();
+    if (pathDb) return pathDb;
+  } catch {
+    // Fall back to default quicky database name
   }
-  return uri;
+  return 'quicky';
 }
 
 function attachConnectionListeners(): void {
@@ -51,8 +60,9 @@ export async function connectDatabase(): Promise<void> {
 
     const connectWithUri = async (uri: string): Promise<void> => {
       const isServerless = Boolean(process.env.VERCEL);
+      const dbName = resolveDatabaseName(uri);
       await mongoose.connect(uri, {
-        dbName: 'Esakhi',
+        dbName,
         serverSelectionTimeoutMS: isServerless ? 10_000 : 15_000,
         socketTimeoutMS: 45_000,
         heartbeatFrequencyMS: 10_000,
@@ -63,7 +73,7 @@ export async function connectDatabase(): Promise<void> {
       void Promise.all([NotificationEvent.init(), PushToken.init()]).catch((err) => {
         logger.warn('Index init warning', { error: String(err) });
       });
-      logger.info('Connected to MongoDB database: Esakhi');
+      logger.info(`Connected to MongoDB database: ${dbName}`);
     };
 
     connectionPromise = connectWithUri(mongoUri)

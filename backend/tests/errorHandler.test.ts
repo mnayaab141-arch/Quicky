@@ -9,7 +9,7 @@ let app: Express;
 
 beforeAll(async () => {
   process.env.NODE_ENV = 'test';
-  process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/esakhi-test?replicaSet=rs0';
+  process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/quicky-test?replicaSet=rs0';
   process.env.CLIENT_ORIGINS = 'http://localhost:5173';
   process.env.JWT_ACCESS_SECRET = 'a'.repeat(128);
   process.env.JWT_REFRESH_SECRET = 'b'.repeat(128);

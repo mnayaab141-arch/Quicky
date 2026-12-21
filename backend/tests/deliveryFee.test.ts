@@ -17,7 +17,7 @@ let app: typeof import('../src/app.js').app;
 
 beforeAll(async () => {
   process.env.NODE_ENV = 'test';
-  process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/esakhi_test';
+  process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/quicky_test';
   process.env.JWT_ACCESS_SECRET = 'a'.repeat(128);
   process.env.JWT_REFRESH_SECRET = 'b'.repeat(128);
   ({ app } = await import('../src/app.js'));

@@ -14,7 +14,7 @@ let generateReceiptPdfBuffer: typeof import('../src/modules/orders/receiptPdf.se
 
 beforeAll(async () => {
   process.env.NODE_ENV = 'test';
-  process.env.MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/esakhi_test';
+  process.env.MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/quicky_test';
   process.env.JWT_ACCESS_SECRET = process.env.JWT_ACCESS_SECRET || 'a'.repeat(128);
   process.env.JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || 'b'.repeat(128);
   ({ encryptBankAccountNumber } = await import('../src/utils/bankCrypto.js'));
