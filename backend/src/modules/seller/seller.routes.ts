@@ -90,7 +90,7 @@ sellerRoutes.post('/generate-enrolment-id', generateEnrolmentId);
 sellerRoutes.post('/initiate-enrolment', initiateEnrolmentHandler);
 sellerRoutes.post('/confirm-enrolment', confirmEnrolmentHandler);
 sellerRoutes.post('/verify-enrolment-id', optionalAuth, verifyEnrolmentIdHandler);
-sellerRoutes.post('/verify-gstin', verifyGstinHandler);
+sellerRoutes.post('/verify-gstin', optionalAuth, verifyGstinHandler);
 sellerRoutes.post('/verify-ifsc', verifyIfscHandler);
 sellerRoutes.post('/onboard', requireAuth, requireRole('city_admin'), completeSellerOnboarding);
 sellerRoutes.get('/shg-lookup/:code', lookupShgCode);

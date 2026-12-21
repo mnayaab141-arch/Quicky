@@ -370,6 +370,19 @@ describe('Seller Onboarding & Auto-Activation Schema', () => {
     expect(caRes.data.data.isValid).toBe(true);
     expect(caRes.data.data.enrolmentId).toBe('DAMOH-CA-ENR-2026');
     expect(caRes.data.data.source).toBe('CITY_ADMIN_ALLOWED');
+
+    // City Admin GSTIN is also automatically authenticated even without checksum pre-validation
+    const caGstinRes = createMockRes();
+    await verifyGstinHandler(
+      {
+        user: { id: 'city-admin-1', role: 'city_admin', status: 'active', assignedCity: 'Damoh' },
+        body: { gstin: '23ANYWRONG1234Z' },
+      } as any,
+      caGstinRes,
+      () => {},
+    );
+    expect(caGstinRes.data.data.isValid).toBe(true);
+    expect(caGstinRes.data.data.gstin).toBe('23ANYWRONG1234Z');
   });
 
   it('verifies 15-character GSTIN with official business records', async () => {

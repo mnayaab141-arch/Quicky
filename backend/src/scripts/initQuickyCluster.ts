@@ -35,6 +35,7 @@ import { OrderDocument } from '../modules/orders/orderReceipt.model.js';
 import { PenaltyLedger } from '../modules/orders/penaltyLedger.model.js';
 import { PaymentTransaction } from '../modules/payments/paymentTransaction.model.js';
 import { SellerApplication } from '../modules/seller/sellerApplication.model.js';
+import { EnrolmentRecord } from '../modules/seller/enrolmentRecord.model.js';
 import { Settings } from '../modules/settings/settings.model.js';
 import { PayoutRecord } from '../modules/superAdmin/payoutRecord.model.js';
 import { SupportTicket } from '../modules/support/supportTicket.model.js';
@@ -225,6 +226,7 @@ try {
     Settings,
     Seller,
     SellerApplication,
+    EnrolmentRecord,
     DeliveryPartner,
     DeliveryPartnerApplication,
     Product,

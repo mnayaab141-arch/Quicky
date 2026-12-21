@@ -22,6 +22,7 @@ import { CityAdminProductFlag } from '../cityAdmin/cityAdminProductFlag.model.js
 import { InventoryAdjustment } from '../inventory/inventoryAdjustment.model.js';
 import { adjustmentSchema, inventoryProductParamsSchema } from '../inventory/inventory.schemas.js';
 import { SellerApplication } from './sellerApplication.model.js';
+import { EnrolmentRecord } from './enrolmentRecord.model.js';
 import { Seller } from '../../models/Seller.js';
 import { computeSellerStatutoryTaxSummary, getIndianFinancialYearBounds } from '../catalog/pricingTaxEngine.js';
 import { generateIndianBarcode, generateMasterSku, generateVariantSku } from '../catalog/skuGenerator.js';
@@ -1037,6 +1038,33 @@ export const completeSellerOnboarding: RequestHandler = async (req, res) => {
     { upsert: true, new: true }
   );
 
+  // Persist Enrolment ID in Quicky's EnrolmentRecord registry so future lookups return this seller's real name
+  const savedEnrolmentId = input.taxDetails.enrolmentId?.toUpperCase()?.trim();
+  if (savedEnrolmentId) {
+    const stateCode = savedEnrolmentId.slice(0, 2);
+    await EnrolmentRecord.findOneAndUpdate(
+      { enrolmentId: savedEnrolmentId },
+      {
+        $set: {
+          enrolmentId: savedEnrolmentId,
+          legalNameOfBusiness: input.taxDetails.businessName.trim(),
+          tradeName: input.supplierDetails.storeDisplayName?.trim() || input.supplierDetails.shgName.trim(),
+          sellerName: input.supplierDetails.shgLeaderName.trim(),
+          panNumber: input.taxDetails.panNumber.toUpperCase().trim(),
+          stateCode: GST_STATE_MAP[stateCode] ? stateCode : '23',
+          stateName: GST_STATE_MAP[stateCode] || input.pickupAddress.state.trim() || 'Madhya Pradesh',
+          district: input.supplierDetails.district.trim() || input.pickupAddress.city.trim(),
+          source: 'seller_onboarding',
+          addedBy: user._id,
+          addedByRole: user.role,
+          sellerId: user._id,
+          status: 'ACTIVE',
+        },
+      },
+      { upsert: true, new: true },
+    ).catch(() => undefined);
+  }
+
   // Record audit log
   await AuditLog.create([{
     actorId: user.id,
@@ -1492,16 +1520,28 @@ export const confirmEnrolmentHandler: RequestHandler = async (req, res) => {
 };
 
 export const verifyEnrolmentIdHandler: RequestHandler = async (req, res) => {
-  const { enrolmentId, panNumber } = req.body || {};
+  const { enrolmentId, panNumber, sellerName, businessName, district } = req.body || {};
   const cleanId = String(enrolmentId || '').trim().toUpperCase();
   const cleanPan = String(panNumber || '').trim().toUpperCase();
   const isAdminCaller = req.user?.role === 'city_admin' || req.user?.role === 'super_admin';
 
-  if (!cleanId || cleanId.length < 6 || cleanId.length > 30 || !/^[A-Z0-9/_-]+$/.test(cleanId)) {
+  if (!cleanId || cleanId.length > 40 || (!isAdminCaller && (cleanId.length < 10 || !/^[A-Z0-9/_-]+$/.test(cleanId)))) {
     throw new AppError(404, 'NOT_FOUND', 'No records found for the entered Temporary ID.');
   }
 
-  // 1. Try fetching existing seller name & tax details from Quicky's MongoDB database first
+  // 1. Check Quicky's persistent EnrolmentRecord registry and Seller collection in MongoDB
+  let dbEnrolment: {
+    enrolmentId: string;
+    legalNameOfBusiness?: string;
+    tradeName?: string;
+    sellerName?: string;
+    panNumber?: string;
+    stateCode?: string;
+    stateName?: string;
+    district?: string;
+    source?: string;
+    createdAt?: Date;
+  } | null = null;
   let dbSeller: {
     userId?: mongoose.Types.ObjectId;
     taxDetails?: { businessName?: string; panNumber?: string; enrolmentId?: string };
@@ -1512,9 +1552,12 @@ export const verifyEnrolmentIdHandler: RequestHandler = async (req, res) => {
   let dbUser: { name?: string | null | undefined; assignedCity?: string | null | undefined } | null = null;
 
   if (mongoose.connection.readyState === 1) {
-    dbSeller = await Seller.findOne({ 'taxDetails.enrolmentId': cleanId })
-      .select('userId taxDetails supplierDetails pickupAddress createdAt')
-      .lean();
+    [dbEnrolment, dbSeller] = await Promise.all([
+      EnrolmentRecord.findOne({ enrolmentId: cleanId, status: 'ACTIVE' }).lean(),
+      Seller.findOne({ 'taxDetails.enrolmentId': cleanId })
+        .select('userId taxDetails supplierDetails pickupAddress createdAt')
+        .lean(),
+    ]);
     if (dbSeller?.userId) {
       dbUser = await User.findById(dbSeller.userId).select('name assignedCity').lean();
     }
@@ -1541,7 +1584,7 @@ export const verifyEnrolmentIdHandler: RequestHandler = async (req, res) => {
   const isQuickyEnrPattern = /^ENR-[A-Z]{2}-[A-Z0-9-]{4,20}$/.test(cleanId);
   const existingRecord = registeredGstnEnrolmentStore.get(cleanId);
 
-  if (!dbSeller && !existingRecord && !isGovPortalEnrolmentId && !isLegacyPanEnrolmentId && !isQuickyEnrPattern && !isAdminCaller) {
+  if (!dbEnrolment && !dbSeller && !existingRecord && !isGovPortalEnrolmentId && !isLegacyPanEnrolmentId && !isQuickyEnrPattern && !isAdminCaller) {
     throw new AppError(404, 'NOT_FOUND', 'No records found for the entered Temporary ID.');
   }
 
@@ -1549,23 +1592,62 @@ export const verifyEnrolmentIdHandler: RequestHandler = async (req, res) => {
     throw new AppError(400, 'PAN_MISMATCH', `Enrolment ID belongs to PAN '${embeddedPan}', which does not match your active PAN '${cleanPan}'.`);
   }
 
-  const resolvedStateCode = validLeadingState ? leadingStateCode : existingRecord?.stateCode || '23';
-  const resolvedStateName = GST_STATE_MAP[resolvedStateCode] || dbSeller?.pickupAddress?.state || 'Madhya Pradesh';
-  const resolvedDistrict = dbSeller?.supplierDetails?.district || dbSeller?.pickupAddress?.city || existingRecord?.district || dbUser?.assignedCity || 'Damoh';
+  const resolvedStateCode = validLeadingState
+    ? leadingStateCode
+    : dbEnrolment?.stateCode || existingRecord?.stateCode || '23';
+  const resolvedStateName =
+    GST_STATE_MAP[resolvedStateCode] || dbEnrolment?.stateName || dbSeller?.pickupAddress?.state || 'Madhya Pradesh';
+  const resolvedDistrict =
+    dbSeller?.supplierDetails?.district ||
+    dbSeller?.pickupAddress?.city ||
+    dbEnrolment?.district ||
+    existingRecord?.district ||
+    dbUser?.assignedCity ||
+    (typeof district === 'string' && district.trim() ? district.trim() : '') ||
+    'Damoh';
+
+  // Auto-save any Enrolment ID provided by City Admin / Super Admin into Quicky's persistent EnrolmentRecord collection
+  if (isAdminCaller && mongoose.connection.readyState === 1) {
+    const cleanBusiness = typeof businessName === 'string' ? businessName.trim() : '';
+    const cleanSeller = typeof sellerName === 'string' ? sellerName.trim() : '';
+    await EnrolmentRecord.findOneAndUpdate(
+      { enrolmentId: cleanId },
+      {
+        $set: {
+          enrolmentId: cleanId,
+          stateCode: resolvedStateCode,
+          stateName: resolvedStateName,
+          district: resolvedDistrict,
+          source: 'city_admin_verified',
+          addedBy: req.user?.id && mongoose.Types.ObjectId.isValid(req.user.id) ? new mongoose.Types.ObjectId(req.user.id) : null,
+          addedByRole: req.user?.role || 'city_admin',
+          status: 'ACTIVE',
+          ...(cleanBusiness ? { legalNameOfBusiness: cleanBusiness, tradeName: cleanBusiness } : {}),
+          ...(cleanSeller ? { sellerName: cleanSeller } : {}),
+          ...(cleanPan && /^[A-Z]{5}[0-9]{4}[A-Z]$/.test(cleanPan) ? { panNumber: cleanPan } : {}),
+        },
+      },
+      { upsert: true, new: true },
+    ).catch(() => undefined);
+  }
 
   const dbLegalName =
     dbSeller?.taxDetails?.businessName?.trim() ||
     dbSeller?.supplierDetails?.shgName?.trim() ||
     dbSeller?.supplierDetails?.shgLeaderName?.trim() ||
     dbUser?.name?.trim() ||
+    dbEnrolment?.legalNameOfBusiness?.trim() ||
+    dbEnrolment?.sellerName?.trim() ||
     '';
   const dbTradeName =
     dbSeller?.supplierDetails?.storeDisplayName?.trim() ||
     dbSeller?.supplierDetails?.shgName?.trim() ||
+    dbEnrolment?.tradeName?.trim() ||
     dbLegalName;
   const dbOwnerName =
     dbSeller?.supplierDetails?.shgLeaderName?.trim() ||
     dbUser?.name?.trim() ||
+    dbEnrolment?.sellerName?.trim() ||
     dbLegalName;
 
   const legalName =
@@ -1578,23 +1660,30 @@ export const verifyEnrolmentIdHandler: RequestHandler = async (req, res) => {
       : '');
   const tradeName = dbTradeName || (legalName ? `${legalName} SHG Goods` : '');
   const cardholderName = dbOwnerName || legalName;
-  const resolvedPan = dbSeller?.taxDetails?.panNumber || existingRecord?.pan || (isLegacyPanEnrolmentId ? embeddedPan : cleanPan);
+  const resolvedPan =
+    dbSeller?.taxDetails?.panNumber ||
+    dbEnrolment?.panNumber ||
+    existingRecord?.pan ||
+    (isLegacyPanEnrolmentId ? embeddedPan : /^[A-Z]{5}[0-9]{4}[A-Z]$/.test(cleanPan) ? cleanPan : '');
 
-  const verificationSource = dbSeller
-    ? 'QUICKY_DATABASE'
-    : isAdminCaller && !isGovPortalEnrolmentId && !isLegacyPanEnrolmentId
-      ? 'CITY_ADMIN_ALLOWED'
-      : isGovPortalEnrolmentId
-        ? 'GST_PORTAL_FORMAT_VERIFIED'
-        : existingRecord
-          ? 'GSTN_SESSION_STORE'
-          : 'FORMAT_VERIFIED';
+  const verificationSource =
+    dbSeller || dbEnrolment
+      ? 'QUICKY_DATABASE'
+      : isAdminCaller && !isGovPortalEnrolmentId && !isLegacyPanEnrolmentId
+        ? 'CITY_ADMIN_ALLOWED'
+        : isGovPortalEnrolmentId
+          ? 'GST_PORTAL_FORMAT_VERIFIED'
+          : existingRecord
+            ? 'GSTN_SESSION_STORE'
+            : 'FORMAT_VERIFIED';
 
   const effectiveDateOfCreation = dbSeller?.createdAt
     ? new Date(dbSeller.createdAt).toLocaleDateString('en-GB')
-    : existingRecord?.registeredAt
-      ? new Date(existingRecord.registeredAt).toLocaleDateString('en-GB')
-      : new Date().toLocaleDateString('en-GB');
+    : dbEnrolment?.createdAt
+      ? new Date(dbEnrolment.createdAt).toLocaleDateString('en-GB')
+      : existingRecord?.registeredAt
+        ? new Date(existingRecord.registeredAt).toLocaleDateString('en-GB')
+        : new Date().toLocaleDateString('en-GB');
 
   sendData(res, {
     isValid: true,
@@ -1616,7 +1705,7 @@ export const verifyEnrolmentIdHandler: RequestHandler = async (req, res) => {
       verificationSource === 'QUICKY_DATABASE'
         ? 'SELLER RECORD MATCHED IN QUICKY DATABASE'
         : verificationSource === 'CITY_ADMIN_ALLOWED'
-          ? 'ACCEPTED VIA CITY ADMIN ONBOARDING'
+          ? 'SAVED & ACCEPTED VIA CITY ADMIN'
           : 'VALID GOVERNMENT GST PORTAL ENROLMENT ID (gst.gov.in)',
     verifiedAt: new Date().toISOString(),
   });
@@ -1712,6 +1801,42 @@ export const verifyGstinHandler: RequestHandler = async (req, res) => {
   const { gstin, panNumber, declaredLegalName, declaredTradeName } = req.body || {};
   const cleanGstin = String(gstin || '').trim().toUpperCase();
   const cleanPan = String(panNumber || '').trim().toUpperCase();
+  const isAdminCaller = req.user?.role === 'city_admin' || req.user?.role === 'super_admin';
+
+  // City Admin / Super Admin provided GSTIN is automatically authenticated without strict checksum blocking
+  if (isAdminCaller) {
+    if (!cleanGstin) {
+      throw new AppError(400, 'INVALID_GSTIN_FORMAT', 'Please enter a GSTIN.');
+    }
+    const adminStateCode = GST_STATE_MAP[cleanGstin.slice(0, 2)] ? cleanGstin.slice(0, 2) : '23';
+    const adminStateName = GST_STATE_MAP[adminStateCode] || 'Madhya Pradesh';
+    const candidatePan = cleanGstin.length >= 12 ? cleanGstin.slice(2, 12) : '';
+    const adminPan =
+      (/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(cleanPan) ? cleanPan : '') ||
+      (/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(candidatePan) ? candidatePan : '');
+    const legal =
+      (typeof declaredLegalName === 'string' && declaredLegalName.trim()) ||
+      (typeof declaredTradeName === 'string' && declaredTradeName.trim()) ||
+      'City Admin Verified GST Supplier';
+
+    sendData(res, {
+      isValid: true,
+      gstin: cleanGstin,
+      status: 'Active',
+      legalNameOfBusiness: legal,
+      tradeName: (typeof declaredTradeName === 'string' && declaredTradeName.trim()) || legal,
+      effectiveDateOfCreation: new Date().toLocaleDateString('en-GB'),
+      registrationDate: new Date().toLocaleDateString('en-GB'),
+      stateJurisdiction: `${adminStateName} - ${req.user?.assignedCity || 'Damoh'}`,
+      pan: adminPan,
+      stateCode: adminStateCode,
+      stateName: adminStateName,
+      taxpayerType: 'Regular (City Admin Verified)',
+      constitutionOfBusiness: 'Verified via City Admin Onboarding',
+      verifiedAt: new Date().toISOString(),
+    });
+    return;
+  }
 
   const gstinRegex = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
   if (cleanGstin.length !== 15 || !gstinRegex.test(cleanGstin)) {

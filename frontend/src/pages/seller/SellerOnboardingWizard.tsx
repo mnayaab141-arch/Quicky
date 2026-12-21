@@ -456,28 +456,32 @@ export function SellerOnboardingWizard({
 
   const handleVerifyTax = async () => {
     const cleaned = taxNumber.trim().toUpperCase();
-    if (taxType === 'GSTIN') {
-      if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(cleaned)) {
-        setErrors((prev) => ({ ...prev, taxNumber: 'Enter a valid 15-character GSTIN (e.g., 23AABCU9603R1ZM).' }));
+    if (!cleaned) {
+      setErrors((prev) => ({ ...prev, taxNumber: `Enter your ${taxType === 'GSTIN' ? 'GSTIN' : 'Enrolment ID / UIN'}.` }));
+      return;
+    }
+    if (!cityAdminMode) {
+      if (taxType === 'GSTIN') {
+        if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(cleaned)) {
+          setErrors((prev) => ({ ...prev, taxNumber: 'Enter a valid 15-character GSTIN (e.g., 23AABCU9603R1ZM).' }));
+          return;
+        }
+      } else if (cleaned.length < 10 || cleaned.length > 20) {
+        setErrors((prev) => ({
+          ...prev,
+          taxNumber: 'Enter a valid GST Enrolment ID (e.g., 232600158670ESD).',
+        }));
         return;
       }
-    } else if (cityAdminMode ? (cleaned.length < 6 || cleaned.length > 30) : (cleaned.length < 10 || cleaned.length > 20)) {
-      setErrors((prev) => ({
-        ...prev,
-        taxNumber: cityAdminMode
-          ? 'Enter a valid Enrolment ID / UIN (6–30 characters).'
-          : 'Enter a valid GST Enrolment ID (e.g., 232600158670ESD).',
-      }));
-      return;
     }
 
     clearError('taxNumber');
     setVerifyingTax(true);
     try {
       if (taxType === 'GSTIN') {
-        const extractedPan = cleaned.slice(2, 12);
-        if (!panNumber) setPanNumber(extractedPan);
-        const res = await api.verifyGstin({ gstin: cleaned, panNumber: panNumber || extractedPan });
+        const extractedPan = cleaned.length >= 12 && /^[A-Z]{5}[0-9]{4}[A-Z]$/.test(cleaned.slice(2, 12)) ? cleaned.slice(2, 12) : '';
+        if (!panNumber && extractedPan) setPanNumber(extractedPan);
+        const res = await api.verifyGstin({ gstin: cleaned, ...(panNumber || extractedPan ? { panNumber: panNumber || extractedPan } : {}) });
         setTaxVerified(Boolean(res.isValid));
         setTaxEntityName(res.legalNameOfBusiness ? `${res.legalNameOfBusiness} • Verified` : 'Active Regular Taxpayer • Verified');
       } else {
@@ -489,14 +493,20 @@ export function SellerOnboardingWizard({
         if (res.cardholderName && !ownerName) setOwnerName(res.cardholderName);
         if (res.legalNameOfBusiness) {
           setTaxEntityName(`${res.legalNameOfBusiness} (${res.stateName}) • Verified`);
-        } else if (res.source === 'CITY_ADMIN_ALLOWED') {
-          setTaxEntityName(`City Admin Enrolment ID (${cleaned}) • Accepted`);
+        } else if (res.source === 'CITY_ADMIN_ALLOWED' || cityAdminMode) {
+          setTaxEntityName(`City Admin Enrolment ID (${cleaned}) • Automatically Verified`);
         } else {
           setTaxEntityName(`GST Portal Enrolment ID (${res.stateName} · Code ${res.stateCode}) • Verified`);
         }
       }
     } catch (err) {
-      setErrors((prev) => ({ ...prev, taxNumber: displayQuickyError(err) }));
+      if (cityAdminMode) {
+        // City Admin entries are always accepted and saved directly on submit
+        setTaxVerified(true);
+        setTaxEntityName(`City Admin ${taxType === 'GSTIN' ? 'GSTIN' : 'Enrolment ID'} (${cleaned}) • Accepted`);
+      } else {
+        setErrors((prev) => ({ ...prev, taxNumber: displayQuickyError(err) }));
+      }
     } finally {
       setVerifyingTax(false);
     }
@@ -606,9 +616,10 @@ export function SellerOnboardingWizard({
 
     if (step === 2) {
       if (!taxNumber.trim()) next.taxNumber = `Enter your ${taxType === 'GSTIN' ? 'GSTIN' : 'Enrolment ID / UIN'}.`;
-      else if (!taxVerified) next.taxNumber = `Click "Verify" to validate your ${taxType === 'GSTIN' ? 'GSTIN' : 'Enrolment ID'}.`;
+      else if (!cityAdminMode && !taxVerified) next.taxNumber = `Click "Verify" to validate your ${taxType === 'GSTIN' ? 'GSTIN' : 'Enrolment ID'}.`;
 
-      const effectivePan = (panNumber || (taxType === 'GSTIN' ? taxNumber.trim().toUpperCase().slice(2, 12) : '')).toUpperCase();
+      const gstPanCandidate = taxType === 'GSTIN' && taxNumber.trim().length >= 12 ? taxNumber.trim().toUpperCase().slice(2, 12) : '';
+      const effectivePan = (panNumber || (/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(gstPanCandidate) ? gstPanCandidate : '')).toUpperCase();
       if (!/^[A-Z]{5}[0-9]{4}[A-Z]{1}$/.test(effectivePan)) {
         next.panNumber = 'Enter a valid 10-character PAN (e.g., ABCDE1234F).';
       }
@@ -1015,7 +1026,13 @@ export function SellerOnboardingWizard({
                           <button
                             type="button"
                             className={`qs-seg-btn ${taxType === 'UIN' ? 'active' : ''}`}
-                            onClick={() => { setTaxType('UIN'); setTaxVerified(false); setTaxEntityName(''); clearError('taxNumber'); }}
+                            onClick={() => {
+                              setTaxType('UIN');
+                              setTaxVerified(false);
+                              setTaxEntityName('');
+                              if (panNumber && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(panNumber)) setPanNumber('');
+                              clearError('taxNumber');
+                            }}
                           >
                             Enrolment ID / UIN
                           </button>
@@ -1032,7 +1049,10 @@ export function SellerOnboardingWizard({
                             setTaxNumber(val);
                             setTaxVerified(false);
                             setTaxEntityName('');
-                            if (taxType === 'GSTIN' && val.length >= 12) setPanNumber(val.slice(2, 12));
+                            if (taxType === 'GSTIN' && val.length >= 12) {
+                              const candidatePan = val.slice(2, 12);
+                              if (/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(candidatePan)) setPanNumber(candidatePan);
+                            }
                             clearError('taxNumber');
                           }}
                           placeholder={taxType === 'GSTIN' ? 'Enter 15-character GSTIN (e.g., 23AABCU9603R1ZM)' : 'Enter GST Enrolment ID (e.g., 232600158670ESD)'}

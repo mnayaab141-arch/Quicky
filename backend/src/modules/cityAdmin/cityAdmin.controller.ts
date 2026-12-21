@@ -12,6 +12,7 @@ import { DELIVERY_STATUS_ENUM, FULFILMENT_STATUS_ENUM, Order } from '../orders/o
 import { resolveOrderSellerPickup, resolveOrderSellerPickupsBatch } from '../orders/order.controller.js';
 import { Settings } from '../settings/settings.model.js';
 import { SellerApplication } from '../seller/sellerApplication.model.js';
+import { EnrolmentRecord } from '../seller/enrolmentRecord.model.js';
 import { Seller } from '../../models/Seller.js';
 import { User } from '../auth/user.model.js';
 import { Product } from '../catalog/product.model.js';
@@ -776,6 +777,30 @@ export const createCityAdminSeller: RequestHandler = async (req, res) => {
       if (!user) throw new AppError(500, 'INTERNAL_ERROR', 'The seller account could not be provisioned.');
 
       const sellerDisplayName = supplierDetails?.storeDisplayName || supplierDetails?.shgName || shgName || name;
+      const cleanCityAdminEnr = taxDetails?.enrolmentId?.trim().toUpperCase();
+      if (cleanCityAdminEnr) {
+        await EnrolmentRecord.findOneAndUpdate(
+          { enrolmentId: cleanCityAdminEnr },
+          {
+            $set: {
+              enrolmentId: cleanCityAdminEnr,
+              legalNameOfBusiness: taxDetails?.businessName || sellerDisplayName,
+              tradeName: sellerDisplayName,
+              sellerName: supplierDetails?.shgLeaderName || name,
+              panNumber: (taxDetails?.panNumber || '').toUpperCase().trim(),
+              stateCode: /^\d{2}/.test(cleanCityAdminEnr) ? cleanCityAdminEnr.slice(0, 2) : '23',
+              stateName: pickupAddress?.state || 'Madhya Pradesh',
+              district: supplierDetails?.district || pickupAddress?.city || city,
+              source: 'city_admin_onboarding',
+              addedBy: new mongoose.Types.ObjectId(actorId),
+              addedByRole: req.user?.role || 'city_admin',
+              sellerId: user._id,
+              status: 'ACTIVE',
+            },
+          },
+          { upsert: true, new: true, session },
+        );
+      }
       const resolvedAddress = pickupAddress?.streetAddress || address || 'Main Market Hub';
       await Seller.findOneAndUpdate(
         { userId: user._id },
