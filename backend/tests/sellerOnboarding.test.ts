@@ -343,6 +343,35 @@ describe('Seller Onboarding & Auto-Activation Schema', () => {
     await expect(verifyEnrolmentIdHandler(reqFake, resFake, () => {})).rejects.toThrow('No records found for the entered Temporary ID');
   });
 
+  it('verifies official Government GST Portal Enrolment IDs (e.g., 232600158670ESD) and allows City Admin IDs', async () => {
+    const createMockRes = () => {
+      const res: any = { statusCode: 200, status(code: number) { res.statusCode = code; return res; }, json(data: any) { res.data = data; return res; } };
+      return res;
+    };
+
+    const govRes = createMockRes();
+    await verifyEnrolmentIdHandler({ body: { enrolmentId: '232600158670ESD' } } as any, govRes, () => {});
+    expect(govRes.data.data.isValid).toBe(true);
+    expect(govRes.data.data.enrolmentId).toBe('232600158670ESD');
+    expect(govRes.data.data.stateCode).toBe('23');
+    expect(govRes.data.data.stateName).toBe('Madhya Pradesh');
+    expect(govRes.data.data.source).toBe('GST_PORTAL_FORMAT_VERIFIED');
+
+    // City Admin can supply any custom Enrolment ID cleanly
+    const caRes = createMockRes();
+    await verifyEnrolmentIdHandler(
+      {
+        user: { id: 'city-admin-1', role: 'city_admin', status: 'active', assignedCity: 'Damoh' },
+        body: { enrolmentId: 'DAMOH-CA-ENR-2026' },
+      } as any,
+      caRes,
+      () => {},
+    );
+    expect(caRes.data.data.isValid).toBe(true);
+    expect(caRes.data.data.enrolmentId).toBe('DAMOH-CA-ENR-2026');
+    expect(caRes.data.data.source).toBe('CITY_ADMIN_ALLOWED');
+  });
+
   it('verifies 15-character GSTIN with official business records', async () => {
     const createMockRes = () => {
       const res: any = { statusCode: 200, status(code: number) { res.statusCode = code; return res; }, json(data: any) { res.data = data; return res; } };

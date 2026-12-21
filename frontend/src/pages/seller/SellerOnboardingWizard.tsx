@@ -461,8 +461,13 @@ export function SellerOnboardingWizard({
         setErrors((prev) => ({ ...prev, taxNumber: 'Enter a valid 15-character GSTIN (e.g., 23AABCU9603R1ZM).' }));
         return;
       }
-    } else if (cleaned.length < 10 || cleaned.length > 20) {
-      setErrors((prev) => ({ ...prev, taxNumber: 'Enter a valid 10–20 character Enrolment ID / UIN.' }));
+    } else if (cityAdminMode ? (cleaned.length < 6 || cleaned.length > 30) : (cleaned.length < 10 || cleaned.length > 20)) {
+      setErrors((prev) => ({
+        ...prev,
+        taxNumber: cityAdminMode
+          ? 'Enter a valid Enrolment ID / UIN (6–30 characters).'
+          : 'Enter a valid GST Enrolment ID (e.g., 232600158670ESD).',
+      }));
       return;
     }
 
@@ -476,9 +481,19 @@ export function SellerOnboardingWizard({
         setTaxVerified(Boolean(res.isValid));
         setTaxEntityName(res.legalNameOfBusiness ? `${res.legalNameOfBusiness} • Verified` : 'Active Regular Taxpayer • Verified');
       } else {
-        const res = await api.verifyEnrolmentId({ enrolmentId: cleaned });
+        const res = await api.verifyEnrolmentId({ enrolmentId: cleaned, ...(panNumber ? { panNumber } : {}) });
         setTaxVerified(Boolean(res.isValid));
-        setTaxEntityName('Exempted Small Supplier UIN • Verified');
+        if (res.pan && !panNumber) setPanNumber(res.pan);
+        if (res.tradeName && !storeName) setStoreName(res.tradeName);
+        else if (res.legalNameOfBusiness && !storeName) setStoreName(res.legalNameOfBusiness);
+        if (res.cardholderName && !ownerName) setOwnerName(res.cardholderName);
+        if (res.legalNameOfBusiness) {
+          setTaxEntityName(`${res.legalNameOfBusiness} (${res.stateName}) • Verified`);
+        } else if (res.source === 'CITY_ADMIN_ALLOWED') {
+          setTaxEntityName(`City Admin Enrolment ID (${cleaned}) • Accepted`);
+        } else {
+          setTaxEntityName(`GST Portal Enrolment ID (${res.stateName} · Code ${res.stateCode}) • Verified`);
+        }
       }
     } catch (err) {
       setErrors((prev) => ({ ...prev, taxNumber: displayQuickyError(err) }));
@@ -1020,7 +1035,7 @@ export function SellerOnboardingWizard({
                             if (taxType === 'GSTIN' && val.length >= 12) setPanNumber(val.slice(2, 12));
                             clearError('taxNumber');
                           }}
-                          placeholder={taxType === 'GSTIN' ? 'Enter 15-character GSTIN (e.g., 23AABCU9603R1ZM)' : 'Enter Enrolment ID / UIN'}
+                          placeholder={taxType === 'GSTIN' ? 'Enter 15-character GSTIN (e.g., 23AABCU9603R1ZM)' : 'Enter GST Enrolment ID (e.g., 232600158670ESD)'}
                         />
                         <button
                           type="button"

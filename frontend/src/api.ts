@@ -1066,6 +1066,7 @@ export const api = {
       isValid: boolean;
       enrolmentId: string;
       status: string;
+      source?: string;
       pan: string;
       cardholderName: string;
       legalNameOfBusiness?: string;

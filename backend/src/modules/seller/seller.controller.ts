@@ -1495,57 +1495,129 @@ export const verifyEnrolmentIdHandler: RequestHandler = async (req, res) => {
   const { enrolmentId, panNumber } = req.body || {};
   const cleanId = String(enrolmentId || '').trim().toUpperCase();
   const cleanPan = String(panNumber || '').trim().toUpperCase();
+  const isAdminCaller = req.user?.role === 'city_admin' || req.user?.role === 'super_admin';
 
-  if (cleanId.length < 15 || cleanId.length > 16) {
+  if (!cleanId || cleanId.length < 6 || cleanId.length > 30 || !/^[A-Z0-9/_-]+$/.test(cleanId)) {
     throw new AppError(404, 'NOT_FOUND', 'No records found for the entered Temporary ID.');
   }
 
-  const stateCode = cleanId.slice(0, 2);
-  const embeddedPan = cleanId.slice(2, 12);
-  const categoryCode = cleanId.slice(12, 14);
+  // 1. Try fetching existing seller name & tax details from Quicky's MongoDB database first
+  let dbSeller: {
+    userId?: mongoose.Types.ObjectId;
+    taxDetails?: { businessName?: string; panNumber?: string; enrolmentId?: string };
+    supplierDetails?: { shgName?: string; storeDisplayName?: string; shgLeaderName?: string; district?: string };
+    pickupAddress?: { city?: string; state?: string };
+    createdAt?: Date;
+  } | null = null;
+  let dbUser: { name?: string | null | undefined; assignedCity?: string | null | undefined } | null = null;
 
-  if (stateCode !== '23') {
+  if (mongoose.connection.readyState === 1) {
+    dbSeller = await Seller.findOne({ 'taxDetails.enrolmentId': cleanId })
+      .select('userId taxDetails supplierDetails pickupAddress createdAt')
+      .lean();
+    if (dbSeller?.userId) {
+      dbUser = await User.findById(dbSeller.userId).select('name assignedCity').lean();
+    }
+  }
+
+  // 2. Match official Government GST Portal Enrolment ID format (15 chars, e.g., 232600158670ESD)
+  const leadingStateCode = cleanId.slice(0, 2);
+  const validLeadingState = Boolean(GST_STATE_MAP[leadingStateCode]);
+  const isGovPortalEnrolmentId =
+    cleanId.length === 15 &&
+    validLeadingState &&
+    /^[0-9]{2}[0-9]{2}[0-9]{8}[A-Z]{2}[A-Z0-9]$/.test(cleanId);
+
+  // 3. Match legacy PAN-embedded 15–16 char Temporary/UIN ID (e.g., 23KKQPM7552BU1R7)
+  const embeddedPan = cleanId.length >= 15 && cleanId.length <= 16 ? cleanId.slice(2, 12) : '';
+  const categoryCode = cleanId.length === 16 ? cleanId.slice(12, 14) : '';
+  const isLegacyPanEnrolmentId =
+    (cleanId.length === 15 || cleanId.length === 16) &&
+    validLeadingState &&
+    /^[A-Z]{5}[0-9]{4}[A-Z]{1}$/.test(embeddedPan) &&
+    (cleanId.length !== 16 || categoryCode === 'U1');
+
+  // 4. Match Quicky / City Admin issued Enrolment IDs (e.g. ENR-MP-470661-0012 or any ID supplied by City Admin)
+  const isQuickyEnrPattern = /^ENR-[A-Z]{2}-[A-Z0-9-]{4,20}$/.test(cleanId);
+  const existingRecord = registeredGstnEnrolmentStore.get(cleanId);
+
+  if (!dbSeller && !existingRecord && !isGovPortalEnrolmentId && !isLegacyPanEnrolmentId && !isQuickyEnrPattern && !isAdminCaller) {
     throw new AppError(404, 'NOT_FOUND', 'No records found for the entered Temporary ID.');
   }
 
-  if (!/^[A-Z]{5}[0-9]{4}[A-Z]{1}$/.test(embeddedPan)) {
-    throw new AppError(404, 'NOT_FOUND', 'No records found for the entered Temporary ID.');
-  }
-
-  if (cleanId.length === 16 && categoryCode !== 'U1') {
-    throw new AppError(404, 'NOT_FOUND', 'No records found for the entered Temporary ID.');
-  }
-
-  if (cleanPan && embeddedPan !== cleanPan) {
+  if (isLegacyPanEnrolmentId && cleanPan && embeddedPan !== cleanPan) {
     throw new AppError(400, 'PAN_MISMATCH', `Enrolment ID belongs to PAN '${embeddedPan}', which does not match your active PAN '${cleanPan}'.`);
   }
 
-  const existingRecord = registeredGstnEnrolmentStore.get(cleanId);
+  const resolvedStateCode = validLeadingState ? leadingStateCode : existingRecord?.stateCode || '23';
+  const resolvedStateName = GST_STATE_MAP[resolvedStateCode] || dbSeller?.pickupAddress?.state || 'Madhya Pradesh';
+  const resolvedDistrict = dbSeller?.supplierDetails?.district || dbSeller?.pickupAddress?.city || existingRecord?.district || dbUser?.assignedCity || 'Damoh';
+
+  const dbLegalName =
+    dbSeller?.taxDetails?.businessName?.trim() ||
+    dbSeller?.supplierDetails?.shgName?.trim() ||
+    dbSeller?.supplierDetails?.shgLeaderName?.trim() ||
+    dbUser?.name?.trim() ||
+    '';
+  const dbTradeName =
+    dbSeller?.supplierDetails?.storeDisplayName?.trim() ||
+    dbSeller?.supplierDetails?.shgName?.trim() ||
+    dbLegalName;
+  const dbOwnerName =
+    dbSeller?.supplierDetails?.shgLeaderName?.trim() ||
+    dbUser?.name?.trim() ||
+    dbLegalName;
+
   const legalName =
+    dbLegalName ||
     existingRecord?.cardholderName ||
-    (embeddedPan === 'KKQPM7552B' ? 'NAYAAB MIRZA' : dynamicPanCardholderNames[embeddedPan] || KNOWN_PAN_DIRECTORY[embeddedPan]?.cardholderName || 'Verified Unregistered Artisan');
-  const tradeName = `${legalName} SHG Goods`;
-  const effectiveDateOfCreation = existingRecord?.registeredAt
-    ? new Date(existingRecord.registeredAt).toLocaleDateString('en-GB')
-    : '01/10/2023';
-  const stateJurisdiction = 'Madhya Pradesh - Damoh / Ward 12';
+    (isLegacyPanEnrolmentId
+      ? (embeddedPan === 'KKQPM7552B'
+          ? 'NAYAAB MIRZA'
+          : dynamicPanCardholderNames[embeddedPan] || KNOWN_PAN_DIRECTORY[embeddedPan]?.cardholderName || 'Verified Unregistered Artisan')
+      : '');
+  const tradeName = dbTradeName || (legalName ? `${legalName} SHG Goods` : '');
+  const cardholderName = dbOwnerName || legalName;
+  const resolvedPan = dbSeller?.taxDetails?.panNumber || existingRecord?.pan || (isLegacyPanEnrolmentId ? embeddedPan : cleanPan);
+
+  const verificationSource = dbSeller
+    ? 'QUICKY_DATABASE'
+    : isAdminCaller && !isGovPortalEnrolmentId && !isLegacyPanEnrolmentId
+      ? 'CITY_ADMIN_ALLOWED'
+      : isGovPortalEnrolmentId
+        ? 'GST_PORTAL_FORMAT_VERIFIED'
+        : existingRecord
+          ? 'GSTN_SESSION_STORE'
+          : 'FORMAT_VERIFIED';
+
+  const effectiveDateOfCreation = dbSeller?.createdAt
+    ? new Date(dbSeller.createdAt).toLocaleDateString('en-GB')
+    : existingRecord?.registeredAt
+      ? new Date(existingRecord.registeredAt).toLocaleDateString('en-GB')
+      : new Date().toLocaleDateString('en-GB');
 
   sendData(res, {
     isValid: true,
     enrolmentId: cleanId,
     status: 'Active',
+    source: verificationSource,
     legalNameOfBusiness: legalName,
     tradeName,
     effectiveDateOfCreation,
-    stateJurisdiction,
-    cardholderName: legalName,
-    pan: embeddedPan,
-    stateCode: '23',
-    stateName: 'Madhya Pradesh',
+    stateJurisdiction: `${resolvedStateName} - ${resolvedDistrict}`,
+    cardholderName,
+    pan: resolvedPan,
+    stateCode: resolvedStateCode,
+    stateName: resolvedStateName,
     legalCategory: 'Unregistered E-Commerce Operator Supplier (Intra-State)',
     notificationNumber: 'Central Tax Notification No. 34/2023',
     turnoverThreshold: '₹40,00,000',
-    gstnRegistryConfirmation: 'ACTIVE IN CENTRAL GSTN REGISTRY (gst.gov.in)',
+    gstnRegistryConfirmation:
+      verificationSource === 'QUICKY_DATABASE'
+        ? 'SELLER RECORD MATCHED IN QUICKY DATABASE'
+        : verificationSource === 'CITY_ADMIN_ALLOWED'
+          ? 'ACCEPTED VIA CITY ADMIN ONBOARDING'
+          : 'VALID GOVERNMENT GST PORTAL ENROLMENT ID (gst.gov.in)',
     verifiedAt: new Date().toISOString(),
   });
 };

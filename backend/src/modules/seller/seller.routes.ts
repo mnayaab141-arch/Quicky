@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { requireAuth } from '../../middleware/requireAuth.js';
+import { optionalAuth, requireAuth } from '../../middleware/requireAuth.js';
 import { requireRole } from '../../middleware/requireRole.js';
 import {
   archiveSellerProduct,
@@ -89,7 +89,7 @@ sellerRoutes.post('/verify-pan', verifyPanHandler);
 sellerRoutes.post('/generate-enrolment-id', generateEnrolmentId);
 sellerRoutes.post('/initiate-enrolment', initiateEnrolmentHandler);
 sellerRoutes.post('/confirm-enrolment', confirmEnrolmentHandler);
-sellerRoutes.post('/verify-enrolment-id', verifyEnrolmentIdHandler);
+sellerRoutes.post('/verify-enrolment-id', optionalAuth, verifyEnrolmentIdHandler);
 sellerRoutes.post('/verify-gstin', verifyGstinHandler);
 sellerRoutes.post('/verify-ifsc', verifyIfscHandler);
 sellerRoutes.post('/onboard', requireAuth, requireRole('city_admin'), completeSellerOnboarding);
