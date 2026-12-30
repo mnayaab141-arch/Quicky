@@ -69,5 +69,6 @@ export function isCustomerProfileComplete(user: User | null | undefined): boolea
   const hasRealName = Boolean(trimmedName && !/^User \d{4}$/.test(trimmedName));
   const hasPhone = Boolean(user.phoneE164 || user.phone);
   const hasEmail = Boolean(user.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(user.email.trim()));
-  return Boolean(hasRealName && hasPhone && hasEmail);
+  const hasDeliveryAddress = Array.isArray(user.savedAddresses) && user.savedAddresses.length > 0;
+  return Boolean(hasRealName && hasPhone && hasEmail && hasDeliveryAddress);
 }

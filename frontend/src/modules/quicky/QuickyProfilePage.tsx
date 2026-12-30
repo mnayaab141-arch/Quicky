@@ -14,7 +14,6 @@ import {
   Package,
   Pencil,
   Plus,
-  RefreshCw,
   Store,
   Trash2,
   X,
@@ -24,6 +23,7 @@ import { useAuth } from '../../AuthContext';
 import { AddressBook, formatAddress } from '../../AddressBook';
 import type { Address, CustomerBankAccount, Order, ServiceArea } from '../../types';
 import { QuickyStatePanel } from './QuickyPrimitives';
+import { QuickyCreateAccountForm } from './QuickyCreateAccountForm';
 import { displayQuickyError, formatINR, hasActiveDeliveryPortalAccess, isCustomerProfileComplete, normalizePhoneE164, workspacePathForRole } from './quickyFormat';
 
 interface ProfileLocationState {
@@ -80,7 +80,6 @@ export function QuickyProfilePage({ forceOnboarding = false }: { forceOnboarding
   const addressCardRef = useRef<HTMLElement | null>(null);
   const bankCardRef = useRef<HTMLElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
-  const onboardingPhotoInputRef = useRef<HTMLInputElement | null>(null);
 
   const [addresses, setAddresses] = useState<Address[]>([]);
   const [serviceArea, setServiceArea] = useState<ServiceArea | null>(null);
@@ -115,13 +114,6 @@ export function QuickyProfilePage({ forceOnboarding = false }: { forceOnboarding
   const [phoneOtp, setPhoneOtp] = useState('');
   const [phoneBusy, setPhoneBusy] = useState(false);
   const [phoneMsg, setPhoneMsg] = useState('');
-
-  // OTP-verified email linking
-  const [verifyingEmail, setVerifyingEmail] = useState(false);
-  const [emailOtpSent, setEmailOtpSent] = useState(false);
-  const [emailOtp, setEmailOtp] = useState('');
-  const [emailBusy, setEmailBusy] = useState(false);
-  const [emailMsg, setEmailMsg] = useState('');
 
   // Refund Bank / UPI Details
   const [bankForm, setBankForm] = useState({
@@ -280,50 +272,6 @@ export function QuickyProfilePage({ forceOnboarding = false }: { forceOnboarding
     }
   };
 
-  const handleSendEmailVerifyOtp = async () => {
-    setError('');
-    setEmailMsg('');
-    const cleanEmail = profileEmail.trim().toLowerCase();
-    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      setError('Enter a valid email address first.');
-      return;
-    }
-    setEmailBusy(true);
-    try {
-      const res = await api.requestEmailLinkOtp(cleanEmail);
-      setEmailOtpSent(true);
-      setEmailMsg(res.message || `Verification OTP sent to ${cleanEmail}.`);
-    } catch (err) {
-      setError(displayQuickyError(err));
-    } finally {
-      setEmailBusy(false);
-    }
-  };
-
-  const handleConfirmEmailVerify = async (event: FormEvent) => {
-    event.preventDefault();
-    setError('');
-    setEmailMsg('');
-    const cleanEmail = profileEmail.trim().toLowerCase();
-    if (!/^\d{6}$/.test(emailOtp.trim())) {
-      setError('Enter the 6-digit OTP sent to your email address.');
-      return;
-    }
-    setEmailBusy(true);
-    try {
-      await api.verifyEmailLinkOtp(cleanEmail, emailOtp.trim());
-      await reloadUser();
-      setVerifyingEmail(false);
-      setEmailOtpSent(false);
-      setEmailOtp('');
-      setProfileMsg(`Email verified and linked (${cleanEmail}). You can now also sign in with Email OTP.`);
-    } catch (err) {
-      setError(displayQuickyError(err));
-    } finally {
-      setEmailBusy(false);
-    }
-  };
-
   const handleSelectDefaultAddress = async (addr: Address) => {
     const id = addr.id ?? addr._id ?? '';
     if (!id || addr.isDefault) return;
@@ -410,166 +358,26 @@ export function QuickyProfilePage({ forceOnboarding = false }: { forceOnboarding
     );
   }
 
-  // Dedicated Customer Profile Completion Step (shown ONLY when profile details are incomplete; footer hidden)
+  // Dedicated Beautiful Create Account Step (shown ONLY when mandatory account details are incomplete; footer hidden)
   if (isOnboardingStep && !isCustomerProfileComplete(user)) {
     const goingToCheckout = Boolean(navState?.requireForPurchase || navState?.from === '/checkout');
     return (
-      <div className="q-page-narrow" style={{ paddingTop: '2rem', paddingBottom: '2.5rem' }}>
-        <section className="q-card" style={{ padding: '2rem', maxWidth: 560, margin: '0 auto' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.45rem' }}>
-            <span className="q-eyebrow" style={{ margin: 0 }}>Customer Profile Completion</span>
-            {goingToCheckout && (
-              <span style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--q-text-muted)' }}>
-                Step 1 of 2 · Next: Full Checkout
-              </span>
-            )}
-          </div>
-          <h1 className="q-display-title" style={{ margin: '0 0 0.5rem', fontSize: '1.85rem' }}>
-            {goingToCheckout ? 'Complete your profile before checkout' : 'Complete your Quicky profile'}
-          </h1>
-          <p style={{ margin: '0 0 1.4rem', color: 'var(--q-text-body)', fontSize: '0.92rem' }}>
-            Full name, verified mobile number, and email address are required before placing orders.
-            {goingToCheckout ? ' After saving, you will continue to the full checkout page for address, payment, and order summary.' : ''}
-          </p>
-
-          {error && (
-            <div className="q-alert q-alert-error" style={{ marginBottom: '1rem' }}>
-              <AlertCircle size={17} />
-              <span>{error}</span>
-            </div>
-          )}
-
-          <form onSubmit={(e) => void handleSaveProfile(e)} style={{ display: 'grid', gap: '1rem' }}>
-            <div className="q-field">
-              <label className="q-field-label" htmlFor="onboard-name">Full Name *</label>
-              <input
-                id="onboard-name"
-                className="q-input"
-                required
-                value={profileName}
-                onChange={(e) => setProfileName(e.target.value)}
-                placeholder="Enter your full name"
-              />
-            </div>
-
-            <div className="q-field">
-              <label className="q-field-label" htmlFor="onboard-phone">Verified Mobile Number *</label>
-              <input
-                id="onboard-phone"
-                className="q-input"
-                readOnly
-                value={user.phoneE164 || user.phone || 'Verified account'}
-              />
-            </div>
-
-            <div className="q-field">
-              <label className="q-field-label" htmlFor="onboard-email">Email Address *</label>
-              <input
-                id="onboard-email"
-                className="q-input"
-                type="email"
-                required
-                value={profileEmail}
-                onChange={(e) => setProfileEmail(e.target.value)}
-                placeholder="name@example.com"
-              />
-            </div>
-
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.85rem' }}>
-              <div className="q-field">
-                <label className="q-field-label" htmlFor="onboard-gender">Gender (optional)</label>
-                <select
-                  id="onboard-gender"
-                  className="q-input"
-                  value={profileGender}
-                  onChange={(e) => setProfileGender(e.target.value)}
-                >
-                  <option value="">Select gender</option>
-                  <option value="female">Female</option>
-                  <option value="male">Male</option>
-                  <option value="non_binary">Non-binary</option>
-                  <option value="prefer_not_to_say">Prefer not to say</option>
-                </select>
-              </div>
-
-              <div className="q-field">
-                <label className="q-field-label" htmlFor="onboard-dob">Date of Birth (optional)</label>
-                <input
-                  id="onboard-dob"
-                  className="q-input"
-                  type="date"
-                  value={profileDob}
-                  onChange={(e) => setProfileDob(e.target.value)}
-                />
-              </div>
-            </div>
-
-            <div className="q-field">
-              <label className="q-field-label">Profile Photo (optional)</label>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-                <div className="q-profile-avatar" style={{ width: 52, height: 52, flexShrink: 0 }}>
-                  {profilePhotoUrl ? (
-                    <img src={profilePhotoUrl} alt="Profile preview" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                  ) : (
-                    (profileName || user.name || 'Q').slice(0, 1).toUpperCase()
-                  )}
-                </div>
-                <input
-                  ref={onboardingPhotoInputRef}
-                  type="file"
-                  accept="image/*"
-                  style={{ display: 'none' }}
-                  onChange={async (e: ChangeEvent<HTMLInputElement>) => {
-                    const file = e.target.files?.[0];
-                    e.target.value = '';
-                    if (!file) return;
-                    setError('');
-                    try {
-                      setProfilePhotoUrl(await compressProfilePhoto(file));
-                    } catch (err) {
-                      setError(err instanceof Error ? err.message : 'Unable to upload photo.');
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  className="q-btn q-btn-secondary q-btn-sm"
-                  onClick={() => onboardingPhotoInputRef.current?.click()}
-                >
-                  <Camera size={14} />
-                  <span>{profilePhotoUrl ? 'Change Photo' : 'Upload Photo'}</span>
-                </button>
-                {profilePhotoUrl && (
-                  <button
-                    type="button"
-                    className="q-btn q-btn-ghost q-btn-sm"
-                    style={{ color: 'var(--q-error)' }}
-                    onClick={() => setProfilePhotoUrl('')}
-                  >
-                    <Trash2 size={14} />
-                    <span>Remove</span>
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <button type="submit" className="q-btn q-btn-primary q-btn-lg q-btn-full" disabled={savingProfile}>
-              {savingProfile && <RefreshCw size={16} className="animate-spin" />}
-              <span>{goingToCheckout ? 'Save & Continue to Checkout' : 'Save Profile & Continue'}</span>
-            </button>
-
-            {!goingToCheckout && (
-              <button
-                type="button"
-                className="q-btn q-btn-ghost q-btn-sm"
-                onClick={() => navigate(navState?.from || '/', { replace: true })}
-              >
-                Skip for now (you can browse, but profile is required before buying)
-              </button>
-            )}
-          </form>
-        </section>
-      </div>
+      <QuickyCreateAccountForm
+        user={user}
+        existingAddresses={addresses}
+        serviceArea={serviceArea}
+        goingToCheckout={goingToCheckout}
+        onCompressPhoto={compressProfilePhoto}
+        onComplete={async () => {
+          await reloadUser();
+          const target = navState?.from && navState.from !== '/complete-profile' ? navState.from : '/';
+          navigate(target, { replace: true, state: navState?.checkoutState });
+        }}
+        onSignOut={async () => {
+          await signOut();
+          navigate('/sign-in', { replace: true });
+        }}
+      />
     );
   }
 
@@ -684,24 +492,10 @@ export function QuickyProfilePage({ forceOnboarding = false }: { forceOnboarding
                 <div className="q-field">
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.4rem' }}>
                     <label className="q-field-label" htmlFor="edit-profile-email">Email Address *</label>
-                    {user.emailVerified && user.email?.toLowerCase() === profileEmail.trim().toLowerCase() ? (
+                    {profileEmail.trim() && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(profileEmail.trim()) && (
                       <span style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--q-success)' }}>
                         Verified
                       </span>
-                    ) : (
-                      <button
-                        type="button"
-                        className="q-btn q-btn-ghost q-btn-sm"
-                        style={{ padding: '0.1rem 0.35rem', fontSize: '0.72rem', color: 'var(--q-purple)', fontWeight: 700 }}
-                        onClick={() => {
-                          setVerifyingEmail((v) => !v);
-                          setEmailOtpSent(false);
-                          setEmailOtp('');
-                          setEmailMsg('');
-                        }}
-                      >
-                        {verifyingEmail ? 'Close Email OTP' : 'Verify with OTP'}
-                      </button>
                     )}
                   </div>
                   <input
@@ -811,47 +605,6 @@ export function QuickyProfilePage({ forceOnboarding = false }: { forceOnboarding
                   </button>
                 )}
               </div>
-            </form>
-          )}
-
-          {verifyingEmail && (
-            <form
-              onSubmit={(e) => void handleConfirmEmailVerify(e)}
-              style={{ display: 'grid', gap: '0.6rem', padding: '0.8rem', borderRadius: 12, background: 'var(--q-surface-muted)', border: '1px solid var(--q-border)' }}
-            >
-              <strong style={{ fontSize: '0.82rem' }}>Verify &amp; Link Email Address (Enables Email OTP Sign-In)</strong>
-              {emailMsg && <span style={{ fontSize: '0.76rem', color: 'var(--q-success)' }}>{emailMsg}</span>}
-              <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
-                <input
-                  className="q-profile-compact-input"
-                  style={{ flex: 1, minWidth: 180 }}
-                  type="email"
-                  placeholder="name@example.com"
-                  value={profileEmail}
-                  onChange={(e) => setProfileEmail(e.target.value)}
-                  required
-                />
-                <button type="button" className="q-btn q-btn-secondary q-btn-sm" disabled={emailBusy} onClick={() => void handleSendEmailVerifyOtp()}>
-                  {emailOtpSent ? 'Resend OTP' : 'Send OTP'}
-                </button>
-              </div>
-              {emailOtpSent && (
-                <div style={{ display: 'flex', gap: '0.5rem' }}>
-                  <input
-                    className="q-profile-compact-input"
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={6}
-                    placeholder="Enter 6-digit email OTP"
-                    value={emailOtp}
-                    onChange={(e) => setEmailOtp(e.target.value.replace(/\D/g, ''))}
-                    required
-                  />
-                  <button type="submit" className="q-btn q-btn-primary q-btn-sm" disabled={emailBusy}>
-                    {emailBusy ? 'Verifying…' : 'Verify & Link'}
-                  </button>
-                </div>
-              )}
             </form>
           )}
 

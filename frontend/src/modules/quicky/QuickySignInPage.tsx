@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { AlertCircle, CheckCircle2, Mail, Phone, RefreshCw } from 'lucide-react';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { AlertCircle, CheckCircle2, Mail, Phone, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
 import { api, setAccessToken } from '../../api';
 import { useAuth } from '../../AuthContext';
 import type { Product, User } from '../../types';
@@ -41,7 +41,7 @@ export function QuickySignInPage({ theme }: QuickySignInPageProps) {
   const location = useLocation();
   const state = (location.state as SignInLocationState | null) ?? null;
 
-  const [authMethod, setAuthMethod] = useState<'phone' | 'email'>('phone');
+  const [authMethod, setAuthMethod] = useState<'email' | 'phone'>('email');
 
   // Primary Mobile OTP fields
   const [phone, setPhone] = useState('');
@@ -116,8 +116,8 @@ export function QuickySignInPage({ theme }: QuickySignInPageProps) {
     const profileIncomplete = !isCustomerProfileComplete(freshUser);
     const needsCheckoutProfile = (destination === '/checkout' || state?.intent === 'buy_now') && profileIncomplete;
 
-    // Show Profile Details form ONLY when mandatory profile details are empty/incomplete
-    if (treatAsCustomer && profileIncomplete && (isNewUser || needsCheckoutProfile)) {
+    // If new user or mandatory account details (name, mobile, email, delivery address) are not yet filled, go to Create Account
+    if (treatAsCustomer && profileIncomplete) {
       navigate('/complete-profile', {
         replace: true,
         state: {
@@ -131,6 +131,7 @@ export function QuickySignInPage({ theme }: QuickySignInPageProps) {
       return;
     }
 
+    // Existing user with complete account (or role portal user) -> automatically open user interface
     navigate(destination, { replace: true, state: state?.checkoutState });
   };
 
@@ -141,7 +142,7 @@ export function QuickySignInPage({ theme }: QuickySignInPageProps) {
     if (authMethod === 'email') {
       const cleanEmail = email.trim().toLowerCase();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-        setError('Please enter a valid registered email address.');
+        setError('Please enter a valid email address.');
         return;
       }
       setLoading(true);
@@ -202,53 +203,74 @@ export function QuickySignInPage({ theme }: QuickySignInPageProps) {
   };
 
   if (user) {
-    return (
-      <div className="q-page-narrow">
-        <div className="q-card" style={{ padding: '2rem', textAlign: 'center', display: 'grid', gap: '1rem', justifyItems: 'center' }}>
-          <CheckCircle2 size={36} style={{ color: 'var(--q-success)' }} />
-          <h1 className="q-display-title" style={{ margin: 0, fontSize: '1.75rem' }}>
-            You are signed in
-          </h1>
-          <p style={{ margin: 0, color: 'var(--q-text-body)' }}>
-            Signed in as <strong>{user.name || user.phone || user.phoneE164 || user.email}</strong>.
-          </p>
-          <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', justifyContent: 'center' }}>
-            <Link to={workspacePathForRole(user.role, user)} className="q-btn q-btn-primary">
-              Continue to Account
-            </Link>
-            <Link to="/shop" className="q-btn q-btn-secondary">
-              Browse Local Shops
-            </Link>
-          </div>
-        </div>
-      </div>
-    );
+    const treatAsCustomer =
+      user.role === 'customer' ||
+      (user.role === 'delivery_partner' && !hasActiveDeliveryPortalAccess(user));
+    if (treatAsCustomer && !isCustomerProfileComplete(user)) {
+      return (
+        <Navigate
+          to="/complete-profile"
+          replace
+          state={{ onboarding: true, from: state?.from || '/', checkoutState: state?.checkoutState }}
+        />
+      );
+    }
+    const destination = treatAsCustomer
+      ? (state?.from && state.from !== '/sign-in' && state.from !== '/signin' ? state.from : '/')
+      : workspacePathForRole(user.role, user);
+    return <Navigate to={destination} replace state={state?.checkoutState} />;
   }
 
   return (
     <section className="q-auth-shell" aria-label="Sign in to Quicky">
       <div className="q-auth-grid">
-        {/* Left column: Quicky OTP Sign-In matching Customer Interface PDF p. 10 */}
-        <div className="q-auth-form-col" style={{ maxWidth: 460, width: '100%', minWidth: 0, margin: '0 auto' }}>
-          <div style={{ marginBottom: '1.15rem' }}>
+        {/* Left column: Quicky Open Email & Mobile OTP Sign-In / Registration */}
+        <div className="q-auth-form-col" style={{ maxWidth: 468, width: '100%', minWidth: 0, margin: '0 auto' }}>
+          <div style={{ marginBottom: '1.15rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
             <QuickyLogo theme={theme} height={36} />
+            <span className="q-auth-welcome-pill">
+              <Sparkles size={13} aria-hidden="true" />
+              <span>Instant OTP Access</span>
+            </span>
           </div>
 
           <h1
             className="q-display-title"
             style={{
-              fontSize: 'clamp(2rem, 3.8vw, 2.85rem)',
+              fontSize: 'clamp(2rem, 3.8vw, 2.75rem)',
               lineHeight: 1.12,
-              margin: '0 0 0.65rem',
+              margin: '0 0 0.6rem',
             }}
           >
-            Sign in to continue
+            Welcome to Quicky
           </h1>
-          <p style={{ margin: '0 0 1.6rem', color: 'var(--q-text-body)', fontSize: '0.96rem', lineHeight: 1.55 }}>
-            {authMethod === 'phone'
-              ? 'Sign in or create your Quicky account with your mobile number — first-time sign-up only needs your phone number.'
-              : 'Existing users can log in with their registered & verified email via OTP. Signing up for the first time? Use your mobile number.'}
+          <p style={{ margin: '0 0 1.35rem', color: 'var(--q-text-body)', fontSize: '0.95rem', lineHeight: 1.55 }}>
+            Sign in or create your account with your <strong>Email</strong> or <strong>Mobile Number</strong>. Existing accounts open right away; new users complete a quick account setup.
           </p>
+
+          {/* Clean segmented switcher for Email & Mobile Number */}
+          <div className="q-auth-method-tabs" role="tablist" aria-label="Choose sign-in method">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={authMethod === 'email'}
+              className={`q-auth-method-tab${authMethod === 'email' ? ' active' : ''}`}
+              onClick={() => switchAuthMethod('email')}
+            >
+              <Mail size={16} aria-hidden="true" />
+              <span>Email Address</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={authMethod === 'phone'}
+              className={`q-auth-method-tab${authMethod === 'phone' ? ' active' : ''}`}
+              onClick={() => switchAuthMethod('phone')}
+            >
+              <Phone size={16} aria-hidden="true" />
+              <span>Mobile Number</span>
+            </button>
+          </div>
 
           {state?.intent === 'buy_now' && (
             <div className="q-alert q-alert-brand" style={{ marginBottom: '1rem' }}>
@@ -279,10 +301,39 @@ export function QuickySignInPage({ theme }: QuickySignInPageProps) {
           )}
 
           <form onSubmit={(e) => void handleVerifyOtp(e)} style={{ display: 'grid', gap: '1rem' }}>
-            {authMethod === 'phone' ? (
+            {authMethod === 'email' ? (
+              <div className="q-field">
+                <label className="q-field-label" htmlFor="quicky-signin-email">
+                  Email Address
+                </label>
+                <div className="q-auth-phone-row">
+                  <span className="q-auth-phone-prefix" aria-hidden="true">
+                    <Mail size={16} />
+                  </span>
+                  <input
+                    id="quicky-signin-email"
+                    className="q-auth-phone-input"
+                    type="email"
+                    autoComplete="email"
+                    placeholder="name@example.com"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="q-auth-otp-trigger"
+                    disabled={loading || resendCooldown > 0}
+                    onClick={() => void handleRequestOtp()}
+                  >
+                    {resendCooldown > 0 ? `Resend (${resendCooldown}s)` : otpRequested ? 'Resend OTP' : 'Send OTP'}
+                  </button>
+                </div>
+              </div>
+            ) : (
               <div className="q-field">
                 <label className="q-field-label" htmlFor="quicky-signin-phone">
-                  Mobile number
+                  Mobile Number
                 </label>
                 <div className="q-auth-phone-row">
                   <span className="q-auth-phone-prefix">+91</span>
@@ -293,39 +344,9 @@ export function QuickySignInPage({ theme }: QuickySignInPageProps) {
                     inputMode="numeric"
                     autoComplete="tel-national"
                     maxLength={14}
-                    placeholder="Enter Mobile Number"
+                    placeholder="Enter 10-digit mobile number"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
-                    required
-                  />
-                  <button
-                    type="button"
-                    className="q-auth-otp-trigger"
-                    disabled={loading || resendCooldown > 0}
-                    onClick={() => void handleRequestOtp()}
-                  >
-                    {resendCooldown > 0
-                      ? `Resend (${resendCooldown}s)`
-                      : authMethod === 'phone'
-                        ? otpRequested ? 'Resend code' : 'Get code'
-                        : otpRequested ? 'Resend OTP' : 'Send OTP'}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="q-field">
-                <label className="q-field-label" htmlFor="quicky-signin-email">
-                  Registered Email Address
-                </label>
-                <div className="q-auth-phone-row">
-                  <input
-                    id="quicky-signin-email"
-                    className="q-auth-phone-input"
-                    type="email"
-                    autoComplete="email"
-                    placeholder="name@example.com"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
                     required
                   />
                   <button
@@ -371,39 +392,16 @@ export function QuickySignInPage({ theme }: QuickySignInPageProps) {
               disabled={loading}
             >
               {loading && <RefreshCw size={16} className="animate-spin" />}
-              <span>{otpRequested ? 'Verify & Sign In' : 'Continue'}</span>
+              <span>{otpRequested ? 'Verify & Continue' : 'Continue'}</span>
             </button>
-
-            <div style={{ textAlign: 'center', marginTop: '0.25rem' }}>
-              {authMethod === 'phone' ? (
-                <button
-                  type="button"
-                  className="q-btn q-btn-ghost q-btn-sm q-btn-wrap"
-                  onClick={() => switchAuthMethod('email')}
-                  style={{ color: 'var(--q-purple)', fontWeight: 700 }}
-                >
-                  <Mail size={15} style={{ flexShrink: 0 }} />
-                  <span>Log in with Email (Existing Users)</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="q-btn q-btn-ghost q-btn-sm q-btn-wrap"
-                  onClick={() => switchAuthMethod('phone')}
-                  style={{ color: 'var(--q-purple)', fontWeight: 700 }}
-                >
-                  <Phone size={15} style={{ flexShrink: 0 }} />
-                  <span>Use Mobile Number (Sign In / First-Time Sign Up)</span>
-                </button>
-              )}
-            </div>
           </form>
 
-          <p style={{ marginTop: '1.25rem', fontSize: '0.78rem', color: 'var(--q-text-muted)', lineHeight: 1.5 }}>
-            {authMethod === 'phone'
-              ? 'New customers complete their profile details right after verification.'
-              : 'New to Quicky? Sign in with your mobile number first to create your account.'}
-          </p>
+          <div className="q-auth-trust-note">
+            <ShieldCheck size={15} style={{ flexShrink: 0, color: 'var(--q-success)' }} aria-hidden="true" />
+            <span>
+              New to Quicky? After verifying your {authMethod === 'email' ? 'email' : 'mobile number'}, you&apos;ll create your account with your name, mobile, email &amp; delivery address.
+            </span>
+          </div>
         </div>
 
         {/* Right / Bottom: Traditional pottery & textiles illustration (desktop side-by-side, stacked on mobile) */}

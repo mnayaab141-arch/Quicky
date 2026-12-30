@@ -24,6 +24,7 @@ const DATA_IMAGE_URL_REGEX = /^data:image\/(jpeg|jpg|png|webp|gif);base64,[A-Za-
 
 export const updateProfileSchema = z.object({
   name: z.string().trim().min(1).max(120),
+  phone: normalizedPhoneSchema.optional(),
   email: z.string().trim().email('Enter a valid email address.').optional().or(z.literal('')),
   gender: z.enum(['female', 'male', 'non_binary', 'prefer_not_to_say']).optional().or(z.literal('')),
   dateOfBirth: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter a valid date (YYYY-MM-DD).').optional().or(z.literal('')),

@@ -38,7 +38,7 @@ import {
   QuickyTermsPage,
 } from './modules/quicky/QuickyInfoPages';
 import { DeliveryPartnerCityAdminOnlyPage, SellerCityAdminOnlyPage } from './modules/quicky/RoleGuards';
-import { hasActiveDeliveryPortalAccess } from './modules/quicky/quickyFormat';
+import { hasActiveDeliveryPortalAccess, isCustomerProfileComplete } from './modules/quicky/quickyFormat';
 
 // Route-level code splitting for heavy portals, maps, and admin desks
 const CityAdminLiveTracker = lazy(() => import('./CityAdminLiveTracker').then((m) => ({ default: m.CityAdminLiveTracker })));
@@ -533,8 +533,68 @@ function AppModeGatedShell({
   isCityAdminPortal,
 }: AppModeGatedShellProps): ReactNode {
   const location = useLocation();
+  const { user, ready } = useAuth();
   const { appMode } = useAppMode();
   const isServicesMode = appMode === 'services';
+
+  const publicAuthExemptPaths = [
+    '/sign-in',
+    '/signin',
+    '/privacy',
+    '/terms',
+    '/help',
+    '/faqs',
+    '/contact',
+    '/about',
+    '/our-story',
+    '/returns-policy',
+    '/seller-policies',
+  ];
+  const isPublicAuthExempt = publicAuthExemptPaths.includes(location.pathname);
+
+  if (!ready && !isPublicAuthExempt) {
+    return (
+      <div className="app-shell">
+        <div className="page-container" style={{ minHeight: '70vh', display: 'grid', placeItems: 'center' }}>
+          <Loading label="Checking your Quicky account…" />
+        </div>
+      </div>
+    );
+  }
+
+  // Mandatory Sign-In: if visitor does not have an active account session, require Email or Mobile sign-in first
+  if (ready && !user && !isPublicAuthExempt) {
+    return (
+      <Navigate
+        to="/sign-in"
+        replace
+        state={{ from: `${location.pathname}${location.search}` }}
+      />
+    );
+  }
+
+  // Mandatory Create Account: if customer signed in for the first time (or missing name/mobile/email/delivery address), complete account first
+  const treatAsCustomer =
+    Boolean(user) &&
+    (user!.role === 'customer' ||
+      (user!.role === 'delivery_partner' && !hasActiveDeliveryPortalAccess(user)));
+  if (
+    ready &&
+    user &&
+    treatAsCustomer &&
+    !isCustomerProfileComplete(user) &&
+    location.pathname !== '/complete-profile' &&
+    !isPublicAuthExempt
+  ) {
+    return (
+      <Navigate
+        to="/complete-profile"
+        replace
+        state={{ onboarding: true, from: `${location.pathname}${location.search}` }}
+      />
+    );
+  }
+
   const showEntryGate = appMode === null && !isRouteExemptFromAppMode(location.pathname);
 
   if (showEntryGate) {

@@ -191,9 +191,10 @@ describe('Quicky Phase 2 — HTTP Routes & Security Guards', () => {
 
   it('enforces mandatory profile completion fields, optional profile fields, and phone change OTP schema', async () => {
     const { isCustomerProfileCompleted } = await import('../src/modules/auth/auth.controller.js');
-    expect(isCustomerProfileCompleted({ name: 'User 3210', phoneE164: '+919876543210', email: 'a@b.com' })).toBe(false);
-    expect(isCustomerProfileCompleted({ name: 'Nayaab Mirza', phoneE164: '+919876543210', email: '' })).toBe(false);
-    expect(isCustomerProfileCompleted({ name: 'Nayaab Mirza', phoneE164: '+919876543210', email: 'nayaab@example.com' })).toBe(true);
+    expect(isCustomerProfileCompleted({ name: 'User 3210', phoneE164: '+919876543210', email: 'a@b.com', savedAddresses: [{ addressLine1: '12 Civil Lines' }] })).toBe(false);
+    expect(isCustomerProfileCompleted({ name: 'Nayaab Mirza', phoneE164: '+919876543210', email: '', savedAddresses: [{ addressLine1: '12 Civil Lines' }] })).toBe(false);
+    expect(isCustomerProfileCompleted({ name: 'Nayaab Mirza', phoneE164: '+919876543210', email: 'nayaab@example.com', savedAddresses: [] })).toBe(false);
+    expect(isCustomerProfileCompleted({ name: 'Nayaab Mirza', phoneE164: '+919876543210', email: 'nayaab@example.com', savedAddresses: [{ addressLine1: '12 Civil Lines' }] })).toBe(true);
 
     expect(updateProfileSchema.safeParse({
       name: 'Nayaab Mirza',

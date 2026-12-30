@@ -248,9 +248,27 @@ describe('Quicky Unified Authentication, Account Linking & Seller Access (Tests 
     const badPhone = await request(app).post('/api/v1/auth/send-otp').send({ phone: '12345' });
     expect(badPhone.status).toBe(400);
 
-    // Unverified/unregistered email cannot request email sign-in OTP
-    const badEmail = await request(app).post('/api/v1/auth/send-otp').send({ channel: 'email', email: unverifiedEmail });
-    expect(badEmail.status).toBe(400);
+    // New/unregistered email can request Email OTP and create a new customer account (profileCompleted=false until name/mobile/email/address are saved)
+    const openEmailOtp = await request(app).post('/api/v1/auth/send-otp').send({ channel: 'email', email: unverifiedEmail });
+    expect(openEmailOtp.status).toBe(200);
+
+    const openEmailVerify = await request(app)
+      .post('/api/v1/auth/verify-otp')
+      .send({ channel: 'email', email: unverifiedEmail, otp: DEV_OTP, signIn: true });
+    expect(openEmailVerify.status).toBe(200);
+    expect(openEmailVerify.body.isNewUser).toBe(true);
+    expect(openEmailVerify.body.user.email).toBe(unverifiedEmail);
+    expect(openEmailVerify.body.user.emailVerified).toBe(true);
+    expect(openEmailVerify.body.user.profileCompleted).toBe(false);
+
+    // Returning login with same email opens the exact same account
+    await request(app).post('/api/v1/auth/send-otp').send({ channel: 'email', email: unverifiedEmail });
+    const returningEmailVerify = await request(app)
+      .post('/api/v1/auth/verify-otp')
+      .send({ channel: 'email', email: unverifiedEmail, otp: DEV_OTP, signIn: true });
+    expect(returningEmailVerify.status).toBe(200);
+    expect(returningEmailVerify.body.isNewUser).toBe(false);
+    expect(returningEmailVerify.body.user.id).toBe(openEmailVerify.body.user.id);
 
     // Issue OTP and verify once
     await request(app).post('/api/v1/auth/send-otp').send({ phone });

@@ -406,7 +406,7 @@ export const api = {
   refresh: () => request<{ accessToken: string }>('/api/v1/auth/refresh', { method: 'POST' }, false),
   logout: () => request<{ message: string }>('/api/v1/auth/logout', { method: 'POST' }, false),
   me: () => request<User>('/api/v1/auth/me'),
-  updateMe: (payload: { name: string; email?: string; gender?: string; dateOfBirth?: string; profilePhotoUrl?: string } | string) =>
+  updateMe: (payload: { name: string; phone?: string; email?: string; gender?: string; dateOfBirth?: string; profilePhotoUrl?: string } | string) =>
     request<User & { savedAddresses?: Address[] }>('/api/v1/auth/me', {
       method: 'PATCH',
       body: JSON.stringify(typeof payload === 'string' ? { name: payload } : payload),

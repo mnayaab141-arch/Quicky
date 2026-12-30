@@ -113,6 +113,9 @@ userSchema.pre('validate', function () {
     phoneE164?: string;
     phone?: string;
     name?: string;
+    email?: string;
+    emailVerified?: boolean;
+    emailVerifiedAt?: Date;
     role?: string;
     remittancePin?: string;
     remittancePinExpiresAt?: Date;
@@ -120,6 +123,13 @@ userSchema.pre('validate', function () {
   if (self.role === 'delivery_partner' && !self.remittancePin) {
     self.remittancePin = randomInt(1000, 10000).toString();
     self.remittancePinExpiresAt = new Date(Date.now() + 60_000);
+  }
+  if (self.email && self.email.trim()) {
+    self.email = self.email.trim().toLowerCase();
+    self.emailVerified = true;
+    if (!self.emailVerifiedAt) {
+      self.emailVerifiedAt = new Date();
+    }
   }
   if (!self.phoneE164 && self.phone) {
     self.phoneE164 = self.phone.startsWith('+') ? self.phone : `+91${self.phone.replace(/\D/g, '').slice(-10)}`;

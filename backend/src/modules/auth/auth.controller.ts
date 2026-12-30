@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { RequestHandler } from 'express';
 import { env } from '../../config/env.js';
 import { connectDatabase } from '../../config/db.js';
@@ -103,21 +104,29 @@ export function resetOtpLockoutsForTests(): void {
   resetChallengeLockouts();
 }
 
+const PENDING_EMAIL_PHONE_PREFIX = 'pending-email:';
+
+function publicPhoneValue(raw?: string | null): string {
+  const clean = (raw || '').trim();
+  if (!clean || clean.startsWith(PENDING_EMAIL_PHONE_PREFIX)) return '';
+  return clean;
+}
+
 export function isCustomerProfileCompleted(user: {
   name?: string | null | undefined;
   phoneE164?: string | null | undefined;
   phone?: string | null | undefined;
   email?: string | null | undefined;
+  savedAddresses?: unknown[] | null | undefined;
 }): boolean {
   const trimmedName = (user.name || '').trim();
   const hasRealName = Boolean(trimmedName && !/^User \d{4}$/.test(trimmedName));
-  const hasPhone = Boolean(user.phoneE164 || user.phone);
+  const rawPhone = publicPhoneValue(user.phoneE164) || publicPhoneValue(user.phone);
+  const hasPhone = Boolean(/^\+91[6-9]\d{9}$/.test(rawPhone) || /^[6-9]\d{9}$/.test(rawPhone.replace(/\D/g, '').slice(-10)));
   const hasEmail = Boolean(user.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(user.email.trim()));
-  return Boolean(hasRealName && hasPhone && hasEmail);
+  const hasDeliveryAddress = Array.isArray(user.savedAddresses) && user.savedAddresses.length > 0;
+  return Boolean(hasRealName && hasPhone && hasEmail && hasDeliveryAddress);
 }
-
-const EMAIL_SIGNIN_GENERIC_MSG =
-  'Email sign-in is only available for an email address already registered and verified in a Quicky account. Please sign in with your mobile number first to create or link your account.';
 
 export const requestOtpController: RequestHandler = async (req, res) => {
   try {
@@ -146,24 +155,6 @@ export const requestOtpController: RequestHandler = async (req, res) => {
           message: 'Please provide a valid email address.',
           error: { code: 'INVALID_EMAIL', message: 'Please provide a valid email address.' },
         });
-      }
-
-      // For email sign-in, require an existing active account with a verified (or legacy pre-existing) registered email
-      if (purpose === 'auth') {
-        const existingVerified = await User.findOne({
-          email: rawEmail,
-          emailVerified: { $ne: false },
-          $or: [{ status: 'active' }, { role: 'delivery_partner', status: 'disabled' }],
-        })
-          .select('_id')
-          .lean();
-        if (!existingVerified) {
-          return res.status(400).json({
-            success: false,
-            message: EMAIL_SIGNIN_GENERIC_MSG,
-            error: { code: 'EMAIL_SIGNIN_UNAVAILABLE', message: EMAIL_SIGNIN_GENERIC_MSG },
-          });
-        }
       }
 
       const issued = await issueOtpChallenge({
@@ -308,41 +299,64 @@ export const verifyOtpController: RequestHandler = async (req, res) => {
         });
       }
 
-      let emailUser = await User.findOne({ email: rawEmail, emailVerified: { $ne: false } }).lean();
+      let emailUser = await User.findOne({ email: rawEmail }).lean();
       let isNewEmailUser = false;
 
-      if (!emailUser && verifyPurpose === 'signup' && formattedPhone) {
-        const defaultName = (typeof req.body?.name === 'string' && req.body.name.trim()) || `User ${last10.slice(-4) || '0000'}`;
-        const existingByPhone = await User.findOne({ phoneE164: formattedPhone }).lean();
-        if (existingByPhone) {
-          await User.updateOne(
-            { _id: existingByPhone._id },
-            { $set: { email: rawEmail, emailVerified: true, emailVerifiedAt: new Date() } },
-          );
-          emailUser = { ...existingByPhone, email: rawEmail, emailVerified: true };
+      if (!emailUser) {
+        const fallbackSuffix = last10.slice(-4) || '0000';
+        const defaultName = (typeof req.body?.name === 'string' && req.body.name.trim()) || `User ${fallbackSuffix}`;
+        if (formattedPhone) {
+          const existingByPhone = await User.findOne({ phoneE164: formattedPhone }).lean();
+          if (existingByPhone) {
+            await User.updateOne(
+              { _id: existingByPhone._id },
+              { $set: { email: rawEmail, emailVerified: true, emailVerifiedAt: new Date() } },
+            );
+            emailUser = { ...existingByPhone, email: rawEmail, emailVerified: true };
+          } else {
+            isNewEmailUser = true;
+            const created = await User.create({
+              phoneE164: formattedPhone,
+              phone: formattedPhone,
+              phoneVerified: false,
+              email: rawEmail,
+              emailVerified: true,
+              emailVerifiedAt: new Date(),
+              name: defaultName,
+              role: 'customer',
+              status: 'active',
+            });
+            emailUser = created.toObject();
+          }
         } else {
           isNewEmailUser = true;
-          const created = await User.create({
-            phoneE164: formattedPhone,
-            phone: formattedPhone,
-            phoneVerified: false,
-            email: rawEmail,
-            emailVerified: true,
-            emailVerifiedAt: new Date(),
-            name: defaultName,
-            role: 'customer',
-            status: 'active',
-          });
-          emailUser = created.toObject();
+          const pendingPhonePlaceholder = `${PENDING_EMAIL_PHONE_PREFIX}${randomUUID()}`;
+          try {
+            const created = await User.create({
+              phoneE164: pendingPhonePlaceholder,
+              phone: '',
+              email: rawEmail,
+              emailVerified: true,
+              emailVerifiedAt: new Date(),
+              phoneVerified: false,
+              name: defaultName,
+              role: 'customer',
+              status: 'active',
+            });
+            emailUser = created.toObject();
+          } catch {
+            emailUser = await User.findOne({ email: rawEmail }).lean();
+            isNewEmailUser = false;
+          }
         }
       }
 
       if (!emailUser) {
-        return res.status(400).json({
+        return res.status(500).json({
           success: false,
           verified: false,
-          message: EMAIL_SIGNIN_GENERIC_MSG,
-          error: { code: 'EMAIL_SIGNIN_UNAVAILABLE', message: EMAIL_SIGNIN_GENERIC_MSG },
+          message: 'Unable to complete email sign-in right now. Please try again.',
+          error: { code: 'EMAIL_SIGNIN_FAILED', message: 'Unable to complete email sign-in right now. Please try again.' },
         });
       }
       if (!canAccountSignIn(emailUser)) {
@@ -364,7 +378,7 @@ export const verifyOtpController: RequestHandler = async (req, res) => {
 
       const userId = emailUser._id.toString();
       const userRole = emailUser.role || 'customer';
-      const userPhone = emailUser.phoneE164 || emailUser.phone || '';
+      const userPhone = publicPhoneValue(emailUser.phoneE164) || publicPhoneValue(emailUser.phone);
       const session = await issueSession(userId, userRole);
 
       const userPayload = {
@@ -372,7 +386,7 @@ export const verifyOtpController: RequestHandler = async (req, res) => {
         _id: userId,
         phone: userPhone,
         phoneE164: userPhone,
-        phoneVerified: Boolean(emailUser.phoneVerified ?? true),
+        phoneVerified: Boolean(userPhone && (emailUser.phoneVerified ?? false)),
         name: emailUser.name,
         role: userRole,
         status: emailUser.status,
@@ -498,7 +512,7 @@ export const verifyOtpController: RequestHandler = async (req, res) => {
       ...(user.adminStatusLock ? { adminStatusLock: user.adminStatusLock } : {}),
       assignedCity: user.assignedCity,
       email: user.email || undefined,
-      emailVerified: Boolean(user.emailVerified),
+      emailVerified: Boolean(user.email),
       gender: user.gender,
       dateOfBirth: user.dateOfBirth,
       profilePhotoUrl: user.profilePhotoUrl,
@@ -506,6 +520,7 @@ export const verifyOtpController: RequestHandler = async (req, res) => {
         name: user.name || defaultName,
         phoneE164: userPhone,
         email: user.email,
+        savedAddresses: user.savedAddresses,
       }),
       savedAddresses: (user.savedAddresses || []).map(addressResponse),
     };
@@ -593,12 +608,12 @@ export const meController: RequestHandler = async (req, res) => {
   }
   sendData(res, {
     id: user._id.toString(),
-    phone: user.phone || user.phoneE164,
-    phoneE164: user.phoneE164 || user.phone,
-    phoneVerified: Boolean(user.phoneVerified ?? true),
+    phone: publicPhoneValue(user.phone) || publicPhoneValue(user.phoneE164),
+    phoneE164: publicPhoneValue(user.phoneE164) || publicPhoneValue(user.phone),
+    phoneVerified: Boolean((publicPhoneValue(user.phoneE164) || publicPhoneValue(user.phone)) && (user.phoneVerified ?? true)),
     name: user.name,
     email: user.email,
-    emailVerified: Boolean(user.emailVerified),
+    emailVerified: Boolean(user.email),
     gender: user.gender,
     dateOfBirth: user.dateOfBirth,
     profilePhotoUrl: user.profilePhotoUrl,
@@ -621,7 +636,7 @@ export const meController: RequestHandler = async (req, res) => {
 
 export const updateProfileController: RequestHandler = async (req, res) => {
   const userId = authenticatedUserId(req);
-  const existing = await User.findById(userId).select('role email emailVerified');
+  const existing = await User.findById(userId).select('role phoneE164 phone phoneVerified email emailVerified');
   if (!existing) {
     res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'User not found.' } });
     return;
@@ -633,18 +648,31 @@ export const updateProfileController: RequestHandler = async (req, res) => {
     });
     return;
   }
-  const { name, email, gender, dateOfBirth, profilePhotoUrl } = updateProfileSchema.parse(req.body);
+  const { name, phone, email, gender, dateOfBirth, profilePhotoUrl } = updateProfileSchema.parse(req.body);
   const updateSet: Record<string, unknown> = { name };
   const updateUnset: Record<string, 1> = {};
+  if (phone !== undefined) {
+    const prevPhone = publicPhoneValue(existing.phoneE164) || publicPhoneValue(existing.phone);
+    if (phone !== prevPhone) {
+      const phoneConflict = await User.findOne({ phoneE164: phone, _id: { $ne: userId } }).select('_id').lean();
+      if (phoneConflict) {
+        throw new AppError(409, 'PHONE_ALREADY_REGISTERED', 'This mobile number is already linked to another Quicky account. Please sign in with that mobile number instead.');
+      }
+      updateSet.phoneE164 = phone;
+      updateSet.phone = phone;
+      if (!prevPhone) {
+        updateSet.phoneVerified = false;
+      }
+    }
+  }
   if (email !== undefined) {
     const cleanEmail = email.trim().toLowerCase();
     const prevEmail = (existing.email || '').trim().toLowerCase();
     if (cleanEmail) {
       updateSet.email = cleanEmail;
-      if (cleanEmail !== prevEmail) {
-        // New/changed email must be verified via OTP before enabling email sign-in
-        updateSet.emailVerified = false;
-        updateUnset.emailVerifiedAt = 1;
+      updateSet.emailVerified = true;
+      if (cleanEmail !== prevEmail || !existing.emailVerified) {
+        updateSet.emailVerifiedAt = new Date();
       }
     } else {
       updateUnset.email = 1;
@@ -676,6 +704,12 @@ export const updateProfileController: RequestHandler = async (req, res) => {
     ).select('phoneE164 phone phoneVerified name email emailVerified gender dateOfBirth profilePhotoUrl role status assignedCity savedAddresses');
   } catch (error) {
     if (typeof error === 'object' && error !== null && 'code' in error && error.code === 11000) {
+      const keyPattern = 'keyPattern' in error && typeof error.keyPattern === 'object' && error.keyPattern !== null
+        ? (error.keyPattern as Record<string, unknown>)
+        : {};
+      if ('phoneE164' in keyPattern) {
+        throw new AppError(409, 'PHONE_ALREADY_REGISTERED', 'This mobile number is already linked to another Quicky account.');
+      }
       throw new AppError(409, 'EMAIL_LINK_UNAVAILABLE', 'This email address cannot be linked. If you already have an account, please use account recovery or contact support.');
     }
     throw error;
@@ -686,12 +720,12 @@ export const updateProfileController: RequestHandler = async (req, res) => {
   }
   sendData(res, {
     id: user.id,
-    phone: user.phone || user.phoneE164,
-    phoneE164: user.phoneE164 || user.phone,
-    phoneVerified: Boolean(user.phoneVerified ?? true),
+    phone: publicPhoneValue(user.phone) || publicPhoneValue(user.phoneE164),
+    phoneE164: publicPhoneValue(user.phoneE164) || publicPhoneValue(user.phone),
+    phoneVerified: Boolean((publicPhoneValue(user.phoneE164) || publicPhoneValue(user.phone)) && (user.phoneVerified ?? true)),
     name: user.name,
     email: user.email,
-    emailVerified: Boolean(user.emailVerified),
+    emailVerified: Boolean(user.email),
     gender: user.gender,
     dateOfBirth: user.dateOfBirth,
     profilePhotoUrl: user.profilePhotoUrl,
@@ -786,9 +820,9 @@ export const verifyEmailLinkOtpController: RequestHandler = async (req, res) => 
 
   sendData(res, {
     id: user.id,
-    phone: user.phone || user.phoneE164,
-    phoneE164: user.phoneE164 || user.phone,
-    phoneVerified: Boolean(user.phoneVerified ?? true),
+    phone: publicPhoneValue(user.phone) || publicPhoneValue(user.phoneE164),
+    phoneE164: publicPhoneValue(user.phoneE164) || publicPhoneValue(user.phone),
+    phoneVerified: Boolean((publicPhoneValue(user.phoneE164) || publicPhoneValue(user.phone)) && (user.phoneVerified ?? true)),
     name: user.name,
     email: user.email,
     emailVerified: true,
@@ -847,7 +881,7 @@ export const changePhoneController: RequestHandler = async (req, res) => {
     phoneVerified: true,
     name: user.name,
     email: user.email,
-    emailVerified: Boolean(user.emailVerified),
+    emailVerified: Boolean(user.email),
     gender: user.gender,
     dateOfBirth: user.dateOfBirth,
     profilePhotoUrl: user.profilePhotoUrl,
